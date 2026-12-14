@@ -21,16 +21,25 @@ func TestHarmonyPlatform(t *testing.T) {
 	}
 }
 
-func TestHarmonyCoreInitialize(t *testing.T) {
+func isolateHarmonyEngine(t *testing.T) {
+	t.Helper()
 	nativeState.Lock()
 	previous := nativeState.engine
 	nativeState.engine = nil
 	nativeState.Unlock()
-	defer func() {
+	t.Cleanup(func() {
 		nativeState.Lock()
+		engine := nativeState.engine
 		nativeState.engine = previous
 		nativeState.Unlock()
-	}()
+		if engine != nil && engine.stream != nil && engine.stream.server != nil {
+			_ = engine.stream.server.Close()
+		}
+	})
+}
+
+func TestHarmonyCoreInitialize(t *testing.T) {
+	isolateHarmonyEngine(t)
 	input, err := json.Marshal(nativeInput{Action: "initialize", Directory: t.TempDir(), Cache: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
