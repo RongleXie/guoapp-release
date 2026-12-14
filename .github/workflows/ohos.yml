@@ -1,0 +1,57 @@
+name: HarmonyOS ARM64 Release
+
+on:
+  push:
+    branches: [feat/ohos-poc]
+    paths:
+      - '.github/workflows/ohos.yml'
+      - 'scripts/ci_ohos.sh'
+      - 'scripts/app_build.py'
+      - 'scripts/build_ohos.py'
+      - 'scripts/ohos_native.py'
+      - 'scripts/ohos/app/**'
+      - 'scripts/ohos/gcc_android_ohos.c'
+      - 'lib/**'
+      - 'native/**'
+      - 'assets/**'
+      - 'bundled-modules/hongguo/**'
+      - 'packages/shared_preferences_windows/**'
+      - 'packages/media_kit_libs_windows_video/**'
+      - 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png'
+      - 'pubspec.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ohos-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
+      github.ref == 'refs/heads/feat/ohos-poc'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Build and verify unsigned Release HAP
+        run: bash scripts/ci_ohos.sh
+      - name: Upload HAP and SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: guoapp-ohos-arm64-${{ github.sha }}
+          path: |
+            build/ohos/guoapp-release-unsigned.hap
+            build/ohos/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
