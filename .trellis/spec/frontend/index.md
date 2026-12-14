@@ -8,6 +8,7 @@
 - [hook-guidelines](./hook-guidelines.md)
 - [state-management](./state-management.md)
 - [quality-guidelines](./quality-guidelines.md)
+- [HarmonyOS 接口与验收](./harmonyos.md)
 - [type-safety](./type-safety.md)
 
 ## 验收

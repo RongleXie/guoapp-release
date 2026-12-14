@@ -1,6 +1,5 @@
 # 执行顺序
 
-- [ ] 依赖 P1 的构建接口，设备验收可集中在 P5 联测。
-- [ ] 以 lib/main.dart 为入口，独立锁定 OHOS 插件，复用根 assets 和 packages，按 operatingSystem 选择 FFI。
-- [ ] 执行验证并留存结果。flutter analyze、flutter test、python -B scripts/build_ohos.py、真机重启与文件往返
-- [ ] 对照基线复核失败项，在任务内记录证据和遗留项。
+- [x] 接入 P1 的核心与构建接口，正式应用复用 lib/main.dart、assets 和本地 packages，独立锁定插件。
+- [x] 完成 ARM64 Debug 和 Release 打包、插件注册检查及选择器测试。结果见[回归记录](../12-14-ohos-release/evidence.md)。
+- [ ] 真机核对冷启、版本、路径、偏好持久化与文件选择、导入、导出和取消。

@@ -8,6 +8,7 @@
 - [error-handling](./error-handling.md)
 - [logging-guidelines](./logging-guidelines.md)
 - [quality-guidelines](./quality-guidelines.md)
+- [HarmonyOS 核心与安装](./harmonyos.md)
 
 ## 验收
 按照 quality-guidelines.md 执行检查并记录环境与未通过项。

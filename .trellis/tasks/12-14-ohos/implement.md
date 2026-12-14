@@ -6,4 +6,4 @@
 - [ ] P3 ohos-data 站源和网络
 - [ ] P4 ohos-media MPV 播放和下载
 - [ ] P5 ohos-release 真机与独立发行
-- [ ] 对照基线复核失败项，在任务内记录证据和遗留项。
+- [x] 对照基线复核失败项，见[主机回归和设备验收记录](../12-14-ohos-release/evidence.md)。

@@ -1,6 +1,5 @@
 # 执行顺序
 
-- [ ] 依赖 P3 的构建接口，设备验收可集中在 P5 联测。
-- [ ] 复用 PlaybackSession，固定 ErBWs MPV 依赖，核验 ARM64 库。与 AVPlayer Texture 对照首帧、资源释放及前后台。
-- [ ] 执行验证并留存结果。flutter test、解包检查 libmpv、真机播放与前后台循环
-- [ ] 对照基线复核失败项，在任务内记录证据和遗留项。
+- [x] 复用播放会话，锁定 MPV 与 FFmpeg，检查 ARM64 依赖，接入系统媒体控制与画中画。
+- [x] 验证输出面切换、缓存补片和转换合并。见[媒体测试](downloads.md)和[全量对照](../12-14-ohos-release/evidence.md)。
+- [ ] 真机播放 MP4/HLS，检查跳转、切集、历史、下载与合并、后台音频和画中画。对照 AVPlayer Texture 的首帧和资源释放。
