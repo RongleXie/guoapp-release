@@ -16,6 +16,7 @@ import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
 import '../history/history_page.dart';
 import '../modules/modules_page.dart';
+import '../calendar/calendar_page.dart';
 import '../ranking/ranking_page.dart';
 import '../shell/app_shell.dart';
 import '../swipe/swipe_feed_page.dart';
@@ -553,6 +554,8 @@ class V3HomeState extends State<V3Home> {
                               ),
                             ),
                           ),
+                          // TV 顶部导航已含站源/搜索等，首页不再
+                          // 重复叠顶栏；PC 左侧导航，顶栏保留。
                           if (form != FormFactor.television)
                             Positioned(
                               top: 0,
@@ -625,6 +628,17 @@ class V3HomeState extends State<V3Home> {
                                           onTap: () => openPage(
                                             context,
                                             (_) => RankingsPage(
+                                              store: widget.store,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        V3CircleButton(
+                                          icon: Icons.calendar_month_rounded,
+                                          tooltip: tr('新剧日历'),
+                                          onTap: () => openPage(
+                                            context,
+                                            (_) => CalendarPage(
                                               store: widget.store,
                                             ),
                                           ),
