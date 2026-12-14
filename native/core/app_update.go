@@ -52,6 +52,9 @@ type nativeUpdate struct {
 }
 
 func nativeUpdateServers() []string {
+	if AppPlatform == "ohos" {
+		return nil
+	}
 	servers := []string{}
 	for _, server := range strings.Split(nativeUpdateServer, ",") {
 		if server = strings.TrimRight(strings.TrimSpace(server), "/"); server != "" {
@@ -112,7 +115,7 @@ func (engine *nativeEngine) reportUsage(ctx context.Context, version string) err
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(map[string]string{"id": id, "version": version, "platform": runtime.GOOS, "build": nativeAppBuildSlug()})
+	payload, err := json.Marshal(map[string]string{"id": id, "version": version, "platform": AppPlatform, "build": nativeAppBuildSlug()})
 	if err != nil {
 		return err
 	}
@@ -177,7 +180,7 @@ func (engine *nativeEngine) checkUpdate(ctx context.Context, version string) (na
 	downloadURL := nativeReleaseDownloadURL(
 		latest.Version,
 		latest.URL,
-		runtime.GOOS,
+		AppPlatform,
 		runtime.GOARCH,
 		isPortableWindows(),
 	)
@@ -189,7 +192,7 @@ func (engine *nativeEngine) checkUpdate(ctx context.Context, version string) (na
 		size, sha256 = latest.Size, latest.SHA256
 	}
 	if asset := nativeReleaseAssetName(
-		latest.Version, runtime.GOOS, runtime.GOARCH, isPortableWindows(),
+		latest.Version, AppPlatform, runtime.GOARCH, isPortableWindows(),
 	); asset != "" {
 		if entry, ok := latest.Assets[asset]; ok {
 			size, sha256 = entry.Size, entry.SHA256
@@ -206,7 +209,7 @@ func (engine *nativeEngine) checkUpdate(ctx context.Context, version string) (na
 }
 
 func isPortableWindows() bool {
-	if runtime.GOOS != "windows" {
+	if AppPlatform != "windows" {
 		return false
 	}
 	executable, err := os.Executable()

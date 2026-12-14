@@ -375,7 +375,7 @@ func saveNativeCrash(recovered any) {
 	}
 	payload := map[string]any{
 		"version":     "",
-		"platform":    runtime.GOOS,
+		"platform":    AppPlatform,
 		"osVersion":   runtime.GOARCH,
 		"source":      "go-core",
 		"type":        "panic",

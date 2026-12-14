@@ -89,7 +89,7 @@ func (engine *nativeEngine) mihomo() *mihomoManager {
 	return engine.mihomoManager
 }
 
-func mihomoSupported() bool { return runtime.GOOS != "ios" }
+func mihomoSupported() bool { return AppPlatform != "ios" && AppPlatform != "ohos" }
 
 func (m *mihomoManager) dir() string {
 	return filepath.Join(m.engine.directory, "mihomo")
@@ -97,7 +97,7 @@ func (m *mihomoManager) dir() string {
 
 func (m *mihomoManager) kernelPath() string {
 	name := "mihomo"
-	if runtime.GOOS == "windows" {
+	if AppPlatform == "windows" {
 		name += ".exe"
 	}
 	return filepath.Join(m.dir(), name)
@@ -228,7 +228,7 @@ func (m *mihomoManager) status(ctx context.Context) mihomoStatus {
 	m.mu.Lock()
 	status := mihomoStatus{
 		Supported:       mihomoSupported(),
-		Platform:        runtime.GOOS,
+		Platform:        AppPlatform,
 		Arch:            runtime.GOARCH,
 		KernelInstalled: m.kernelInstalledLocked(),
 		KernelVersion:   m.kernelVersionLocked(),
@@ -317,7 +317,7 @@ func (m *mihomoManager) saveSettings(input mihomoSettingsInput) error {
 
 // assetPrefixes 当前平台内核资产名前缀（按优先级）。
 func mihomoAssetPrefixes() []string {
-	switch runtime.GOOS {
+	switch AppPlatform {
 	case "android":
 		switch runtime.GOARCH {
 		case "arm64":
@@ -448,7 +448,7 @@ func (m *mihomoManager) downloadKernel(ctx context.Context) error {
 	}
 	prefixes := mihomoAssetPrefixes()
 	if len(prefixes) == 0 {
-		return fmt.Errorf("当前平台 %s/%s 没有可用的 mihomo 内核", runtime.GOOS, runtime.GOARCH)
+		return fmt.Errorf("当前平台 %s/%s 没有可用的 mihomo 内核", AppPlatform, runtime.GOARCH)
 	}
 	m.mu.Lock()
 	if m.running {
@@ -529,7 +529,7 @@ func (m *mihomoManager) downloadKernel(ctx context.Context) error {
 	}
 	name := mihomoPickAsset(names, prefixes)
 	if name == "" {
-		return fmt.Errorf("mihomo %s 没有 %s/%s 的内核包", release.TagName, runtime.GOOS, runtime.GOARCH)
+		return fmt.Errorf("mihomo %s 没有 %s/%s 的内核包", release.TagName, AppPlatform, runtime.GOARCH)
 	}
 	// 自动选择最快镜像：并发测速后按速度下载，失败顺延下一镜像。
 	// 每份下载都按 GitHub 清单 digest（sha256）校验，镜像篡改
@@ -1025,7 +1025,7 @@ func (m *mihomoManager) startLocked(ctx context.Context) error {
 // （与 FongMi 类壳子下载运行内核同一机制）；linker 缺失
 // 或加载失败再回退直接执行。其它平台直接执行。
 func mihomoLaunchCommands(kernel, dir string) [][]string {
-	return mihomoLaunchCommandsFor(runtime.GOOS, runtime.GOARCH, kernel, dir,
+	return mihomoLaunchCommandsFor(AppPlatform, runtime.GOARCH, kernel, dir,
 		func(path string) bool {
 			info, err := os.Stat(path)
 			return err == nil && !info.IsDir()

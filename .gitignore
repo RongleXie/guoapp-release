@@ -64,3 +64,14 @@ desktop.ini
 /bundled-modules/
 # Widget Preview related
 .widget_preview/
+
+# Local HarmonyOS build and signing material
+/ohos/entry/libs/
+*.hap
+*.app
+*.har
+*.p7b
+*.cer
+.hvigor/
+oh_modules/
+/.omx/

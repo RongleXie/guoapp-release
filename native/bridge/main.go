@@ -11,7 +11,7 @@ import (
 )
 
 func init() {
-	if runtime.GOOS == "android" {
+	if core.AppPlatform == "android" {
 		debug.SetGCPercent(150)
 		debug.SetMemoryLimit(96 << 20)
 		if cores := runtime.NumCPU(); cores > 4 {

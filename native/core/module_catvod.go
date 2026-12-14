@@ -34,7 +34,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -912,7 +911,7 @@ func catvodAPIAddressSupported(api string, base *url.URL) bool {
 }
 
 func classifyCatvodSite(site *catvodSite, base *url.URL) {
-	classifyCatvodSiteFor(site, base, goruntime.GOOS)
+	classifyCatvodSiteFor(site, base, AppPlatform)
 }
 
 // classifyCatvodSiteFor 是可注入平台的分类实现（测试机非安卓，
