@@ -4,7 +4,11 @@
 
 修改 Go 目标平台、模块请求、媒体缓存、原生依赖、打包或设备脚本时执行。主机测试覆盖业务逻辑，目标设备负责加载、线程和网络实测。
 
+私有库 `RongleXie/guoapp` 的 `feat/ohos-poc` 推送按 [.github/workflows/ohos.yml](../../../.github/workflows/ohos.yml) 的路径过滤。只有 GitHub 托管 Linux 虚拟机在检出前释放预装工具空间，保留本机与自托管机器的工具链。
+
 ## 2. 接口
+
+- 云端执行 `bash scripts/ci_ohos.sh`，最后调用 `python3 -B scripts/build_ohos.py --release --offline`。按[下载说明](../../../docs/ohos-ci.md)获取产物。默认分支未包含该工作流时，用 `gh run rerun <run-id> -R RongleXie/guoapp` 重跑原提交。
 
 - `python -B scripts/build_ohos.py [--offline] [--release] [--check]` 构建正式入口，`scripts/build_ohos_poc.py` 构建 FFI 验证包。
 - 验证包使用 `package_hap(..., product=False, mode='debug')`，保留全量 ARM64 检查，跳过正式应用专属插件、通道与权限检查。
@@ -13,6 +17,8 @@
 - `python -B scripts/ohos_device.py <hap> [--target ID] [--install | --upgrade] [--start] [--signer-sha256 HEX]` 只接受正式应用。
 
 ## 3. 数据与环境
+
+云端在 `RUNNER_TEMP` 下隔离 `PUB_CACHE`、`FLUTTER_ROOT` 和 SDK。锁定 Flutter OHOS 提交与插件依赖，核对 SDK 分卷、FFmpeg HAR 和 MPV ZIP 摘要。产物 `guoapp-ohos-arm64-<完整提交号>` 仅含 `guoapp-release-unsigned.hap` 和 `SHA256SUMS`，保留一天。签名与验签在本机完成。
 
 Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，避免 Hvigor 错误 00303231。显式 PUB_CACHE 使用绝对路径，默认缓存位于 LOCALAPPDATA 下的 Pub/Cache。不要覆盖开发者已签名的旧工程。
 
@@ -23,6 +29,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 | 条件 | 预期行为 |
 | --- | --- |
 | HTTP 502 | 返回失败和错误信息，无业务数据，服务恢复后可重试 |
+| 云端磁盘耗尽 | 对比检出前两次 `df -h /`，区分空间不足与依赖下载失败 |
+| 依赖或成品摘要不符 | 停止使用该文件，核对运行号、提交号和下载来源 |
 | 缓存缺片 | 补齐对应分片，保留其他有效内容 |
 | 版本冲突、缺库、插件缺失、未签名 | 阻止相应构建或部署步骤 |
 | ARM64 库架构不符、依赖只存在于其他 ABI、包内缺少 C++ 运行库 | 拒绝正式包。逐库按区分大小写的文件名匹配本 ABI 或目标 SDK 的系统库 |
@@ -31,9 +39,13 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 
 ## 5. 示例
 
+修改 `lib/` 下的源码会触发打包。只更新文档时跳过。下载已过期时重跑指定提交，重新记录该次 HAP 的摘要。
+
 无操作参数时只在主机验签。首次安装需确认包不存在。升级传上版已核验的证书链 SHA-256，与新包一致且已装版本更低才执行替换。仅启动时核对已装版本，不能据此断言设备二进制与本地包完全一致。
 
 ## 6. 测试断言
+
+工作流变更执行 `actionlint .github/workflows/ohos.yml` 和 `bash -n scripts/ci_ohos.sh`。核对运行分支、提交、任务结果和产物过期时间。下载后使用 `verify_hap(ROOT, hap, product_identity(), mode='release', check_stage=False)` 复核成品。云端生成工程时仍需 `check_stage=True`。
 
 运行 `python -B scripts/test_ohos_hap.py -v`。检查 Windows 临时目录跨盘回退、FFmpeg 版本化文件名、错误架构及跨 ABI 缺库拒绝。每个 ARM64 动态库只调用一次 llvm-readelf，临时文件独立于签名工程。改动解析逻辑时，另用真实包副本去掉 libavcodec.so.60，确认报告缺失依赖。
 
@@ -42,5 +54,7 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 运行 `python -B scripts/test_ohos_release.py -v`。覆盖指定源码目录、工作树改动、Go 标签与提交不匹配、已有目录保护和校验文件回读。真实候选需比对包内库摘要与构建依赖，记录媒体组件的来源与许可差异。
 
 ## 7. 常见错误与修正
+
+GitHub 产物的 `digest` 对应 ZIP，直接与 HAP 比较会误报。用原始 ZIP 核对 `digest`，解压后用 `SHA256SUMS` 和运行日志核对 HAP。下载到指定目录时使用 `gh run download --name`，使用通配模式时留意额外的产物子目录。
 
 按 GOOS 判断业务平台会打开 Android 专用功能，应读取 AppPlatform。只检查构建前的 .so 会漏掉打包差异，应检查最终 HAP 内的导出与 NEEDED。HDC 返回码为零时还要核对命令文本、版本与进程。

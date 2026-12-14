@@ -25,7 +25,8 @@ download "$sdk_url.ab" "$work/sdk.ab" 26e9ae251e761fbc9ec4e7ad780b5b291130e7824a
 cat "$work/sdk.aa" "$work/sdk.ab" | tar -xz -C "$work"
 rm -- "$work/sdk.aa" "$work/sdk.ab"
 test -x "$OHOS_NDK_HOME/native/llvm/bin/clang"
-command -v hvigorw ohpm
+command -v hvigorw
+command -v ohpm
 git lfs version
 go version
 python3 -m venv "$work/venv"
