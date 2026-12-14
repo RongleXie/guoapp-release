@@ -1115,14 +1115,18 @@ class LocalStore extends ChangeNotifier {
   Future<void> _setting(String key, Object value) =>
       _queue(() => _saveSettings({..._settings, key: value}));
 
+  Future<void> _saveUserSetting(String key, Object value) async {
+    final settings = {..._userSettings, key: value};
+    await _write(_userFile(_current, 'settings'), settings);
+    _userSettings = settings;
+    _notify();
+  }
+
   Future<void> _userSetting(String key, Object value) {
     final epoch = _epoch;
     return _queue(() async {
       if (locked || epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      final settings = {..._userSettings, key: value};
-      await _write(_userFile(_current, 'settings'), settings);
-      _userSettings = settings;
-      _notify();
+      await _saveUserSetting(key, value);
     });
   }
 
@@ -1142,21 +1146,12 @@ class LocalStore extends ChangeNotifier {
         query,
         ...recentSearches.where((entry) => _recentSearchKey(entry) != key),
       ].take(_maxRecentSearches).toList();
-      final settings = {..._userSettings, 'recentSearches': entries};
-      await _write(_userFile(_current, 'settings'), settings);
-      _notify();
+      await _saveUserSetting('recentSearches', entries);
     });
   }
 
-  Future<void> clearRecentSearches() {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      final settings = {..._userSettings, 'recentSearches': const <String>[]};
-      await _write(_userFile(_current, 'settings'), settings);
-      _notify();
-    });
-  }
+  Future<void> clearRecentSearches() =>
+      _userSetting('recentSearches', const <String>[]);
 
   Future<void> forgetSearch(String query) {
     final epoch = _epoch;
@@ -1168,9 +1163,7 @@ class LocalStore extends ChangeNotifier {
           if (entry != query) entry,
       ];
       if (entries.length == current.length) return;
-      final settings = {..._userSettings, 'recentSearches': entries};
-      await _write(_userFile(_current, 'settings'), settings);
-      _notify();
+      await _saveUserSetting('recentSearches', entries);
     });
   }
 

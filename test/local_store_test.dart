@@ -882,6 +882,53 @@ void main() {
     });
   });
 
+  test('recent search changes survive queued playback settings', () async {
+    final store = await _open();
+    final snapshots = <List<String>>[];
+    store.addListener(() => snapshots.add(store.recentSearches));
+
+    await Future.wait([
+      store.rememberSearch('甲'),
+      store.rememberSearch('乙'),
+      store.forgetSearch('甲'),
+      store.setPlaybackPreferences(const PlaybackPreferences(speed: 1.5)),
+    ]);
+    expect(snapshots, [
+      ['甲'],
+      ['乙', '甲'],
+      ['乙'],
+      ['乙'],
+    ]);
+    final reopened = await restartStore(store);
+    expect(reopened.recentSearches, ['乙']);
+    expect(reopened.playbackPreferences.speed, 1.5);
+
+    await store.clearRecentSearches();
+    expect(snapshots.last, isEmpty);
+    await store.setPlaybackPreferences(const PlaybackPreferences(speed: 2));
+    expect((await restartStore(store)).recentSearches, isEmpty);
+  });
+
+  test('failed recent search changes keep the last saved list', () async {
+    final files = _FailingFiles(temporaryFiles().root);
+    final store = await openStore({}, null, files);
+    await store.rememberSearch('甲');
+    var notifications = 0;
+    store.addListener(() => notifications++);
+    for (final change in <Future<void> Function()>[
+      () => store.rememberSearch('乙'),
+      () => store.forgetSearch('甲'),
+      store.clearRecentSearches,
+    ]) {
+      files.failure = 'throw';
+      await expectLater(change(), throwsStateError);
+      files.failure = '';
+      expect(notifications, 0);
+      expect(store.recentSearches, ['甲']);
+      expect((await restartStore(store)).recentSearches, ['甲']);
+    }
+  });
+
   test('a recent search can be forgotten on its own', () async {
     final store = await _open();
     for (final query in ['甲', '乙', '丙']) {
