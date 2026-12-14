@@ -801,6 +801,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
     } else {
       _pip.update(
+        player: session.audio ? null : session.player,
         aspectRatio: session.aspectRatio,
         playing: state.playing,
         hasPrevious: session.hasPrevious,

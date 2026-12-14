@@ -16,8 +16,10 @@ import 'models.dart';
 
 enum MergeState { queued, running, done, failed, cancelled }
 
-typedef MergeSave =
-    Future<String> Function(DownloadMerge merge, MergeTask task);
+typedef MergeSave = Future<String> Function(
+  DownloadMerge merge,
+  MergeTask task,
+);
 
 class MergeTask {
   MergeTask._(this.id, List<DownloadJob> jobs, this.file)
@@ -207,13 +209,14 @@ Future<String> saveMerge(DownloadMerge merge, MergeTask task) async {
     await merge.write(file, file: file);
     return tr('已保存到 {0}', [file]);
   }
-  if (Platform.isIOS) {
+  if (Platform.isIOS || Platform.operatingSystem == 'ohos') {
     final directory = Directory(
       path.join((await getApplicationDocumentsDirectory()).path, tr('合并视频')),
     );
     await directory.create(recursive: true);
     final file = unusedMergeFile(directory.path, merge.fileName);
     await merge.write(file, file: file);
+    if (Platform.operatingSystem == 'ohos') return tr('已保存到 {0}', [file]);
     return tr('已保存到「文件」App 里本应用的「合并视频」文件夹');
   }
   if (!Platform.isAndroid) throw AppFailure(tr('没有选择保存位置'));

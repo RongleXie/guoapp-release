@@ -9,6 +9,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+// The pinned OHOS plugin omits this export from its public barrel.
+// ignore: implementation_imports
+import 'package:media_kit_video/src/utils/wakelock.dart' as video_lock;
 
 import '../../android_exo_player.dart';
 import '../../playback_preferences.dart';
@@ -168,7 +171,7 @@ class _ExoVideo extends StatefulWidget {
 }
 
 class _ExoVideoState extends State<_ExoVideo> {
-  final _wakelock = Wakelock();
+  final _wakelock = video_lock.Wakelock();
   final _subscriptions = <StreamSubscription<dynamic>>[];
   bool? _wakelockActive;
   late Listenable _surfaceListenable = _buildSurfaceListenable();

@@ -99,6 +99,31 @@ class _Executor implements MediaExecutor {
 void main() {
   final show = drama('a', title: '剧甲');
 
+  test('OHOS HLS conversion uses only options supported by libavformat 60', () {
+    const work = (
+      input: '/clips/第 1 集.M3U8',
+      key: '',
+      output: '/clips/out.mp4',
+    );
+    final args = DownloadConverter.arguments(work, platform: 'ohos');
+    expect(args.take(4), ['-allowed_extensions', 'ALL', '-i', work.input]);
+    expect(args, isNot(contains('-extension_picky')));
+    expect(args.last, work.output);
+    expect(
+      DownloadConverter.arguments(work, platform: 'android'),
+      contains('-extension_picky'),
+    );
+    final mp4 = (input: '/clips/source.mp4', key: '', output: work.output);
+    for (final input in [work, mp4]) {
+      final converted = DownloadConverter.arguments(input, platform: 'ohos');
+      expect(converted, containsAllInOrder(['-video_track_timescale', '90000']));
+      expect(
+        DownloadConverter.arguments(input, platform: 'android'),
+        isNot(contains('-video_track_timescale')),
+      );
+    }
+  });
+
   Future<(DownloadOverview, DownloadConverter)> start(
     _ConvertingRepository repository,
     _Executor executor,
@@ -226,20 +251,23 @@ void main() {
     expect(executor.runs, isEmpty);
   });
 
-  test('caches danmaku after conversion when enabled and ignores failures', () async {
-    final repository = _ConvertingRepository()
-      ..jobs = [downloadJob(show, 1, state: 'converting')]
-      ..failDanmakuCache = true;
-    final executor = _Executor();
-    await start(repository, executor);
+  test(
+    'caches danmaku after conversion when enabled and ignores failures',
+    () async {
+      final repository = _ConvertingRepository()
+        ..jobs = [downloadJob(show, 1, state: 'converting')]
+        ..failDanmakuCache = true;
+      final executor = _Executor();
+      await start(repository, executor);
 
-    executor.finish();
-    await pumpEventQueue();
-    expect(repository.finished, ['hongguo:a:1|done']);
-    expect(repository.finishedDurations['hongguo:a:1'], 12000);
-    expect(repository.cachedDanmaku, [('hongguo:a:1', 12000)]);
-    expect(DiaryService.entries.last, contains('剧甲 第 1 集弹幕缓存失败'));
-  });
+      executor.finish();
+      await pumpEventQueue();
+      expect(repository.finished, ['hongguo:a:1|done']);
+      expect(repository.finishedDurations['hongguo:a:1'], 12000);
+      expect(repository.cachedDanmaku, [('hongguo:a:1', 12000)]);
+      expect(DiaryService.entries.last, contains('剧甲 第 1 集弹幕缓存失败'));
+    },
+  );
 
   test('skips danmaku cache when preference is disabled', () async {
     final repository = _ConvertingRepository()

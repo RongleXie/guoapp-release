@@ -53,7 +53,9 @@ Future<List<String?>?> _destinations(List<List<DownloadJob>> groups) async {
     }
     return [for (final _ in groups) null];
   }
-  if (Platform.isIOS) return [for (final _ in groups) null];
+  if (Platform.isIOS || Platform.operatingSystem == 'ohos') {
+    return [for (final _ in groups) null];
+  }
   if (groups.length == 1) {
     final saved = await FilePicker.saveFile(
       fileName: mergeJobsFileName(groups.single),

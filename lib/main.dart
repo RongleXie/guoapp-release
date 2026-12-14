@@ -166,17 +166,19 @@ class _AppBootstrapState extends State<AppBootstrap>
           );
         }
       }
-      if (Platform.isAndroid || Platform.isIOS) {
+      if (Platform.isAndroid ||
+          Platform.isIOS ||
+          Platform.operatingSystem == 'ohos') {
         unawaited(repository.resetNetwork().catchError((Object _) {}));
       }
     }
-    if (!Platform.isIOS) return;
+    if (!Platform.isIOS && Platform.operatingSystem != 'ohos') return;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       unawaited(
-        NativeRepository(
-          background: true,
-        ).controlDownloads('pauseAll').catchError((Object _) {}),
+        NativeRepository(background: true)
+            .controlDownloads('pauseAll')
+            .catchError((Object _) {}),
       );
     }
   }

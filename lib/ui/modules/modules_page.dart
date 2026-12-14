@@ -341,11 +341,14 @@ class _ModulesPageState extends State<ModulesPage>
     }
     if (file == null) return;
     var location = file.path;
-    if (location == null) {
+    // HarmonyOS always returns a sandbox path, even for large archives.
+    if (location == null || Platform.operatingSystem == 'ohos') {
       final size = await file.length();
       if (size == null || size > 128 * 1024 * 1024) {
         throw AppFailure(tr('安装包过大或无法读取'));
       }
+    }
+    if (location == null) {
       location = path_lib.join(
         (await getApplicationCacheDirectory()).path,
         'module-picked.zip',

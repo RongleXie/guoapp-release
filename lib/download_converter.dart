@@ -15,7 +15,7 @@ class DownloadConverter extends ChangeNotifier {
   DownloadConverter(this.repository, this.downloads, {MediaExecutor? executor})
     : executor = executor ?? FFmpegExecutor() {
     downloads.addListener(_sync);
-    if (Platform.isIOS) {
+    if (Platform.isIOS || Platform.operatingSystem == 'ohos') {
       _lifecycle = AppLifecycleListener(onPause: _suspend, onResume: _resume);
     }
     _sync();
@@ -34,13 +34,16 @@ class DownloadConverter extends ChangeNotifier {
 
   double? progressOf(String id) => id == _current ? _progress : null;
 
-  static List<String> arguments(DownloadConversion work) => [
+  static List<String> arguments(DownloadConversion work, {String? platform}) => [
     if (work.key.isNotEmpty) ...['-decryption_key', work.key],
     if (path.extension(work.input).toLowerCase() == '.m3u8') ...[
       '-allowed_extensions',
       'ALL',
-      '-extension_picky',
-      '0',
+      // The pinned OHOS libavformat.so.60 has no extension_picky option.
+      if ((platform ?? Platform.operatingSystem) != 'ohos') ...[
+        '-extension_picky',
+        '0',
+      ],
     ],
     '-i',
     work.input,
@@ -50,6 +53,11 @@ class DownloadConverter extends ChangeNotifier {
     '0:a:0?',
     '-c',
     'copy',
+    // MP4 and TS inputs must share a video time base for concat stream copy.
+    if ((platform ?? Platform.operatingSystem) == 'ohos') ...[
+      '-video_track_timescale',
+      '90000',
+    ],
     '-movflags',
     '+faststart',
     work.output,

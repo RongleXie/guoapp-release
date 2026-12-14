@@ -43,7 +43,7 @@ final _hex32Pattern = RegExp(r'^[0-9a-f]{32}$');
 _NativeSymbols? _nativeSymbols;
 
 DynamicLibrary _openNativeLibrary() {
-  if (Platform.isAndroid) {
+  if (Platform.isAndroid || Platform.operatingSystem == 'ohos') {
     return DynamicLibrary.open('libduanju_core.so');
   }
   if (Platform.isLinux) {
@@ -64,7 +64,7 @@ DynamicLibrary _openNativeLibrary() {
   if (Platform.isIOS || Platform.isMacOS) {
     return DynamicLibrary.process();
   }
-  throw UnsupportedError(tr('当前支持 Android、iOS、Windows、macOS 和 Linux'));
+  throw UnsupportedError(tr('当前支持 Android、iOS、Windows、macOS、Linux 和 HarmonyOS'));
 }
 
 _NativeSymbols _resolveNativeSymbols() {

@@ -767,7 +767,7 @@ class SettingsSection extends StatelessWidget {
                   preferences.copyWith(keepPlayingOnExit: value),
                 ),
               ),
-            if ((Platform.isAndroid || Platform.isIOS) && !television)
+              if ((Platform.isAndroid || Platform.isIOS || Platform.operatingSystem == 'ohos') && !television)
               SwitchTile(
                 title: tr('离开应用时自动小窗'),
                 subtitle: tr('播放中回到桌面时自动进入画中画'),

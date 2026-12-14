@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -10,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app_device.dart';
 import 'app_language.dart';
+import 'ohos_video_surface.dart';
 import 'window_on_top.dart';
 
 typedef MiniWindowFrame = ({double left, double top, double extent});
@@ -57,10 +59,21 @@ class PictureInPicture extends ChangeNotifier {
 
   static final instance = PictureInPicture._();
   static const _iosChannel = MethodChannel('duanju/ios_pip');
+  static const _ohosChannel = MethodChannel('guoapp/ohos/pip');
+  final _surface = OhosVideoSurface();
+  NativePlayer? _nativePlayer;
+  String? _surfaceId;
+  int _surfaceRevision = 0;
+  bool get _ohos => Platform.operatingSystem == 'ohos';
 
   bool get _ios => defaultTargetPlatform == TargetPlatform.iOS;
-  bool get _system => _ios || defaultTargetPlatform == TargetPlatform.android;
-  MethodChannel get _channel => _ios ? _iosChannel : AppDevice.channel;
+  bool get _system =>
+      _ohos || _ios || defaultTargetPlatform == TargetPlatform.android;
+  MethodChannel get _channel => _ohos
+      ? _ohosChannel
+      : _ios
+      ? _iosChannel
+      : AppDevice.channel;
 
   void Function(String action)? onAction;
   Future<Duration?> Function(int generation, Duration offset)? onSeek;
@@ -80,14 +93,16 @@ class PictureInPicture extends ChangeNotifier {
   int _iosUpdate = 0;
   ({Rect bounds, bool maximized, bool fullScreen})? _macRestore;
 
-  bool get available => switch (defaultTargetPlatform) {
-    TargetPlatform.android => _supported,
-    TargetPlatform.iOS => _supported && (_iosPossible || _active),
-    TargetPlatform.windows ||
-    TargetPlatform.macOS ||
-    TargetPlatform.linux => true,
-    _ => false,
-  };
+  bool get available => _ohos
+      ? _supported && _nativePlayer != null
+      : switch (defaultTargetPlatform) {
+          TargetPlatform.android => _supported,
+          TargetPlatform.iOS => _supported && (_iosPossible || _active),
+          TargetPlatform.windows ||
+          TargetPlatform.macOS ||
+          TargetPlatform.linux => true,
+          _ => false,
+        };
 
   bool get shown => _active || _pending || _window;
   bool get leaving => _leaving;
@@ -98,6 +113,7 @@ class PictureInPicture extends ChangeNotifier {
   bool get systemWindowActive => _active;
 
   Future<void> _status() async {
+    final revision = _surfaceRevision;
     try {
       final status = await _channel.invokeMapMethod<String, dynamic>(
         'pictureInPictureStatus',
@@ -106,8 +122,15 @@ class PictureInPicture extends ChangeNotifier {
       _iosPossible = status?['possible'] == true;
       // 回前台对账：系统展开画中画后若状态回调丢失，
       // 以原生真实状态为准退出小窗视图，别停在无控件画面。
-      if (!_ios && _active && status?['active'] == false) {
-        _setActive(false);
+      if (!_ios &&
+          _active &&
+          status?['active'] == false &&
+          revision == _surfaceRevision) {
+        if (_ohos) {
+          await _switchSurface(null);
+        } else {
+          _setActive(false);
+        }
         return;
       }
     } catch (_) {
@@ -116,15 +139,45 @@ class PictureInPicture extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _switchSurface(String? id) async {
+    final revision = ++_surfaceRevision;
+    _surfaceId = id;
+    try {
+      await _surface.switchTo(_nativePlayer, id);
+    } catch (error) {
+      if (revision != _surfaceRevision) return;
+      _surfaceId = null;
+      onDiagnostic?.call('OHOS PiP: $error');
+      if (id != null) {
+        _sent = null;
+        await _ohosChannel
+            .invokeMethod<void>('stopPictureInPicture')
+            .catchError((Object _) {});
+      }
+    }
+    if (revision == _surfaceRevision) _setActive(_surfaceId != null);
+  }
+
   Future<Object?> _handle(MethodCall call) async {
     final arguments = call.arguments;
     switch (call.method) {
+      case 'refresh':
+        _sent = null;
+        await _status();
       case 'pictureInPictureDiagnostic':
         if (arguments is String) onDiagnostic?.call(arguments);
       case 'pictureInPictureChanged':
-        _setActive(arguments is Map && arguments['active'] == true);
+        final active = arguments is Map && arguments['active'] == true;
+        if (_ohos) {
+          final surface = active ? arguments['surface'] : null;
+          await _switchSurface(
+            active ? (surface is String ? surface : '') : null,
+          );
+        } else {
+          _setActive(active);
+        }
       case 'pictureInPicturePending':
-        if (_ios) {
+        if (_ios || _ohos) {
           _setPending();
         } else {
           _pending = true;
@@ -140,10 +193,12 @@ class PictureInPicture extends ChangeNotifier {
           onAction?.call(action);
         }
       case 'pictureInPictureSeek':
-        if (arguments case {
-          'generation': final int generation,
-          'offset': final int offset,
-        } when _ios) {
+        if (arguments
+            case {
+              'generation': final int generation,
+              'offset': final int offset,
+            }
+            when _ios) {
           final position = await onSeek?.call(
             generation,
             Duration(microseconds: offset),
@@ -204,12 +259,24 @@ class PictureInPicture extends ChangeNotifier {
   }
 
   void update({
+    Player? player,
     required double aspectRatio,
     required bool playing,
     required bool hasPrevious,
     required bool hasNext,
     required bool autoEnter,
   }) {
+    if (_ohos) {
+      final native = player?.platform;
+      if (native is! NativePlayer || native.disposed) {
+        clear();
+        return;
+      }
+      if (_nativePlayer != native) {
+        _nativePlayer = native;
+        if (_surfaceId != null) unawaited(_switchSurface(_surfaceId));
+      }
+    }
     if (!_system || _ios || !_supported) return;
     final next = <String, Object>{
       ..._ratio(aspectRatio),
@@ -221,9 +288,11 @@ class PictureInPicture extends ChangeNotifier {
     if (mapEquals(next, _sent)) return;
     _sent = next;
     unawaited(
-      AppDevice.channel
-          .invokeMethod<void>('updatePictureInPicture', next)
-          .catchError((Object _) {}),
+      _channel.invokeMethod<void>('updatePictureInPicture', next).catchError((
+        Object _,
+      ) {
+        if (_ohos && identical(_sent, next)) _sent = null;
+      }),
     );
   }
 
@@ -297,7 +366,12 @@ class PictureInPicture extends ChangeNotifier {
   }
 
   void clear() {
-    if (_ios) {
+    if (_ohos) {
+      if (_nativePlayer == null && _sent == null && _surfaceId == null) return;
+      _nativePlayer = null;
+      _sent = null;
+      unawaited(_switchSurface(null));
+    } else if (_ios) {
       if (_iosSent == null) return;
       _iosSent = null;
       _iosSentAt = null;
@@ -364,7 +438,7 @@ class PictureInPicture extends ChangeNotifier {
   }
 
   Future<void> _enterSystem(double aspectRatio) async {
-    if (_ios) {
+    if (_ios || _ohos) {
       _setPending();
     } else {
       _timer?.cancel();

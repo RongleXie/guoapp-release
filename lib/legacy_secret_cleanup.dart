@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'diary_service.dart';
@@ -9,6 +11,7 @@ import 'diary_service.dart';
 /// 删借力长 token、引擎签发 token 表与全部 xiaozhi.* 键，
 /// 失败不挡启动、下次启动再清。清理完成前不删依赖。
 Future<void> cleanupLegacySecretVault() async {
+  if (Platform.operatingSystem == 'ohos') return;
   const storage = FlutterSecureStorage(
     aOptions: AndroidOptions(resetOnError: false),
     mOptions: MacOsOptions(usesDataProtectionKeychain: false),

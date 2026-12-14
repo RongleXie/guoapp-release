@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -62,7 +63,7 @@ class MediaControls {
     TargetPlatform.iOS ||
     TargetPlatform.macOS ||
     TargetPlatform.windows => true,
-    _ => false,
+    _ => Platform.operatingSystem == 'ohos',
   };
 
   static bool get backgroundToggleSupported =>

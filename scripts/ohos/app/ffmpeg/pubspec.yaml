@@ -1,0 +1,10 @@
+name: ffmpeg_kit_flutter_new_min_gpl
+publish_to: none
+environment:
+  sdk: '>=3.12.0 <4.0.0'
+dependencies:
+  ffmpeg_kit_flutter:
+    git:
+      url: https://gitcode.com/CPF-ApplicationTPC/ohos_ffmpeg_kit.git
+      path: flutter/flutter
+      ref: 74c2fda161913d1161771a0fbc8cf51ba6bcdd16

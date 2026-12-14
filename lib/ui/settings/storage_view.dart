@@ -59,7 +59,9 @@ class _StorageViewState extends State<StorageView> {
   }
 
   Future<String?> _pickParent() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!Platform.isAndroid &&
+        !Platform.isIOS &&
+        Platform.operatingSystem != 'ohos') {
       return FilePicker.getDirectoryPath(dialogTitle: tr('选择下载保存位置'));
     }
     final support = await getApplicationSupportDirectory();
@@ -73,7 +75,10 @@ class _StorageViewState extends State<StorageView> {
       }
     } else {
       final documents = await getApplicationDocumentsDirectory();
-      directories[documents.path] = tr('文件 App 可见目录');
+      directories.putIfAbsent(
+        documents.path,
+        () => Platform.isIOS ? tr('文件 App 可见目录') : tr('应用文档目录'),
+      );
     }
     if (!mounted) return null;
     return showOptionDialog(
