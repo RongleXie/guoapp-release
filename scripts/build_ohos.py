@@ -3,22 +3,50 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
+from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
-import zipfile
 
 from app_build import app, prepare_bundled_modules
-from ohos_native import build_ohos_core, find_ndk, verify_library
+from ohos_native import TRIPLE, build_ohos_core, find_ndk, verify_library
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'scripts/ohos/app'
-CORE = 'libs/arm64-v8a/libduanju_core.so'
+ARM64 = 'libs/arm64-v8a/'
+CORE = ARM64 + 'libduanju_core.so'
+SHARED_OBJECT = re.compile(r'[a-zA-Z0-9_+.-]+\.so(?:\.\d+)*')
 FFMPEG_SHA = '556e6cf865780b200a1e6bab36716675ad6d9dcff72c6a12f59ce3c7ef5c7f09'
+
+
+def create_stage():
+    parents = [Path(tempfile.gettempdir())]
+    if os.name == 'nt':
+        # Hvigor resolves Pub plugins relative to the Stage (00303231 across drives).
+        local = os.environ.get('LOCALAPPDATA')
+        pub = os.environ.get('PUB_CACHE')
+        if local:
+            parents.append(Path(local) / 'Temp')
+            pub = pub or str(Path(local) / 'Pub/Cache')
+        if not pub or not Path(pub).is_absolute():
+            raise SystemExit('Set PUB_CACHE to an absolute Windows directory')
+        cache = Path(pub).resolve()
+        parents.append(cache.parent / 'guoapp-temp')
+        parents = [p for p in parents if p.resolve().drive.casefold() == cache.drive.casefold()]
+    for parent in parents:
+        if parent.resolve().is_relative_to(ROOT):
+            continue
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            return Path(tempfile.mkdtemp(prefix='guoapp_', dir=parent))
+        except OSError:
+            continue
+    raise SystemExit('Set TEMP and TMP to a writable directory outside the repository '
+                     'on the same drive as the Pub cache')
 
 
 def flutter(project, *args):
@@ -114,24 +142,47 @@ def check_plugins(project):
         raise SystemExit(f'Check Git LFS checkout of pinned FFmpeg HAR: {har}')
 
 
-def verify_mpv(project, archive, names):
-    ndk = find_ndk()
-    library = project / 'libmpv.so'
-    library.write_bytes(archive.read('libs/arm64-v8a/libmpv.so'))
-    info = subprocess.check_output([ndk / 'llvm/bin/llvm-readelf', '-h', '-d',
-                                    '--dyn-syms', '--wide', library], text=True)
-    for pattern in [r'Class:\s+ELF64', r'Machine:\s+AArch64', r'Type:\s+DYN',
-                    r'SONAME.*\[libmpv\.so\]']:
-        if not re.search(pattern, info):
-            raise SystemExit(f'Unexpected libmpv ABI: {pattern}')
+def verify_mpv_symbols(info):
+    if not re.search(r'SONAME.*\[libmpv\.so\]', info):
+        raise SystemExit('Unexpected libmpv SONAME')
     for symbol in ['mpv_create', 'mpv_initialize', 'mpv_command', 'mpv_wait_event',
                    'mpv_terminate_destroy']:
-        if not re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+' + symbol + r'$', info, re.M):
+        if not re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+' + symbol + r'$', info, re.MULTILINE):
             raise SystemExit(f'Missing libmpv export: {symbol}')
-    system = ndk / 'sysroot/usr/lib/aarch64-linux-ohos'
-    for dep in re.findall(r'NEEDED.*?\[(.*?)\]', info):
-        if dep not in names and (dep == 'libc++_shared.so' or not (system / dep).is_file()):
-            raise SystemExit(f'Unresolved libmpv dependency: {dep}')
+
+
+def library_dependencies(llvm, library, name):
+    if ARM64 + name == CORE:
+        return verify_library(llvm, library)
+    flags = ['--dyn-syms'] if name == 'libmpv.so' else []
+    info = subprocess.check_output([llvm / 'llvm-readelf', '-h', '-d', '--wide',
+                                    *flags, library], text=True)
+    if not all(re.search(pattern, info) for pattern in
+               [r'Class:\s+ELF64\b', r'Machine:\s+AArch64\b', r'Type:\s+DYN\b']):
+        raise SystemExit(f'Expected AArch64 ELF64 DYN: {name}')
+    if name == 'libmpv.so':
+        verify_mpv_symbols(info)
+    return re.findall(r'NEEDED.*?\[(.*?)\]', info)
+
+
+def verify_arm64_libraries(archive, names):
+    ndk = find_ndk()
+    llvm = ndk / 'llvm/bin'
+    # Match exact target names even when the host filesystem is case insensitive.
+    system = {p.name for p in (ndk / 'sysroot/usr/lib' / TRIPLE).iterdir()
+              if SHARED_OBJECT.fullmatch(p.name) and p.is_file()}
+    system.discard('libc++_shared.so')
+    dependencies = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        library = Path(tmp) / 'packaged.so'
+        for name in sorted(names):
+            with archive.open(ARM64 + name) as source, library.open('wb') as target:
+                shutil.copyfileobj(source, target)
+            dependencies[name] = library_dependencies(llvm, library, name)
+            for dep in dependencies[name]:
+                if dep not in names and dep not in system:
+                    raise SystemExit(f'Unresolved {name} dependency: {dep}')
+    return dependencies
 
 
 def verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=False):
@@ -142,13 +193,16 @@ def verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=F
             raise SystemExit(f'Unexpected HAP metadata: {metadata}')
         if len(set(z.namelist())) != len(z.namelist()):
             raise SystemExit('Duplicate entries in HAP')
-        names = {Path(p).name for p in z.namelist() if Path(p).parent.as_posix() == 'libs/arm64-v8a'}
+        names = {p[len(ARM64):] for p in z.namelist() if p.startswith(ARM64) and p != ARM64}
+        for name in names:
+            if not SHARED_OBJECT.fullmatch(name):
+                raise SystemExit(f'Invalid ARM64 library name: {name}')
         actual_mode = metadata.get('buildMode')
         if mode is not None and actual_mode != mode:
             raise SystemExit(f'Expected {mode} HAP, got {actual_mode}')
         required = {'libflutter.so', 'libduanju_core.so'}
         if product:
-            required.update(['libmpv.so', 'libffmpegkit_napi.so'])
+            required.update(['libmpv.so', 'libffmpegkit_napi.so', 'libc++_shared.so'])
             if actual_mode == 'release':
                 required.add('libapp.so')
                 if metadata.get('debug') is not False:
@@ -163,8 +217,8 @@ def verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=F
                 raise SystemExit('Missing EntryAbility background audio mode')
         if required - names or z.testzip() is not None:
             raise SystemExit(f'Invalid HAP or missing libraries: {required - names}, got {names}')
+        dependencies = verify_arm64_libraries(z, names)
         if product:
-            verify_mpv(project, z, names)
             bytecode = b''.join(z.read(p) for p in z.namelist() if p.endswith('.abc'))
             registrant = project / 'ohos/entry/src/main/ets/plugins/GeneratedPluginRegistrant.ets'
             source = registrant.read_text('utf-8') if check_stage else None
@@ -176,10 +230,8 @@ def verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=F
             for channel in [b'guoapp/ohos/documents', b'duanju/media', b'guoapp/ohos/pip']:
                 if channel not in bytecode:
                     raise SystemExit(f'Missing HarmonyOS channel: {channel}')
-        packaged = project / 'packaged.so'
-        packaged.write_bytes(z.read(CORE))
-        verify_library(find_ndk() / 'llvm/bin', packaged)
         print(identity, sorted(names))
+        return dependencies
 
 
 def package_hap(project, identity, output, *extra, product=True, mode='debug'):
@@ -202,7 +254,7 @@ def main():
     explicit = any(item.strip() for item in os.environ.get('BUNDLED_MODULES', '').split(','))
     prepare_bundled_modules([] if explicit else ['bundled-modules/hongguo'])
     build_ohos_core(ROOT)
-    project = Path(tempfile.mkdtemp(prefix='guoapp_'))
+    project = create_stage()
     print('Stage project:', project, flush=True)
     identity = configure(project, APP, 'com.ronglexie.guoapp')
     stage_app(project)

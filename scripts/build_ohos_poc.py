@@ -1,19 +1,18 @@
 """Build an isolated Flutter OHOS smoke-test app, leaving the product untouched."""
 import argparse
 import json
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
-import zipfile
+from pathlib import Path
 
-from ohos_native import build_ohos_core, find_ndk, verify_library
+from build_ohos import CORE, package_hap
+from ohos_native import build_ohos_core
 
 ROOT = Path(__file__).resolve().parents[1]
 POC = ROOT / 'scripts/ohos/poc'
 BUNDLE = 'com.ronglexie.guoapp_poc'
-CORE = 'libs/arm64-v8a/libduanju_core.so'
 
 
 def main():
@@ -24,7 +23,7 @@ def main():
     if not flutter:
         parser.error('Add Flutter OHOS to PATH')
     version = re.search(r'^version: ([0-9.]+)[+]([0-9]+)',
-                        (ROOT / 'pubspec.yaml').read_text(encoding='utf-8'), re.M)
+                        (ROOT / 'pubspec.yaml').read_text(encoding='utf-8'), re.MULTILINE)
     if not version:
         parser.error('Expected a version with a numeric build number')
     name, code = version.groups()
@@ -56,22 +55,8 @@ def main():
     target.parent.mkdir(exist_ok=True, parents=True)
     shutil.copyfile(ROOT / 'ohos/entry' / CORE, target)
     run('pub', 'get', '--enforce-lockfile', *(['--offline'] if args.offline else []))
-    run('build', 'hap', '--debug', '--no-codesign', '--no-pub', '--target-platform', 'ohos-arm64')
-    hap = ohos / 'entry/build/default/outputs/default/entry-default-unsigned.hap'
-    with zipfile.ZipFile(hap) as z:
-        app = json.loads(z.read('module.json'))['app']
-        if (app['bundleName'], app['versionName'], app['versionCode']) != (BUNDLE, name, int(code)):
-            raise SystemExit(f'Unexpected HAP metadata: {app}')
-        if 'libs/arm64-v8a/libflutter.so' not in z.namelist() or z.testzip() is not None:
-            raise SystemExit('Missing ARM64 Flutter engine or invalid HAP')
-        # Hvigor can strip the library. Verify the packaged ELF itself.
-        packaged = project / 'packaged.so'
-        packaged.write_bytes(z.read(CORE))
-        verify_library(find_ndk() / 'llvm/bin', packaged)
     output = ROOT / 'build/ohos/guoapp-poc-unsigned.hap'
-    output.parent.mkdir(exist_ok=True, parents=True)
-    shutil.copyfile(hap, output)
-    print(output)
+    package_hap(project, (BUNDLE, name, int(code)), output, product=False, mode='debug')
 
 
 if __name__ == '__main__':

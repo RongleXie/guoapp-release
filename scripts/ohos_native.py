@@ -1,11 +1,11 @@
 """Build the ARM64 HarmonyOS core in isolation. See docs/ohos.md."""
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 TRIPLE = 'aarch64-linux-ohos'
 
@@ -28,12 +28,13 @@ def verify_library(llvm, library):
                [r'Class:\s+ELF64', r'Machine:\s+AArch64', r'Type:\s+DYN']):
         raise SystemExit('动态库不是 ARM64 ELF64 DYN')
     for name in ['DuanjuRequest', 'DuanjuFree']:
-        if not re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+' + name + r'\s*$', info, re.M):
+        if not re.search(r'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+' + name + r'\s*$', info, re.MULTILINE):
             raise SystemExit('缺失导出符号 ' + name)
     needed = re.findall(r'NEEDED.*?\[(.*?)\]', info)
     if {'liblog.so', 'libandroid.so', 'libc.so.6'}.intersection(needed):
         raise SystemExit('发现不兼容的动态库依赖 ' + str(needed))
     print('ELF64 AArch64 | DuanjuRequest + DuanjuFree |', needed)
+    return needed
 
 
 def build_ohos_core(root):
