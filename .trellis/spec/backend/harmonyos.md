@@ -7,10 +7,14 @@
 ## 2. 接口
 
 - `python -B scripts/build_ohos.py [--offline] [--release] [--check]` 构建正式入口，`scripts/build_ohos_poc.py` 构建 FFI 验证包。
-- `verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=False)` 校验解包内容。`identity` 由包名、版本名和整数版本号组成。
+- 验证包使用 `package_hap(..., product=False, mode='debug')`，保留全量 ARM64 检查，跳过正式应用专属插件、通道与权限检查。
+- `verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=False)` 校验解包内容。`identity` 由包名、版本名和整数版本号组成。返回以 ARM64 库文件名为键、直接依赖列表为值的映射，供候选清单复用。
+- `python -B scripts/ohos_release.py [--source DIR] --output NEW_DIR` 从干净源码副本生成本地候选清单。仅校验 Go 核心的提交来源，验签由设备脚本完成。
 - `python -B scripts/ohos_device.py <hap> [--target ID] [--install | --upgrade] [--start] [--signer-sha256 HEX]` 只接受正式应用。
 
 ## 3. 数据与环境
+
+Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，避免 Hvigor 错误 00303231。显式 PUB_CACHE 使用绝对路径，默认缓存位于 LOCALAPPDATA 下的 Pub/Cache。不要覆盖开发者已签名的旧工程。
 
 环境变量见 [构建说明](../../../docs/ohos.md)。从根 pubspec.yaml 取版本。未指定 `BUNDLED_MODULES` 时内置 hongguo。Go 以 android/arm64 编译，通过 overlay 和 `openharmony_compat` 适配运行时，业务平台为 ohos。最终 ELF 提供 `DuanjuRequest` 与 `DuanjuFree`。验签、内容检查与安装共用本地快照。
 
@@ -21,6 +25,7 @@
 | HTTP 502 | 返回失败和错误信息，无业务数据，服务恢复后可重试 |
 | 缓存缺片 | 补齐对应分片，保留其他有效内容 |
 | 版本冲突、缺库、插件缺失、未签名 | 阻止相应构建或部署步骤 |
+| ARM64 库架构不符、依赖只存在于其他 ABI、包内缺少 C++ 运行库 | 拒绝正式包。逐库按区分大小写的文件名匹配本 ABI 或目标 SDK 的系统库 |
 | 单包查询失败 | 设备端复核安装列表，状态未知时停止首次安装 |
 | 多设备未指定目标、升级缺上版证书链摘要或版本未递增 | 停止操作，保留已有应用 |
 
@@ -30,7 +35,11 @@
 
 ## 6. 测试断言
 
+运行 `python -B scripts/test_ohos_hap.py -v`。检查 Windows 临时目录跨盘回退、FFmpeg 版本化文件名、错误架构及跨 ABI 缺库拒绝。每个 ARM64 动态库只调用一次 llvm-readelf，临时文件独立于签名工程。改动解析逻辑时，另用真实包副本去掉 libavcodec.so.60，确认报告缺失依赖。
+
 在 native 下执行 `go vet -tags=openharmony_compat ./core` 和 `go test -tags=openharmony_compat ./core -run '^TestHarmony' -count=10`，检查平台隔离、初始化、模块安装、代理字节、恢复、缓存与释放。在根目录执行 `python -B scripts/test_ohos_device.py -v`，覆盖失败响应、签名缺失、目标歧义、版本、安装确认及启动后 PID。真机额外验证 FFI 压力、HTTPS、冷启动和升级数据。
+
+运行 `python -B scripts/test_ohos_release.py -v`。覆盖指定源码目录、工作树改动、Go 标签与提交不匹配、已有目录保护和校验文件回读。真实候选需比对包内库摘要与构建依赖，记录媒体组件的来源与许可差异。
 
 ## 7. 常见错误与修正
 

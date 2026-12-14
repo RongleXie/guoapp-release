@@ -16,6 +16,8 @@
 
 ## 构建
 
+Windows 上，正式应用的 Stage 和 Pub 缓存需要在同一盘符上，否则 Hvigor 可能报 00303231，指出插件 srcPath 无法转为相对路径。源码仓库仍可放在其他盘。构建脚本先检查系统临时目录，再考虑本地应用数据目录下的 Temp 和 Pub 缓存旁的 guoapp-temp。自定义 PUB_CACHE 时使用绝对路径。以构建日志输出的 Stage project 为准。
+
 Windows 已验证 Python 3.10、PyYAML、Go 1.27.3、DevEco Native SDK 26.0.1.130、Flutter OHOS oh-3.50.0-preview 提交 `9b4e3db89ed77afbfe625e074e78b70e4c6d928e` 和 Dart 3.14.0。浅克隆若被识别为 0.0.0-unknown，本次只在该提交的本地 SDK 副本加 3.50.0 标签并重新生成 bin/cache/flutter.version.json，实际仍为预览版。不要推送 SDK 标签。安装 Git LFS 并确认固定版本的 FFmpeg HAR 已完整下载。
 
 将 `$dev` 与 `$flutterOhos` 设为 DevEco Studio 和 Flutter OHOS 根目录，在仓库根目录执行。
@@ -39,7 +41,20 @@ python -B scripts/build_ohos_poc.py
 2. 固定 ErBWs/media-kit 提交 `33bb9f4b7aa6ec3ea205de3a2570d5c19e658526`，FFmpeg Kit 提交 `74c2fda161913d1161771a0fbc8cf51ba6bcdd16`，核验 HAR 的 SHA-256。播放复用 MPV，AVSession 负责系统控制，独立 XComponent 承接画中画。合并默认写入应用文档目录的“合并视频”。外部导出、历史异构文件和真机编解码仍待验收。
 3. 打包后核对 ZIP 完整性、身份、构建模式、权限、后台音频、八项插件和文档、媒体、画中画三个通道。检查引擎、Go FFI 导出、MPV ABI 与动态依赖及 FFmpeg NAPI。Release 还需包含 libapp.so 并关闭调试。详见[前端接口](../.trellis/spec/frontend/harmonyos.md)和[原生检查](../.trellis/spec/backend/harmonyos.md)。
 
+## 生成本地 Release 候选清单
+
+在干净的源码副本中完成 Release 构建，保留该副本的 `build/ohos/guoapp-release-unsigned.hap`。在运行检查工具的仓库根目录执行以下命令。将 `$source` 指向构建时的 Git 根目录，默认使用当前脚本所属仓库。每次给出新的输出目录，避免替换已核验的文件。
+
+~~~powershell
+python -B scripts/test_ohos_release.py -v
+python -B scripts/ohos_release.py --source $source --output build/ohos/rc-local-001
+~~~
+
+工具核对包名、版本、Release 配置和全部 ARM64 动态库，再将包内 Go 核心的提交与源码 HEAD 比对。输出包括 HAP 副本、`inventory.json`、四份现有许可或声明文本和 `SHA256SUMS`。清单中 `revisionScope` 仅指向 Go 核心。Flutter 与 ArkTS 的来源仍需结合构建记录核实。锁文件摘要取自指定源码目录。清单不执行验签，签名完成后按下一节重新验签并记录新摘要。
+
 ## 签名、安装与升级
+
+签名前可运行 `python -B scripts/test_ohos_hap.py -v` 检查打包脚本。正式包构建和本地验签都会对 libs/arm64-v8a 内的各个动态库检查 ELF64、AArch64、DYN 和直接依赖。所有依赖必须由该 ABI 的包内文件或 Native SDK 的系统库满足。libc++_shared.so 必须随正式包提供。其他 ABI 中的同名库不能补足 ARM64 依赖。目标设备仍需验证实际加载与解码。
 
 在 DevEco 打开本次正式工程的 ohos 子目录。核对 `AppScope/app.json5` 中的 `com.ronglexie.guoapp`、版本和设备，使用本机匹配的调试签名生成 signed HAP。构建脚本显式禁用签名，重新运行脚本会创建新工程。保管好签名配置、证书、私钥和口令，全部留在本机。
 
