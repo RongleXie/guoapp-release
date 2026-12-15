@@ -10,7 +10,7 @@
 
 - 云端执行 `bash scripts/ci_ohos.sh`，最后调用 `python3 -B scripts/build_ohos.py --release --offline`。按[下载说明](../../../docs/ohos-ci.md)获取产物。默认分支未包含该工作流时，用 `gh run rerun <run-id> -R RongleXie/guoapp` 重跑原提交。
 
-- `python -B scripts/build_ohos.py [--offline] [--release] [--check]` 构建正式入口，`scripts/build_ohos_poc.py` 构建 FFI 验证包。
+- `python -B scripts/build_ohos.py [--offline] [--release] [--check] [--keep-stage]` 构建正式入口，`scripts/build_ohos_poc.py [--keep-stage]` 构建 FFI 验证包，`scripts/build_ohos_media_probe.py [--offline] [--check] [--keep-stage]` 构建媒体对照包。
 - 验证包使用 `package_hap(..., product=False, mode='debug')`，保留全量 ARM64 检查，跳过正式应用专属插件、通道与权限检查。
 - `verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=False)` 校验解包内容。`identity` 由包名、版本名和整数版本号组成。返回以 ARM64 库文件名为键、直接依赖列表为值的映射，供候选清单复用。
 - `python -B scripts/ohos_release.py [--source DIR] --output NEW_DIR` 从干净源码副本生成本地候选清单。仅校验 Go 核心的提交来源，验签由设备脚本完成。
@@ -20,7 +20,7 @@
 
 云端在 `RUNNER_TEMP` 下隔离 `PUB_CACHE`、`FLUTTER_ROOT` 和 SDK。锁定 Flutter OHOS 提交与插件依赖，核对 SDK 分卷、FFmpeg HAR 和 MPV ZIP 摘要。产物 `guoapp-ohos-arm64-<完整提交号>` 仅含 `guoapp-release-unsigned.hap` 和 `SHA256SUMS`，保留一天。签名与验签在本机完成。
 
-Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，避免 Hvigor 错误 00303231。显式 PUB_CACHE 使用绝对路径，默认缓存位于 LOCALAPPDATA 下的 Pub/Cache。不要覆盖开发者已签名的旧工程。
+Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，避免 Hvigor 错误 00303231。显式 PUB_CACHE 使用绝对路径，默认缓存位于 LOCALAPPDATA 下的 Pub/Cache。不要覆盖开发者已签名的旧工程。`build_stage(keep=args.keep_stage) 默认回收本次新建的 Stage，`--keep-stage` 才保留。云端构建默认回收。签名构建先加 `--keep-stage`，待构建结束后再打开打印的 `Stage project` 下的 `ohos/` 配置签名。仓库产物位于 `build/ohos/`，与 Stage 回收互不影响。Stage 根目录身份变化时不删除替换目录，清理失败只警告，不遮蔽原始构建异常。
 
 环境变量见 [构建说明](../../../docs/ohos.md)。从根 pubspec.yaml 取版本。未指定 `BUNDLED_MODULES` 时内置 hongguo。Go 以 android/arm64 编译，通过 overlay 和 `openharmony_compat` 适配运行时，业务平台为 ohos。最终 ELF 提供 `DuanjuRequest` 与 `DuanjuFree`。验签、内容检查与安装共用本地快照。
 
