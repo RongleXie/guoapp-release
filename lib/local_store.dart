@@ -1233,7 +1233,7 @@ class LocalStore extends ChangeNotifier {
         query,
         ...recentSearches.where((entry) => _recentSearchKey(entry) != key),
       ].take(_maxRecentSearches).toList();
-await _saveUserSetting('recentSearches', entries);
+      await _saveUserSetting('recentSearches', entries);
     });
   }
 
@@ -1250,7 +1250,7 @@ await _saveUserSetting('recentSearches', entries);
           if (entry != query) entry,
       ];
       if (entries.length == current.length) return;
-await _saveUserSetting('recentSearches', entries);
+      await _saveUserSetting('recentSearches', entries);
     });
   }
 
