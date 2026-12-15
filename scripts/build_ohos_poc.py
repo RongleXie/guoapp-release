@@ -4,10 +4,9 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
-from build_ohos import CORE, package_hap
+from build_ohos import CORE, add_stage_option, build_stage, package_hap
 from ohos_native import build_ohos_core
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +17,7 @@ BUNDLE = 'com.ronglexie.guoapp_poc'
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--offline', action='store_true', help='Use cached Dart packages')
+    add_stage_option(parser)
     args = parser.parse_args()
     flutter = shutil.which('flutter')
     if not flutter:
@@ -28,9 +28,11 @@ def main():
         parser.error('Expected a version with a numeric build number')
     name, code = version.groups()
     build_ohos_core(ROOT)
-    project = Path(tempfile.mkdtemp(prefix='guoapp_poc_'))
-    print('Stage project:', project, flush=True)
+    with build_stage(keep=args.keep_stage, poc=True) as project:
+        build_poc(project, args, flutter, name, code)
 
+
+def build_poc(project, args, flutter, name, code):
     def run(*cmd):
         subprocess.run([flutter, *cmd], check=True, cwd=project)
 

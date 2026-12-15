@@ -5,9 +5,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -23,7 +26,7 @@ SHARED_OBJECT = re.compile(r'[a-zA-Z0-9_+.-]+\.so(?:\.\d+)*')
 FFMPEG_SHA = '556e6cf865780b200a1e6bab36716675ad6d9dcff72c6a12f59ce3c7ef5c7f09'
 
 
-def create_stage():
+def create_stage(*, poc=False):
     parents = [Path(tempfile.gettempdir())]
     if os.name == 'nt':
         # Hvigor resolves Pub plugins relative to the Stage (00303231 across drives).
@@ -42,11 +45,65 @@ def create_stage():
             continue
         try:
             parent.mkdir(parents=True, exist_ok=True)
-            return Path(tempfile.mkdtemp(prefix='guoapp_', dir=parent))
+            prefix = 'guoapp_poc_' if poc else 'guoapp_'
+            return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
         except OSError:
             continue
     raise SystemExit('Set TEMP and TMP to a writable directory outside the repository '
                      'on the same drive as the Pub cache')
+
+
+def add_stage_option(parser):
+    parser.add_argument('--keep-stage', action='store_true',
+                        help='Keep the temporary Stage project for DevEco signing or debugging, even on failure')
+
+
+def _windows_stage_path(project):
+    # OHPM dependency paths can exceed MAX_PATH on the Windows build host.
+    path = str(project)
+    if path.startswith('\\\\?\\'):
+        return path
+    if path.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + path[2:]
+    return '\\\\?\\' + path
+
+
+def _remove_windows_tree(path):
+    # OHPM and Node link directories into shared caches. Remove only the link.
+    with os.scandir(path) as entries:
+        for entry in entries:
+            attrs = entry.stat(follow_symlinks=False).st_file_attributes
+            if not attrs & stat.FILE_ATTRIBUTE_DIRECTORY:
+                os.unlink(entry.path)
+            elif attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                os.rmdir(entry.path)
+            else:
+                _remove_windows_tree(entry.path)
+    os.rmdir(path)
+
+
+@contextmanager
+def build_stage(*, keep=False, poc=False):
+    project = create_stage(poc=poc)
+    original = project.lstat()
+    try:
+        print('Stage project:', project, flush=True)
+        yield project
+    finally:
+        if keep:
+            print('Kept Stage project:', project, flush=True)
+        else:
+            try:
+                current = project.lstat()
+                if (not stat.S_ISDIR(current.st_mode) or not os.path.samestat(original, current)
+                        or getattr(current, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise OSError('Stage directory was replaced')
+                if os.name == 'nt':
+                    _remove_windows_tree(_windows_stage_path(project))
+                else:
+                    shutil.rmtree(project)
+            except OSError as error:
+                print(f'Warning: could not clean Stage project {project}: {error}', file=sys.stderr)
 
 
 def flutter(project, *args):
@@ -249,13 +306,17 @@ def main():
     parser.add_argument('--offline', action='store_true', help='Use cached Dart packages')
     parser.add_argument('--release', action='store_true')
     parser.add_argument('--check', action='store_true', help='Analyze and test before packaging')
+    add_stage_option(parser)
     args = parser.parse_args()
     # prepare_bundled_modules already loads BUNDLED_MODULES.
     explicit = any(item.strip() for item in os.environ.get('BUNDLED_MODULES', '').split(','))
     prepare_bundled_modules([] if explicit else ['bundled-modules/hongguo'])
     build_ohos_core(ROOT)
-    project = create_stage()
-    print('Stage project:', project, flush=True)
+    with build_stage(keep=args.keep_stage) as project:
+        build_app(project, args)
+
+
+def build_app(project, args):
     identity = configure(project, APP, 'com.ronglexie.guoapp')
     stage_app(project)
     flutter(project, 'pub', 'get', '--enforce-lockfile', *(['--offline'] if args.offline else []))

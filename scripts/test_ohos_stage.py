@@ -1,0 +1,95 @@
+"""Exercise Stage ownership and cleanup without running Flutter or touching the SDK."""
+import contextlib
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import build_ohos as build
+import build_ohos_media_probe as probe
+import build_ohos_poc as poc
+
+
+class StageLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(tempfile, 'gettempdir', return_value=str(self.root)))
+        stack.enter_context(patch.dict(os.environ, PUB_CACHE=str(self.root / 'Pub')))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        self.errors = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
+    def test_default_removes_only_its_own_stage(self):
+        existing = self.root / 'guoapp_existing'
+        existing.mkdir()
+        output = self.root / 'package.hap'
+        with build.build_stage() as project:
+            self.assertEqual(project.parent, self.root)
+            asset = project / 'ohos/entry/build'
+            asset.mkdir(parents=True)
+            (asset / 'file').touch()
+            output.write_bytes(b'package')
+        self.assertFalse(project.exists())
+        self.assertTrue(existing.is_dir())
+        self.assertEqual(output.read_bytes(), b'package')
+
+    def test_failure_obeys_keep_flag_and_preserves_original_exception(self):
+        for keep in [False, True]:
+            with self.subTest(keep=keep), self.assertRaisesRegex(SystemExit, 'build error'):
+                with build.build_stage(keep=keep) as project:
+                    (project / 'marker').touch()
+                    raise SystemExit('build error')
+            self.assertEqual((project / 'marker').is_file(), keep)
+
+    def test_replaced_stage_is_left_alone_even_on_failure(self):
+        with self.assertRaisesRegex(RuntimeError, 'original'):
+            with build.build_stage() as project:
+                project.rename(self.root / 'old')
+                project.mkdir()
+                (project / 'unrelated').touch()
+                raise RuntimeError('original')
+        self.assertTrue((project / 'unrelated').exists())
+        self.assertIn('Stage directory was replaced', self.errors.getvalue())
+
+    def test_shared_cache_link_and_long_path(self):
+        cache = self.root / 'Pub'
+        cache.mkdir()
+        marker = cache / 'marker'
+        marker.touch()
+        with build.build_stage() as project:
+            link = project / 'oh_modules'
+            if os.name == 'nt':
+                import _winapi
+                _winapi.CreateJunction(str(cache), str(link))
+                project = Path(build._windows_stage_path(project))
+            else:
+                link.symlink_to(cache, target_is_directory=True)
+            nested = project / ('a' * 150) / ('b' * 150)
+            nested.mkdir(parents=True)
+            (nested / 'payload').touch()
+        self.assertTrue(marker.exists())
+        self.assertFalse(project.exists(), self.errors.getvalue())
+
+    def test_all_build_entry_points_keep_only_when_requested(self):
+        for module, callback in [(build, 'build_app'), (probe, 'build_probe'), (poc, 'build_poc')]:
+            for flags in [[], ['--keep-stage']]:
+                with self.subTest(module=module.__name__, flags=flags), contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(sys, 'argv', [module.__name__, *flags]))
+                    stack.enter_context(patch.object(build, 'prepare_bundled_modules'))
+                    stack.enter_context(patch.object(module, 'build_ohos_core'))
+                    stack.enter_context(patch.object(build.shutil, 'which', return_value='tool'))
+                    run = stack.enter_context(patch.object(module, callback))
+                    module.main()
+                    run.assert_called_once()
+                    project = run.call_args.args[0]
+                    self.assertEqual(project.is_dir(), bool(flags))
+                    if module is poc:
+                        self.assertTrue(project.name.startswith('guoapp_poc_'))
+
+
+if __name__ == '__main__':
+    unittest.main()
