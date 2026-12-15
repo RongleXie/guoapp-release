@@ -333,7 +333,7 @@ void main() {
     // 焦点落到新剧胶囊后，遥控确认键切榜（不用鼠标点）。
     // 从标签往上找 InkWell 的焦点，不取外层 FocusRing 的节点。
     final chipFocus = Focus.of(
-      tester.element(find.text('新剧')),
+      tester.element(find.text('新剧').first),
       createDependency: false,
     );
     expect(chipFocus.canRequestFocus, isTrue);
