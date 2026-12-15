@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,10 +11,20 @@ import 'core_bridge.dart';
 class AppDevice {
   const AppDevice({
     this.television = false,
+    // 默认 false = 未知/未探到，不能默认 true：探不到时默认
+    // 有触摸会堵死盒子遥控自救的方向键判据（无触摸大屏
+    // 横屏），误判平板后方向键永远切不回电视形态。真手机/
+    // 平板由 detect() 探到 FINGER 后明确报 true；未知时
+    // 方向键自救还有大屏横屏尺寸门槛兜底，不误切手机。
+    this.touchscreen = false,
     this.version = '',
     this.usesCompatibleRendering = false,
   });
   final bool television;
+
+  /// 设备声明有触摸屏。盒子误判成平板时，遥控自救靠它区分
+  /// 「无触摸的大屏横屏 = 盒子」与平板外接键盘。
+  final bool touchscreen;
   final String version;
   final bool usesCompatibleRendering;
   static const channel = MethodChannel('duanju/device');
@@ -24,13 +35,25 @@ class AppDevice {
 
   static Future<AppDevice> detect({
     AppDevice fallback = const AppDevice(),
+    String? operatingSystem,
+    Future<String> Function()? readVersion,
   }) async {
-    if (defaultTargetPlatform != TargetPlatform.android) {
+    final ohos = (operatingSystem ?? Platform.operatingSystem) == 'ohos';
+    if (ohos || defaultTargetPlatform != TargetPlatform.android) {
+      // 鸿蒙包面向触屏手机和平板。即使版本查询失败，外接键盘的
+      // 方向键也不应被当作盒子遥控器，触发并保存电视模式。
+      final touchscreen = ohos || defaultTargetPlatform == TargetPlatform.iOS;
       try {
-        final info = await PackageInfo.fromPlatform();
-        return AppDevice(version: info.version);
+        final version = readVersion == null
+            ? (await PackageInfo.fromPlatform()).version
+            : await readVersion();
+        return AppDevice(version: version, touchscreen: touchscreen);
       } catch (_) {
-        return fallback;
+        return AppDevice(
+          version: fallback.version,
+          touchscreen: touchscreen,
+          usesCompatibleRendering: fallback.usesCompatibleRendering,
+        );
       }
     }
     try {
@@ -41,8 +64,10 @@ class AppDevice {
       if (television is! bool) return fallback;
       final version = data?['version'];
       final compatible = data?['compatibleRendering'];
+      final touchscreen = data?['touchscreen'];
       return AppDevice(
         television: television,
+        touchscreen: touchscreen is bool ? touchscreen : fallback.touchscreen,
         version: version is String && version.isNotEmpty
             ? version
             : fallback.version,

@@ -91,6 +91,23 @@ class MemoryFiles extends LocalFiles {
   @override
   Future<void> quarantine(String name) async => contents.remove(name);
 
+  // 必须覆写：基类走真实 File IO，widget test 的 FakeAsync 区
+  // await IO 完成永不达，openStore 整段挂死（calendar/diagnostics
+  // CI 实证各挂满超时）。内存版只动 contents。
+  @override
+  Future<void> removeFile(String name) async {
+    contents.remove(name);
+    contents.remove('$name.bak');
+  }
+
+  @override
+  Future<void> scrubBackup(String name, List<String> needles) async {
+    final backup = contents['$name.bak'];
+    if (backup != null && needles.any(backup.contains)) {
+      contents.remove('$name.bak');
+    }
+  }
+
   @override
   Future<Map<String, String>> dump() async => Map.of(contents);
 }
@@ -99,6 +116,9 @@ Future<LocalStore> openStore([
   Map<String, Object> initial = const {},
   Future<String> Function(String pin, String salt)? pinHasher,
   LocalFiles? files,
+  // tester.runAsync 真实区里没有 test zone，addTearDown 会抛；
+  // 那种调用传 false 并在测试区自行 addTearDown(store.dispose)。
+  bool registerTearDown = true,
 ]) async {
   SharedPreferences.setMockInitialValues(Map.of(initial));
   final store = await LocalStore.open(
@@ -106,7 +126,7 @@ Future<LocalStore> openStore([
     files ?? MemoryFiles(),
     pinHasher: pinHasher,
   );
-  addTearDown(store.dispose);
+  if (registerTearDown) addTearDown(store.dispose);
   return store;
 }
 

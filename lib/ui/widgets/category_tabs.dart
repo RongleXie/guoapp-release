@@ -8,6 +8,7 @@ import 'bar_button.dart';
 import 'choice_panel.dart';
 import 'focus_ring.dart';
 import 'pill_button.dart';
+import 'tab_swipe.dart';
 
 class CategoryTabs<T> extends StatefulWidget {
   const CategoryTabs({
@@ -34,6 +35,7 @@ class CategoryTabs<T> extends StatefulWidget {
 
 class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   final _scroll = ScrollController();
+  final _viewport = GlobalKey();
   final _keys = <T, GlobalKey>{};
   final _row = GlobalKey();
   bool _overflows = false;
@@ -41,9 +43,18 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   bool _sliding = false;
 
   @override
+  void initState() {
+    super.initState();
+    // 直达深分类打开时选中胶囊可能在屏外，首帧滚入。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+  }
+
+  @override
   void didUpdateWidget(covariant CategoryTabs<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.selected != widget.selected) {
+    // 选中变化或分类异步加载（数量变化）后校正选中胶囊可见性。
+    if (oldWidget.selected != widget.selected ||
+        oldWidget.options.length != widget.options.length) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
     }
   }
@@ -54,15 +65,35 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
     super.dispose();
   }
 
+  /// 选中胶囊滚入：只滚本行（不连带外层竖向列表，如 TV 分类行在
+  /// 内容滚动区内），已完整可见时不动，点按可见胶囊不跳位。
   void _reveal() {
-    final context = _keys[widget.selected]?.currentContext;
-    if (context == null || !mounted) return;
-    Scrollable.ensureVisible(
-      context,
-      alignment: 0.5,
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
+    if (!mounted || !_scroll.hasClients) return;
+    final key = _keys[widget.selected];
+    if (key == null) return;
+    final viewportContext = _viewport.currentContext;
+    if (viewportContext == null) return;
+    final metrics = capsuleItemMetrics(viewportContext, key);
+    if (metrics == null) return;
+    final position = _scroll.position;
+    final target = capsuleRevealOffset(
+      pixels: position.pixels,
+      minExtent: position.minScrollExtent,
+      maxExtent: position.maxScrollExtent,
+      viewportWidth: position.viewportDimension,
+      itemLeftInViewport: metrics.left,
+      itemWidth: metrics.width,
     );
+    if (target == null) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(target);
+    } else {
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   void _measure(double inset) {
@@ -135,6 +166,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
                 NotificationListener<ScrollMetricsNotification>(
                   onNotification: _metricsChanged,
                   child: SingleChildScrollView(
+                    key: _viewport,
                     controller: _scroll,
                     scrollDirection: Axis.horizontal,
                     padding: EdgeInsets.only(
@@ -249,6 +281,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
             child: NotificationListener<ScrollMetricsNotification>(
               onNotification: _metricsChanged,
               child: SingleChildScrollView(
+                key: _viewport,
                 controller: _scroll,
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 4),

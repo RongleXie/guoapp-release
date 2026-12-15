@@ -106,7 +106,15 @@ Map<String, dynamic> _stringMap(Object? value) => value is Map<String, dynamic>
 
 abstract final class _NativeWorkers {
   static const _maxIdle = 8;
+
+  /// worker 总量封顶：此前并发请求多少就 spawn 多少
+  /// isolate，卡死在 FFI 里的 worker 不回收、调用方超时
+  /// 后新请求继续 spawn，低内存设备上叠加到被杀。超限
+  /// 排队等空闲 worker，调用方超时口径不变。
+  static const _maxWorkers = 16;
   static final _idle = <SendPort>[];
+  static final _waiters = <Completer<SendPort>>[];
+  static var _total = 0;
   static final _pending = <int, (Completer<Map<String, dynamic>>, SendPort)>{};
   static ReceivePort? _inbox;
   static var _nextId = 0;
@@ -121,9 +129,12 @@ abstract final class _NativeWorkers {
       final entry = _pending.remove(id);
       if (entry == null) return;
       final (completer, worker) = entry;
-      if (_idle.length < _maxIdle) {
+      if (_waiters.isNotEmpty) {
+        _waiters.removeAt(0).complete(worker);
+      } else if (_idle.length < _maxIdle) {
         _idle.add(worker);
       } else {
+        _total--;
         worker.send(null);
       }
       if (error != null) {
@@ -135,9 +146,25 @@ abstract final class _NativeWorkers {
     return port.sendPort;
   }
 
+  static Future<SendPort> _acquire() async {
+    if (_idle.isNotEmpty) return _idle.removeLast();
+    if (_total < _maxWorkers) {
+      _total++;
+      try {
+        return await _spawn();
+      } catch (_) {
+        _total--;
+        rethrow;
+      }
+    }
+    final waiter = Completer<SendPort>();
+    _waiters.add(waiter);
+    return waiter.future;
+  }
+
   static Future<Map<String, dynamic>> request(String body) async {
     final inbox = _ensureInbox();
-    final worker = _idle.isNotEmpty ? _idle.removeLast() : await _spawn();
+    final worker = await _acquire();
     final id = ++_nextId;
     final completer = Completer<Map<String, dynamic>>();
     _pending[id] = (completer, worker);
@@ -235,6 +262,10 @@ abstract class AppRepository {
       listener();
     }
   }
+
+  /// 是否 Python 爬虫站源：调用按需串行、预载只备下一集
+  /// （对齐 FongMi 单实例调用方式），模块/红果不受影响。
+  bool isPythonSpiderSource(String source) => false;
 
   Future<void> cancelPreload() async {}
   Future<PlaybackPlan?> preload(
@@ -436,6 +467,17 @@ class NativeRepository extends AppRepository {
   static final _coverDecoder = CoverDecoder();
   static final _coverPaths = <String, String>{};
   static final _memoryCovers = <String, Uint8List>{};
+
+  /// 内存封面总字节预算：此前只有 200 张张数上限，单张
+  /// 可达数 MB，低内存盒子上与图片解码缓存叠加有 LMK
+  /// 风险。超预算淘汰最旧，单张超限不驻留（照常返回）。
+  static const _memoryCoverBudget = 32 << 20;
+  static var _memoryCoverBytes = 0;
+
+  static void _clearMemoryCovers() {
+    _memoryCovers.clear();
+    _memoryCoverBytes = 0;
+  }
   static final _coverInflight = <String, Future<CoverAsset>>{};
   NativeRepository({this.background = false, this.nativeRequest}) {
     _androidSpiders.proxyUrlResolver = _sniffProxyUrl;
@@ -565,6 +607,10 @@ class NativeRepository extends AppRepository {
   Future<void> cancelDanmaku() => _cancelReads('danmaku');
 
   @override
+  bool isPythonSpiderSource(String source) =>
+      _androidSpiders.isAndroidSource(source);
+
+  @override
   Future<void> cancelPreload() => _cancelReads('preload');
 
   @override
@@ -576,10 +622,16 @@ class NativeRepository extends AppRepository {
     int distance = 1,
   }) async {
     if (_androidSpiders.isAndroidSource(drama.source)) {
+      // Python 站预载只备下一集（distance=1）：远集逐集取链
+      // 会让同一爬虫实例在播放头几秒内连续跑 playerContent
+      // 并叠多路预取，真机闪退。会话层已封顶深度，这里再
+      // 兜底拦截任何远集预载请求，不进爬虫实例。
+      if (distance > 1) return null;
       _authorize(drama.source);
       return _proxySpiderPlan(
         drama,
         await _androidSpiders.resolve(drama, episode),
+        distance: distance,
       );
     }
     return PlaybackPlan.fromJson(
@@ -870,12 +922,16 @@ class NativeRepository extends AppRepository {
   Future<void> clearCache() async {
     await _call({'action': 'clearCache'});
     _coverPaths.clear();
-    _memoryCovers.clear();
+    _clearMemoryCovers();
   }
+
+  /// 系统低内存告警时释放封面内存缓存（磁盘缓存保留，
+  /// 重新显示时走磁盘不重下），先于 LMK 杀进程自救。
+  static void releaseMemoryCovers() => _clearMemoryCovers();
 
   @override
   Future<void> syncIncognito(String mode, {bool clear = false}) async {
-    if (clear) _memoryCovers.clear();
+    if (clear) _clearMemoryCovers();
     await _call({'action': 'setIncognito', 'incognito': mode, 'clear': clear});
   }
 
@@ -1774,7 +1830,8 @@ class NativeRepository extends AppRepository {
   void forgetCover(Drama drama) {
     final key = '${drama.id}\u0000${drama.cover}';
     if (_isCoverIncognito(drama)) {
-      _memoryCovers.remove(key);
+      final removed = _memoryCovers.remove(key);
+      if (removed != null) _memoryCoverBytes -= removed.length;
     } else {
       _coverPaths.remove(key);
     }
@@ -1915,10 +1972,17 @@ class NativeRepository extends AppRepository {
   }
 
   Uint8List _rememberMemoryCover(String key, Uint8List bytes) {
-    _memoryCovers.remove(key);
+    final replaced = _memoryCovers.remove(key);
+    if (replaced != null) _memoryCoverBytes -= replaced.length;
+    // 单张超预算不驻留内存（返回照常，下次走磁盘/重取）。
+    if (bytes.length > _memoryCoverBudget) return bytes;
     _memoryCovers[key] = bytes;
-    if (_memoryCovers.length > 200) {
-      _memoryCovers.remove(_memoryCovers.keys.first);
+    _memoryCoverBytes += bytes.length;
+    while (_memoryCovers.length > 200 ||
+        _memoryCoverBytes > _memoryCoverBudget) {
+      final oldest = _memoryCovers.remove(_memoryCovers.keys.first);
+      if (oldest == null) break;
+      _memoryCoverBytes -= oldest.length;
     }
     return bytes;
   }
@@ -1982,7 +2046,19 @@ class NativeRepository extends AppRepository {
   /// 播放头与提前预取统一生效。注册失败时：用户显式设了
   /// 手动/mihomo 代理的必须抛错，绝不静默直连绕过代理；
   /// auto/direct 才回退直链不挡播放（direct 本就是直连）。
-  Future<PlaybackPlan> _proxySpiderPlan(Drama drama, PlaybackPlan plan) async {
+  ///
+  /// [distance] 为预载目标距当前集的集数（>=1 才后台预取首段）；
+  /// 当前集 resolve 传 0：播放器自己在拉流，再叠一路同集预取
+  /// 是双路拉流抢带宽/内存。resolve 与 preload 必须同走代理：
+  /// 此前只有 preload 经代理、当前集直链给 ExoPlayer，短剧
+  /// 开播数秒后 Exo 整集预缓存与播放共用同一 SimpleCache
+  /// 双路拉同一直链，真机播放数秒闪退回桌面（Go 源/红果走
+  /// 回环代理地址、预缓存被跳过，故只 Python 站中招）。
+  Future<PlaybackPlan> _proxySpiderPlan(
+    Drama drama,
+    PlaybackPlan plan, {
+    int distance = 0,
+  }) async {
     if (plan.local || plan.url.isEmpty || plan.session.isNotEmpty) return plan;
     final uri = Uri.tryParse(plan.url);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
@@ -1997,6 +2073,7 @@ class NativeRepository extends AppRepository {
           'url': plan.url,
           'headers': plan.headers,
           'key': plan.decryptionKey,
+          'distance': distance,
         }),
       );
       if (proxied.url.isNotEmpty) return proxied;
@@ -2049,7 +2126,13 @@ class NativeRepository extends AppRepository {
     try {
       if (_androidSpiders.isAndroidSource(drama.source)) {
         _authorize(drama.source);
-        return await _androidSpiders.resolve(drama, episode);
+        // 与 preload 同走 Go 流代理（distance=0 不叠同集预取）：
+        // 直链给播放器会绕过模块代理/mihomo 与播放头统一处理，
+        // 且触发 Exo 整集预缓存双路拉流闪退，见 _proxySpiderPlan。
+        return _proxySpiderPlan(
+          drama,
+          await _androidSpiders.resolve(drama, episode),
+        );
       }
       return PlaybackPlan.fromJson(
         await _call({
@@ -2310,7 +2393,11 @@ class NativeRepository extends AppRepository {
     try {
       if (_androidSpiders.isAndroidSource(drama.source)) {
         _authorize(drama.source);
-        return await _androidSpiders.resolve(drama, episode);
+        // 同 resolve：经 Go 流代理，不直链给播放器。
+        return _proxySpiderPlan(
+          drama,
+          await _androidSpiders.resolve(drama, episode),
+        );
       }
       return PlaybackPlan.fromJson(
         await _call({
