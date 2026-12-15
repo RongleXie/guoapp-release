@@ -134,8 +134,8 @@ class V3HomeState extends State<V3Home> {
     await _explore.refresh();
   }
 
-  /// key 变化/下拉刷新时拉趋势；失败或无 key 清空板块，
-  /// 首页只剩现有榜单（今日热门）降级呈现。
+  /// key 变化/下拉刷新时拉趋势；无 key 清空板块，失败/空成功
+  /// 保留旧趋势整排不消失（与刷新保留旧数据同口径）。
   Future<void> _loadTmdb(String key, {bool force = false}) async {
     _tmdbKeyLoaded = key;
     if (key.isEmpty) {
@@ -147,10 +147,12 @@ class V3HomeState extends State<V3Home> {
     try {
       final trends = await _tmdbService.trendingWeek(key, force: force);
       if (!mounted || _tmdbKeyLoaded != key) return;
-      setState(() => _tmdbTrends = trends);
+      if (trends.isNotEmpty || _tmdbTrends.isEmpty) {
+        setState(() => _tmdbTrends = trends);
+      }
     } catch (_) {
-      if (!mounted || _tmdbKeyLoaded != key) return;
-      setState(() => _tmdbTrends = const []);
+      // 失败保留旧趋势，不整排消失。
+      return;
     }
   }
 
@@ -1689,7 +1691,7 @@ class _HeroPage extends StatelessWidget {
         : '';
     final parts = <String>[
       if (drama.category.isNotEmpty) drama.category,
-      ...drama.tags.where((tag) => tag != drama.category).take(3),
+      ...drama.displayTags.where((tag) => tag != drama.category).take(3),
       if (tmdbScore case final score?) 'TMDB $score',
       if (drama.score.isNotEmpty) '★ ${drama.score}',
       if (year.isNotEmpty && int.tryParse(year) != null) year,
@@ -1697,7 +1699,7 @@ class _HeroPage extends StatelessWidget {
         drama.heat
       else if (drama.views.isNotEmpty)
         drama.views,
-      if (drama.displayEpisodes > 0) tr('共 {0} 集', [drama.displayEpisodes]),
+      if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
       if (drama.releaseStatus == 'finished' ||
           drama.releaseStatus == 'completed' ||
           drama.releaseStatus == 'ongoing')
@@ -1822,13 +1824,13 @@ class _HeroPage extends StatelessWidget {
   String get _meta => [
     if (drama.category.isNotEmpty)
       drama.category
-    else if (drama.tags.isNotEmpty)
-      drama.tags.first,
+    else if (drama.displayTags.isNotEmpty)
+      drama.displayTags.first,
     if (tmdbScore case final score?)
       'TMDB $score'
     else if (drama.score.isNotEmpty)
       '★ ${drama.score}',
-    if (drama.displayEpisodes > 0) tr('{0} 集', [drama.displayEpisodes]),
+    if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
   ].join('  ·  ');
 }
 
@@ -2233,7 +2235,10 @@ class _ContinueRailState extends State<_ContinueRail> {
                   total > 0 && entry.episode >= total && entry.finished
                   ? tr('已看完')
                   : total > 0
-                  ? tr('看到第 {0} 集 · 共 {1} 集', [entry.episode, total])
+                  ? tr('看到第 {0} 集 · {1}', [
+                      entry.episode,
+                      entry.drama.episodeLabel,
+                    ])
                   : tr('看到第 {0} 集', [entry.episode]);
               return landscape
                   ? _LandscapeCard(
@@ -2294,7 +2299,7 @@ class _LandscapeCard extends StatelessWidget {
     if (drama.description.isNotEmpty) return drama.description;
     return [
       if (drama.category.isNotEmpty) drama.category,
-      if (drama.displayEpisodes > 0) tr('共 {0} 集', [drama.displayEpisodes]),
+      if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
     ].join(' · ');
   }
 
@@ -2463,7 +2468,7 @@ class _PosterCard extends StatelessWidget {
     if (subtitle case final subtitle?) return subtitle;
     final meta = [
       if (drama.category.isNotEmpty) drama.category,
-      if (drama.displayEpisodes > 0) tr('共 {0} 集', [drama.displayEpisodes]),
+      if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
     ].join(' · ');
     return meta.isNotEmpty ? meta : drama.description;
   }

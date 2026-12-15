@@ -103,6 +103,14 @@ class _RankingsPageState extends State<RankingsPage> {
           .toList();
       if (!mounted) return;
       final groups = groupRankingBoards(boards);
+      if (groups.isEmpty && _groups.isNotEmpty) {
+        // 空成功不覆盖旧榜单胶囊（与日历同口径）。
+        setState(() => _loading = false);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(tr('刷新失败，显示上次榜单'))));
+        return;
+      }
       setState(() {
         _groups = groups;
         _groupIndex = _groupIndex.clamp(
@@ -151,19 +159,17 @@ class _RankingsPageState extends State<RankingsPage> {
         force: force,
       );
       if (!mounted) return;
+      final keptEmpty =
+          page.items.isEmpty && current != null && current.items.isNotEmpty;
       setState(() {
         _boardErrors.remove(board.id);
-        _pages[board.id] = more && current != null
-            ? RankingPage(
-                items: [...current.items, ...page.items],
-                page: page.page,
-                hasMore: page.hasMore,
-                warning: page.warning,
-                updatedText: page.updatedText,
-                stale: page.stale,
-              )
-            : page;
+        _pages[board.id] = mergeRankingPage(current, page, more: more);
       });
+      if (keptEmpty && !more) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(tr('刷新失败，显示上次榜单'))));
+      }
     } catch (error) {
       if (mounted && !more) {
         // 记下单榜错误：无缓存时正文区显示失败+重试，不伪装
@@ -610,7 +616,7 @@ class _RankRow extends StatelessWidget {
     };
     // 集数角标只显可信集数（displayEpisodes 滤掉 1000 这类
     // 占位值），预约榜未上线无集数不显，宁缺勿假。
-    final episodes = drama.displayEpisodes;
+    final episodes = drama.episodeLabel;
     return FocusRing(
       radius: V3.radiusCard,
       child: InkWell(
@@ -650,7 +656,7 @@ class _RankRow extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (episodes > 0)
+                  if (episodes.isNotEmpty)
                     Positioned(
                       right: 6,
                       bottom: 6,
@@ -664,7 +670,7 @@ class _RankRow extends StatelessWidget {
                           borderRadius: BorderRadius.circular(V3.radiusBadge),
                         ),
                         child: Text(
-                          tr('共 {0} 集', [episodes]),
+                          episodes,
                           style: const TextStyle(
                             fontSize: V3.fontBadge,
                             fontWeight: FontWeight.w700,
