@@ -501,6 +501,22 @@ func TestMihomoApplyConfigRollback(t *testing.T) {
 	}
 }
 
+// 以当前测试程序作为假内核，跨平台验证真实启动参数、进程退出与重试次数。
+func TestMain(m *testing.M) {
+	if dir := os.Getenv("GUOAPP_TEST_MIHOMO_DIR"); dir != "" &&
+		len(os.Args) == 5 && os.Args[1] == "-d" && os.Args[2] == dir &&
+		os.Args[3] == "-f" && os.Args[4] == filepath.Join(dir, "config.yaml") {
+		file, err := os.OpenFile(filepath.Join(dir, "launches"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = file.WriteString("x\n")
+		_ = file.Close()
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 func TestMihomoLazyStartSingleflightCooldown(t *testing.T) {
 	dir := t.TempDir()
 	manager := &mihomoManager{
@@ -514,10 +530,16 @@ func TestMihomoLazyStartSingleflightCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	countPath := filepath.Join(manager.dir(), "launches")
-	// 假内核：记录启动次数后立即退出（>1MB 才算已安装）。
-	kernel := "#!/bin/sh\necho x >> \"" + countPath + "\"\nexit 1\n#" +
-		strings.Repeat("x", 1<<20) + "\n"
-	if err := os.WriteFile(manager.kernelPath(), []byte(kernel), 0o755); err != nil {
+	t.Setenv("GUOAPP_TEST_MIHOMO_DIR", manager.dir())
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manager.kernelPath(), kernel, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	config := []byte("proxies:\n  - name: n1\n    type: ss\n")
@@ -541,6 +563,17 @@ func TestMihomoLazyStartSingleflightCooldown(t *testing.T) {
 		}(index)
 	}
 	wait.Wait()
+	if AppPlatform == "ohos" || AppPlatform == "ios" {
+		for _, err := range errs {
+			if err == nil || !strings.Contains(err.Error(), "不支持") {
+				t.Fatalf("unsupported platform error = %v", err)
+			}
+		}
+		if got := launches(); got != 0 || manager.lazyStart != nil || !manager.lazyTried.IsZero() {
+			t.Fatalf("unsupported platform attempted lazy start: launches=%d", got)
+		}
+		return
+	}
 	for _, err := range errs {
 		if err == nil {
 			t.Fatal("lazy start of failing kernel should error")

@@ -68,6 +68,26 @@ func TestSafeGoRecoversAndPersistsPanic(t *testing.T) {
 	}
 }
 
+func TestNativeEngineRejectsDownloadInitPanic(t *testing.T) {
+	previous := backgroundPanicSink.Load()
+	t.Cleanup(func() { backgroundPanicSink.Store(previous) })
+	dir, cache := t.TempDir(), t.TempDir()
+	engine, err := newNativeEngineWithDownloads(dir, cache, "", func(*nativeEngine) *nativeDownloads {
+		panic("fixture failure")
+	})
+	if engine != nil || err == nil || !strings.Contains(err.Error(), "下载管理器初始化失败") {
+		t.Fatalf("engine after failed download initialization = %p, %v", engine, err)
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "logs", "app.log"))
+	if err != nil || !strings.Contains(string(log), "init-downloads") {
+		t.Fatalf("missing initialization diagnostic: %s, %v", log, err)
+	}
+	retry, err := newNativeEngine(dir, cache, "")
+	if err != nil || retry == nil || retry.downloads == nil {
+		t.Fatalf("download initialization retry failed: %v", err)
+	}
+}
+
 // 无 sink（引擎尚未创建）时上报也不能 panic。
 func TestReportBackgroundPanicWithoutSink(t *testing.T) {
 	previous := backgroundPanicSink.Load()

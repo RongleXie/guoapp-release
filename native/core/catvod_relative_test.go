@@ -111,9 +111,10 @@ func TestCatvodLocalFileConfig(t *testing.T) {
 		t.Fatalf("local py api not resolved: %+v", sites[0])
 	}
 	// 本地 ext 给文件系统绝对路径。
-	if string(sites[0].Ext) !=
-		`"`+filepath.Join(directory, "json", "ext.json")+`"` {
-		t.Fatalf("local ext = %s", sites[0].Ext)
+	var ext string
+	if err := json.Unmarshal(sites[0].Ext, &ext); err != nil ||
+		ext != filepath.Join(directory, "json", "ext.json") {
+		t.Fatalf("local ext = %s, %v", sites[0].Ext, err)
 	}
 	if !sites[1].Supported || !strings.HasPrefix(sites[1].API, "file://") {
 		t.Fatalf("local js site = %+v", sites[1])
@@ -171,6 +172,24 @@ func TestCatvodPastedForgedLocalConfigURL(t *testing.T) {
 	}
 }
 
+func checkLocalPythonSite(t *testing.T, site catvodSite, want string) {
+	t.Helper()
+	path, _, ok := catvodLocalConfigPath(site.API)
+	if !ok || path != want {
+		t.Fatalf("local Python API = %q, want %q", site.API, want)
+	}
+	switch AppPlatform {
+	case "android", "windows", "linux", "darwin":
+		if !site.Supported {
+			t.Fatalf("local Python site should be supported: %+v", site)
+		}
+	default:
+		if site.Supported || !strings.Contains(site.Reason, "不支持 Python") {
+			t.Fatalf("Python runtime should be unavailable: %+v", site)
+		}
+	}
+}
+
 // Candy 目录口径：根 config 的 ./py、裸 py/、反斜杠都可达；
 // 子目录 config 的 ../modules/包.zip、../js 在 Candy 内可达；
 // 逃出 Candy、相对文件不存在、zip 写进 sites 都给中文明确提示。
@@ -188,7 +207,7 @@ func TestCatvodCandyRelativePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outside := filepath.Join(root, "Download", "外面.py")
+	outside := filepath.Join(root, "Download", "外面.js")
 	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -212,25 +231,26 @@ func TestCatvodCandyRelativePaths(t *testing.T) {
 		{"key": "a", "name": "甲", "type": 3, "api": "./py/甲站.py"},
 		{"key": "b", "name": "乙", "type": 3, "api": "js/乙站.js"},
 		{"key": "c", "name": "丙", "type": 3, "api": "py\\甲站.py"},
-		{"key": "d", "name": "丁", "type": 3, "api": "../外面.py"},
-		{"key": "e", "name": "戊", "type": 3, "api": "./py/不存在.py"},
+		{"key": "d", "name": "丁", "type": 3, "api": "../外面.js"},
+		{"key": "e", "name": "戊", "type": 3, "api": "./js/不存在.js"},
 		{"key": "f", "name": "己", "type": 3, "api": "./modules/包.zip"},
 		{"key": "g", "name": "庚", "type": 3, "api": "./js/乙站.js",
-		 "ext": "../../外面.py"},
+		 "ext": "../../外面.js"},
 		{"key": "h", "name": "辛", "type": 3, "api": "./js/乙站.js",
 		 "ext": "./py/不存在.json"}
 	]}`))
-	for _, index := range []int{0, 1, 2} {
-		if !sites[index].Supported {
-			t.Fatalf("relative site %d should be supported: %+v", index, sites[index])
-		}
+	for _, index := range []int{0, 2} {
+		checkLocalPythonSite(t, sites[index], filepath.Join(candy, "py", "甲站.py"))
+	}
+	if !sites[1].Supported {
+		t.Fatalf("relative JS site should be supported: %+v", sites[1])
 	}
 	if sites[3].Supported || !strings.Contains(sites[3].Reason, "超出了允许范围") {
 		t.Fatalf("escape Candy must be rejected: %+v", sites[3])
 	}
 	if sites[4].Supported ||
 		!strings.Contains(sites[4].Reason, "相对路径文件不存在") ||
-		!strings.Contains(sites[4].Reason, "./py/不存在.py") {
+		!strings.Contains(sites[4].Reason, "./js/不存在.js") {
 		t.Fatalf("missing relative file must be explained: %+v", sites[4])
 	}
 	if sites[5].Supported ||
@@ -251,7 +271,7 @@ func TestCatvodCandyRelativePaths(t *testing.T) {
 	sub := load(writeConfig("py/config.json", `{"sites": [
 		{"key": "a", "name": "甲", "type": 3, "api": "../js/乙站.js"},
 		{"key": "b", "name": "乙", "type": 3, "api": "../modules/包.zip"},
-		{"key": "c", "name": "丙", "type": 3, "api": "../../外面.py"}
+		{"key": "c", "name": "丙", "type": 3, "api": "../../外面.js"}
 	]}`))
 	if !sub[0].Supported {
 		t.Fatalf("subdir ../js should be supported: %+v", sub[0])
@@ -278,7 +298,7 @@ func TestCatvodLocalPackRelativeAndBareConfigPath(t *testing.T) {
 	if err := os.WriteFile(pyPath, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "外面.py"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "外面.js"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(pack, "sub", "config.json")
@@ -287,7 +307,7 @@ func TestCatvodLocalPackRelativeAndBareConfigPath(t *testing.T) {
 	}
 	config := `{"sites": [
 		{"key": "a", "name": "甲", "type": 3, "api": "../py/甲.py"},
-		{"key": "b", "name": "乙", "type": 3, "api": "../../外面.py"}
+		{"key": "b", "name": "乙", "type": 3, "api": "../../外面.js"}
 	]}`
 	if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -298,9 +318,7 @@ func TestCatvodLocalPackRelativeAndBareConfigPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	sites := result["sites"].([]catvodSite)
-	if !sites[0].Supported {
-		t.Fatalf("pack ../py should be supported: %+v", sites[0])
-	}
+	checkLocalPythonSite(t, sites[0], pyPath)
 	if sites[1].Supported || !strings.Contains(sites[1].Reason, "超出了允许范围") {
 		t.Fatalf("pack escape must be rejected: %+v", sites[1])
 	}
@@ -318,9 +336,7 @@ func TestCatvodLocalPackRelativeAndBareConfigPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := result["sites"].([]catvodSite); !got[0].Supported {
-		t.Fatalf("bare config.json should load: %+v", got[0])
-	}
+	checkLocalPythonSite(t, result["sites"].([]catvodSite)[0], pyPath)
 	// 不存在的裸相对路径不误判本地（按地址错误处理）。
 	if _, _, isLocal := catvodLocalConfigPath("不存在的配置.json"); isLocal {
 		t.Fatal("missing bare path must not be local")
