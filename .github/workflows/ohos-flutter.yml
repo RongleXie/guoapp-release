@@ -1,0 +1,54 @@
+name: HarmonyOS Flutter checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: '运行全部 Flutter 测试'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
+      github.ref == 'refs/heads/feat/ohos-poc'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare the pinned Flutter OHOS host SDK
+        id: sdk
+        run: |
+          export FLUTTER_ROOT="$RUNNER_TEMP/flutter"
+          export PATH="$FLUTTER_ROOT/bin:$PATH"
+          echo "$FLUTTER_ROOT/bin" >> "$GITHUB_PATH"
+          revision=$(sed -n 's/^revision=\([0-9a-f]\{40\}\)$/\1/p' scripts/ci_ohos.sh)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          git init -q "$FLUTTER_ROOT"
+          git -C "$FLUTTER_ROOT" remote add origin https://gitcode.com/CPF-Flutter/flutter_flutter.git
+          git -C "$FLUTTER_ROOT" fetch --depth=1 --no-tags origin "$revision"
+          git -C "$FLUTTER_ROOT" checkout -q -b oh-3.50.0-preview "$revision"
+          git -C "$FLUTTER_ROOT" tag 3.50.0 "$revision"
+          flutter --version
+          flutter pub get
+      - name: Analyze application and tests
+        run: flutter analyze --no-pub --no-fatal-infos lib test
+      - name: Run host tests
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          files=()
+          if [[ "$FULL" != true ]]; then
+            files=(test/{local_store,core_bridge,incognito_browse,smart_load,cache_clear,calendar_page,playback_session,search_hot_words,television_remote,episode_grid}_test.dart)
+            if [[ -f test/app_device_test.dart ]]; then
+              files+=(test/app_device_test.dart)
+            fi
+          fi
+          timeout --kill-after=30s 18m flutter test --no-pub --reporter expanded --concurrency=2 --timeout 2m "${files[@]}"
