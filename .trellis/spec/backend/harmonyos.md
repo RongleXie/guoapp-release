@@ -13,7 +13,7 @@
 - 榜单经 `native/core/provider_rankings.go` 传到 `lib/ranking_models.dart`，分别调用 `RankingBoard.fromJson`、`RankingItem.fromJson` 与 `groupRankingBoards`。
 
 - 云端执行 `bash scripts/ci_ohos.sh`，最后调用 `python3 -B scripts/build_ohos.py --release --offline`。按[下载说明](../../../docs/ohos-ci.md)获取产物。默认分支未包含该工作流时，用 `gh run rerun <run-id> -R RongleXie/guoapp` 重跑原提交。
-手动触发 `workflow_dispatch` 并勾选 `publish_release=true` 时，工作流在构建后调用 `scripts/ohos_release.py` 生成候选清单，再用 runner 自带的 `gh release create` 创建正式 Release。标签由根 `pubspec.yaml` 的版本和七位短提交号组成，附件包括未签名 HAP、`SHA256SUMS`、`inventory.json` 和四份许可文件。普通 push 与未勾选的手动构建不会创建 Release。
+- `python3 -B scripts/ohos_publish.py plan` 根据推送前的 `BEFORE_SHA`、`GITHUB_SHA`、`GITHUB_EVENT_NAME` 和 `PUBLISH_RELEASE` 写入 `GITHUB_OUTPUT`。发布时先用 `scripts/ohos_release.py` 准备候选目录，再执行 `python3 -B scripts/ohos_publish.py publish`。`RELEASE_NOTES` 为可选补充文字。
 
 - `python -B scripts/build_ohos.py [--offline] [--release] [--check] [--keep-stage]` 构建正式入口，`scripts/build_ohos_poc.py [--keep-stage]` 构建 FFI 验证包，`scripts/build_ohos_media_probe.py [--offline] [--check] [--keep-stage]` 构建媒体对照包。
 - 验证包使用 `package_hap(..., product=False, mode='debug')`，保留全量 ARM64 检查，跳过正式应用专属插件、通道与权限检查。
@@ -22,6 +22,8 @@
 - `python -B scripts/ohos_device.py <hap> [--target ID] [--install | --upgrade] [--start] [--signer-sha256 HEX]` 只接受正式应用。
 
 ## 3. 数据与环境
+
+发布需要完整 Git 历史与 `origin/main`。自动归档要求推送前的提交为祖先，构建号递增且版本等于当前提交和基线分支共同祖先的版本。手动发布要求勾选 `publish_release`。标签使用 `ohos-v<版本>+<构建号>-<七位提交号>`。只在私有仓库的鸿蒙分支发布，签名材料留在本机。
 
 榜单的 `group`、`groupName` 和榜单项的 `metricType` 为可选字符串。Go 使用 `omitempty`，Dart 缺省为空串。指标原文保留在 `metric`。
 
@@ -35,6 +37,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 
 | 条件 | 预期行为 |
 | --- | --- |
+| 同标签不同目标、孤立标签、遗留草稿或附件不全 | 停止发布，保留原记录 |
+| 同一提交重跑且历史归档完整 | 核对原始清单、远端附件摘要与版本，跳过上传 |
 | 缺少分组名 | 使用分组标识。空榜单返回空列表 |
 | 缺少指标类型 | 兼容旧缓存，`isUpcoming` 为假 |
 | HTTP 502 | 返回失败和错误信息，无业务数据，服务恢复后可重试 |
@@ -48,6 +52,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 
 ## 5. 示例
 
+249 升到 250 时自动发布。250 的日常修改只上传保留一天的 Artifact，鸿蒙专项修复可手动生成独立标签。单独修改文档不触发打包。
+
 存在 `all` 和 `human` 分组时按声明顺序显示并隐藏 `legacy`。仅有旧榜或未分组榜单时保留单组。把所有旧榜一律过滤会丢失旧入口。
 
 修改 `lib/` 下的源码会触发打包。只更新文档时跳过。下载已过期时重跑指定提交，重新记录该次 HAP 的摘要。
@@ -55,6 +61,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 无操作参数时只在主机验签。首次安装需确认包不存在。升级传上版已核验的证书链 SHA-256，与新包一致且已装版本更低才执行替换。仅启动时核对已装版本，不能据此断言设备二进制与本地包完全一致。
 
 ## 6. 测试断言
+
+运行 `python -B scripts/test_ohos_publish.py -v`，检查自动与手动触发、中文说明、重复归档、冲突拒绝及 Latest 选择。真实发布还需比对 Git 标签、构建提交与七份附件，包括 HAP、`SHA256SUMS`、`inventory.json` 和四份许可或声明文件。
 
 运行 `flutter test --no-pub test/ranking_models_test.dart`，核对两级分组顺序、旧缓存回退、空列表与预约指标。
 
@@ -67,6 +75,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 运行 `python -B scripts/test_ohos_release.py -v`。覆盖指定源码目录、工作树改动、Go 标签与提交不匹配、已有目录保护和校验文件回读。真实候选需比对包内库摘要与构建依赖，记录媒体组件的来源与许可差异。
 
 ## 7. 常见错误与修正
+
+同一提交重建可能产生不同字节。核对旧归档时读取旧清单和原附件摘要，禁止用新产物替换。禁止按分支取消旧构建，避免连续推送漏发版本。
 
 从展示文案猜测预约状态会受文案变更影响。榜单项应使用 `metricType == 'expect'` 判断，榜单入口使用 `RankingBoard.isSubscribe`。
 

@@ -191,3 +191,12 @@ HDC 曾连接 ARM64 手机 SUP-AL90，系统 7.0.0.111，API 26。使用单包�
 | `guoapp-release-unsigned.hap` | 124033566 | `6a05605545c699e8ace3e7d92d572013eacbec9ab3e5a32a9fc0b2238ed80f43` |
 
 ZIP 摘要与 GitHub 记录一致，HAP 摘要与 `SHA256SUMS` 及构建日志一致。以本机 SDK 复核 `com.ronglexie.guoapp` 的 `2.5.55+249` Release 包，ZIP 完整性、16 个 ARM64 库及依赖、Go 与 MPV 导出、插件和通道均通过。Go 核心的 `vcs.revision` 为 `5217320e4dc4a5a632072258e4282af31a38caa4`，`vcs.modified=false`，标签为 `netgo,openharmony_compat`。
+
+## 2026 年 12 月 15 日历史版本补发
+
+在私有仓库依次补发两个原始 HAP。248 取自运行 `49478580680`，249 使用运行 `49491687088` 的本机核验副本。按各自构建提交生成清单与许可，草稿中的七个附件逐一核对 SHA-256 后发布。再用自动发布脚本只读核对两个标签指向、远端摘要、`SHA256SUMS` 及 `inventory.json`，检查通过。保留已有 240。
+
+| Release 标签 | 原始未签名 HAP 的 SHA-256 |
+| --- | --- |
+| `ohos-v2.5.54+248-4f9dd69` | `5bc7785b5a13c2f3442f2ce254d6eeb6051eda8cc5655ae8eedad6c7c5fb8efb` |
+| `ohos-v2.5.55+249-5217320` | `6a05605545c699e8ace3e7d92d572013eacbec9ab3e5a32a9fc0b2238ed80f43` |

@@ -1,6 +1,6 @@
 # 鸿蒙分支上游同步方案
 
-当前基线为上游 `7b7582b`（2.5.55+249）。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建与手动发布说明](ohos-ci.md)。
+当前基线为上游 `7b7582b`（2.5.55+249）。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
 
 ## 1. 仓库结构
 
@@ -32,10 +32,14 @@ git fetch origin main feat/ohos-poc
 git rev-parse upstream/main main feat/ohos-poc origin/main origin/feat/ohos-poc
 ~~~
 
-把基线层快进到上游，并推送。
+检查目标提交的 `pubspec.yaml`。若上游已跨版本，请按构建号递增逐版操作，每版单独推送并确认归档。推送事件只为最终提交构建，跳过的中间版本不会自动补发。先将基线层快进到选定提交，并推送。
 
 ~~~powershell
-git branch -f main upstream/main
+$target = git rev-parse upstream/main
+git merge-base --is-ancestor main $target
+if ($LASTEXITCODE) { throw '基线存在分歧' }
+git update-ref refs/heads/main $target (git rev-parse main)
+if ($LASTEXITCODE) { throw '本地基线更新失败' }
 git push origin main
 ~~~
 
@@ -54,7 +58,7 @@ git worktree add -b sync/upstream-<version> F:\tmp\guoapp-sync-<code> feat/ohos-
 ### 3.3 合并并处理冲突
 
 ~~~powershell
-git -C F:\tmp\guoapp-sync-<code> merge --no-commit --no-ff upstream/main
+git -C F:\tmp\guoapp-sync-<code> merge --no-commit --no-ff $target
 ~~~
 
 冲突处理原则如下。
@@ -118,9 +122,10 @@ Set-Location F:\tmp\guoapp-sync-<code>
 
 ### 3.7 合入鸿蒙分支
 
-验证通过后，在主工作区合并同步分支并推送。
+验证通过后，先在同步工作区提交合并，再回到主工作区合入同步分支并推送。
 
 ~~~powershell
+git -C F:\tmp\guoapp-sync-<code> commit -m "feat(ohos): merge upstream <version> into HarmonyOS"
 git merge --no-ff sync/upstream-<version> -m "feat(ohos): sync upstream <version>"
 git push origin feat/ohos-poc
 ~~~
@@ -130,7 +135,7 @@ git push origin feat/ohos-poc
 - 删除临时同步工作区。
 - 删除临时同步分支。
 - 删除上游对照工作区。
-- 确认 `main`、`origin/main` 和 `upstream/main` 一致。
+- 确认 `main` 和 `origin/main` 均等于选定的上游提交，另记此后上游的变化。
 - 确认 `feat/ohos-poc` 与远端一致且工作区干净。
 
 ## 4. 云端验证
@@ -143,23 +148,24 @@ git push origin feat/ohos-poc
 - 包内 SHA-256 与 `SHA256SUMS` 一致。
 - HAP ZIP 完整性通过。
 - ARM64 动态库数量和导出检查通过。
-- 普通构建没有创建 Release。
+- 新版本核对 Release 标签指向构建提交，七份附件齐全，HAP 摘要与 Artifact 相同。相同版本日常构建确认没有创建 Release。
 
 用运行记录的 `headSha` 对照合并点和包内 Go 核心提交。后续文档提交不触发打包，不能用文档提交号校验先前构建的包。
 
 ## 5. 历史记录
 
-| 日期 | 上游基线 | 鸿蒙合并点 | 云端运行 |
-| --- | --- | --- | --- |
-| 2026-12-15 | `bebb81e`（2.5.54+248） | `4f9dd69` | `49478580680` 成功 |
-| 2026-12-15 | `7b7582b`（2.5.55+249） | `5217320` | `49491687088` 成功 |
+| 日期 | 上游基线 | 鸿蒙合并点 | 云端运行 | Release |
+| --- | --- | --- | --- | --- |
+| 2026-12-15 | `bebb81e`（2.5.54+248） | `4f9dd69` | `49478580680` 成功 | [248 原包补发](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.54%2B248-4f9dd69) |
+| 2026-12-15 | `7b7582b`（2.5.55+249） | `5217320` | `49491687088` 成功 | [249 原包补发](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.55%2B249-5217320) |
 
 后续每次同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
 
 ## 6. 发版关系
 
-- 普通推送只生成保留一天的 Artifact。
-- 手动触发并勾选 `publish_release` 后才创建 Release。
+- 构建产物在 Actions 中保留一天。上游新版本同步通过后，另在私有 Releases 中长期归档。
+- 构建号相对推送前递增，且根版本与 `origin/main` 共同祖先的版本一致时自动发布。相同版本的鸿蒙修复可手动勾选 `publish_release`。
+- 只有同一提交的完整归档才允许跳过。发现标签错位或附件不全时保留现场并检查，禁止用覆盖上传或删除标签处理。
 - Release 标签由版本和七位短提交号组成，例如 `ohos-v2.5.54+248-4f9dd69`。
 - 云端产物仍未签名。本机签名、验签和真机验收保持独立。
 

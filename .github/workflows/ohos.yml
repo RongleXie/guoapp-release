@@ -9,6 +9,9 @@ on:
       - 'scripts/app_build.py'
       - 'scripts/build_ohos.py'
       - 'scripts/ohos_native.py'
+      - 'scripts/ohos_device.py'
+      - 'scripts/ohos_release.py'
+      - 'scripts/ohos_publish.py'
       - 'scripts/ohos/app/**'
       - 'scripts/ohos/gcc_android_ohos.c'
       - 'lib/**'
@@ -27,7 +30,7 @@ on:
         type: boolean
         default: false
       release_notes:
-        description: '可选的发布说明附件'
+        description: '可选的鸿蒙补充说明（纯文本）'
         required: false
         type: string
         default: ''
@@ -37,8 +40,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: ohos-release-${{ github.ref }}
-  cancel-in-progress: true
+  group: ohos-release-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -59,36 +62,17 @@ jobs:
           df -h /
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.3'
           cache: false
       - name: Build and verify unsigned Release HAP
-        run: bash scripts/ci_ohos.sh
-      - name: Prepare unsigned Release metadata
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
-        id: release
-        shell: bash
         run: |
-          set -euo pipefail
-          version="$(python3 -c "import yaml; print(yaml.safe_load(open('pubspec.yaml', encoding='utf-8'))['version'])")"
-          name="${version%%+*}"
-          code="${version##*+}"
-          short_sha="$(printf '%s' "$GITHUB_SHA" | cut -c1-7)"
-          tag="ohos-v${name}+${code}-${short_sha}"
-          test -n "$name" && test -n "$code" && test "$code" != "$version"
-          python3 -B scripts/ohos_release.py --output "$RUNNER_TEMP/guoapp-release-candidate"
-          test -f "$RUNNER_TEMP/guoapp-release-candidate/inventory.json"
-          test -f "$RUNNER_TEMP/guoapp-release-candidate/guoapp-release-unsigned.hap"
-          test -f "$RUNNER_TEMP/guoapp-release-candidate/SHA256SUMS"
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
-          printf 'code=%s\n' "$code" >> "$GITHUB_OUTPUT"
-          printf 'short_sha=%s\n' "$short_sha" >> "$GITHUB_OUTPUT"
+          source scripts/ci_ohos.sh
+          printf '%s\n' "$work/venv/bin" >> "$GITHUB_PATH"
       - name: Upload HAP and SHA-256
-        if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: guoapp-ohos-arm64-${{ github.sha }}
@@ -98,49 +82,21 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-      - name: Upload Release candidate bundle
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: guoapp-ohos-arm64-${{ github.sha }}
-          path: |
-            build/ohos/guoapp-release-unsigned.hap
-            build/ohos/SHA256SUMS
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - name: Create GitHub Release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+      - name: Decide whether to archive this version
+        id: release
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: python3 -B scripts/ohos_publish.py plan
+      - name: Verify all seven Release assets
+        if: steps.release.outputs.publish == 'true'
+        run: python3 -B scripts/ohos_release.py --output "$RUNNER_TEMP/guoapp-release-candidate"
+      - name: Archive verified unsigned HAP on GitHub Releases
+        if: steps.release.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TARGET_SHA: ${{ github.sha }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          RELEASE_TITLE: "HarmonyOS ${{ steps.release.outputs.version }} (${{ steps.release.outputs.short_sha }})"
-          RELEASE_NOTES_PATH: ${{ inputs.release_notes }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "::error::Release $RELEASE_TAG already exists"
-            exit 1
-          fi
-          args=(--title "$RELEASE_TITLE" --target "$TARGET_SHA")
-          if [[ -n "$RELEASE_NOTES_PATH" ]]; then
-            args+=(--notes-file "$RELEASE_NOTES_PATH")
-          else
-            args+=(--notes "Unsigned HarmonyOS ARM64 Release. Sign locally before installing.")
-          fi
-          gh release create "$RELEASE_TAG" "${args[@]}" \
-            "$RUNNER_TEMP/guoapp-release-candidate/guoapp-release-unsigned.hap" \
-            "$RUNNER_TEMP/guoapp-release-candidate/SHA256SUMS" \
-            "$RUNNER_TEMP/guoapp-release-candidate/inventory.json" \
-            "$RUNNER_TEMP/guoapp-release-candidate/Flutter-NOTICES.txt" \
-            "$RUNNER_TEMP/guoapp-release-candidate/Emoji-LICENSE.txt" \
-            "$RUNNER_TEMP/guoapp-release-candidate/LICENSE" \
-            "$RUNNER_TEMP/guoapp-release-candidate/GO-LICENSE"
-      - name: Show unsigned Release warning
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
-        run: |
-          echo '::warning::This Release contains an UNSIGNED HAP. Sign it locally before installing.'
-          echo 'Release tag: ${{ steps.release.outputs.tag }}'
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: python3 -B scripts/ohos_publish.py publish
