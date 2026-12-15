@@ -30,6 +30,7 @@ import 'player_controls.dart';
 import 'player_lock.dart';
 import 'player_season_strip.dart';
 import 'player_surface.dart';
+import 'player_tap_gesture.dart';
 import 'player_input.dart';
 import 'player_video.dart';
 import '../v3/v3_tokens.dart';
@@ -74,7 +75,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Player? _bound;
   Timer? _hintTimer;
-  Timer? _tapTimer;
   String _hint = '';
   // 拖动切集/拖进度只动指示器：值走 ValueNotifier 局部刷新，
   // 不再每帧 setState 整页重建（PageView+控制层+选集条全重跑）。
@@ -135,6 +135,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   @override
   void dispose() {
+    // 长按倍速中退页：松手恢复不能丢（此前竖屏 dispose 没收尾，
+    // 倍速会带到下一个播放面）；锁定的倍速是用户明确状态，保留。
+    if (_holding && !_session.boostLocked) _session.endBoost();
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
     _session.skipNotice.removeListener(_onSkipNotice);
@@ -142,7 +145,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       unawaited(subscription.cancel());
     }
     _hintTimer?.cancel();
-    _tapTimer?.cancel();
     _seekTimer?.cancel();
     _seekValue.dispose();
     _scrolling.dispose();
@@ -215,8 +217,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   void _lock() {
     if (_holding) _pressEnd();
-    _tapTimer?.cancel();
-    _tapTimer = null;
     unawaited(HapticFeedback.selectionClick());
     _session.setLocked(true);
     _say(tr('已锁定，点屏幕显示锁图标'));
@@ -229,25 +229,18 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _say(tr('已解锁'));
   }
 
-  /// 单击暂停/播放；有全屏入口时手动判双击进全屏
-  /// （与横屏小窗双击同路，300ms 内第二下不触发暂停）。
-  void _tap() {
+  /// 单击暂停/继续并呼出菜单：暂停后菜单常显，继续后
+  /// 按 idle 计时自动藏；双击进全屏（与横屏小窗双击同路）。
+  void _singleTap() {
+    setState(_wake);
+    _session.togglePlayback();
+  }
+
+  void _doubleTap() {
     final onFullscreen = widget.onFullscreen;
-    if (onFullscreen == null) {
-      _session.togglePlayback();
-      return;
-    }
-    if (_tapTimer?.isActive ?? false) {
-      _tapTimer!.cancel();
-      _tapTimer = null;
-      setState(_wake);
-      onFullscreen();
-      return;
-    }
-    _tapTimer = Timer(const Duration(milliseconds: 300), () {
-      _tapTimer = null;
-      if (mounted) _session.togglePlayback();
-    });
+    if (onFullscreen == null) return;
+    setState(_wake);
+    onFullscreen();
   }
 
   void _syncSystemBars() {
@@ -475,7 +468,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         barrierColor: Colors.transparent,
       );
     } finally {
-      if (mounted) setState(() => _sheets--);
+      if (mounted) {
+        setState(() => _sheets--);
+        // 面板关后控制层重新计时：面板开着期间 idle 到期
+        // 不能让关面板瞬间菜单已藏。
+        setState(_wake);
+      }
     }
   }
 
@@ -666,17 +664,17 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               key: const ValueKey('gestures'),
               session: session,
               enabled: !_pinching && !_session.locked,
-              child: LayoutBuilder(
-                builder: (context, constraints) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _pinching || _session.locked ? null : _tap,
-                  onLongPressStart: _pinching || _session.locked
-                      ? null
-                      : (details) => _pressStart(details, constraints.maxWidth),
-                  onLongPressMoveUpdate: _session.locked ? null : _pressMove,
-                  onLongPressEnd: _session.locked ? null : (_) => _pressEnd(),
-                  onLongPressCancel: _session.locked ? null : _pressEnd,
-                ),
+              child: PlayerTapGestureDetector(
+                enabled: !_pinching && !_session.locked,
+                doubleTapEnabled: widget.onFullscreen != null,
+                isHolding: () => _holding,
+                onSingleTap: _singleTap,
+                onDoubleTap: (_, _) => _doubleTap(),
+                onLongPressStart: (details) =>
+                    _pressStart(details, MediaQuery.sizeOf(context).width),
+                onLongPressMoveUpdate: _pressMove,
+                onLongPressEnd: (_) => _pressEnd(),
+                onLongPressCancel: _pressEnd,
               ),
             ),
           ],
@@ -790,34 +788,15 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         Center(
           child: FadePresence(
             scaleFrom: .8,
-            child: session.ready && session.paused
-                ? IgnorePointer(
-                    child: Container(
-                      width: 72,
-                      height: 72,
-                      decoration: BoxDecoration(
-                        color: _v3
-                            ? V3.pillWhite
-                            : Colors.black.withValues(alpha: .35),
-                        shape: BoxShape.circle,
-                        boxShadow: _v3
-                            ? const [
-                                BoxShadow(
-                                  color: Color(0x40000000),
-                                  blurRadius: 28,
-                                  offset: Offset(0, 10),
-                                ),
-                              ]
-                            : null,
-                      ),
-                      child: Icon(
-                        Icons.play_arrow_rounded,
-                        size: 44,
-                        color: _v3
-                            ? V3.onPillWhite
-                            : Colors.white.withValues(alpha: .9),
-                      ),
-                    ),
+            child: _chromeShown && session.ready
+                ? PlayerCenterPlayButton(
+                    key: const ValueKey('center-play'),
+                    paused: session.paused,
+                    light: _v3,
+                    onPressed: () {
+                      setState(_wake);
+                      session.togglePlayback();
+                    },
                   )
                 : null,
           ),
@@ -846,7 +825,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             height: bottom,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: session.locked ? null : session.togglePlayback,
+              onTap: session.locked ? null : _singleTap,
               onVerticalDragStart: session.locked ? null : (_) {},
             ),
           ),

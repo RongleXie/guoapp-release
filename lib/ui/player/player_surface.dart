@@ -27,6 +27,7 @@ import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'playback_state_badge.dart';
 import 'player_lock.dart';
+import 'player_tap_gesture.dart';
 import 'player_season_strip.dart';
 import 'player_status.dart';
 import 'player_video.dart';
@@ -168,7 +169,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     }
     _subscriptions.add(
       stream.playing.listen((playing) {
-        if (playing) _scheduleHide();
+        if (playing) {
+          _scheduleHide();
+        } else if (_session.paused) {
+          // 暂停呼出菜单且不自动藏（单击/中心/底栏/空格同路）。
+          _visible = true;
+        }
         _refresh();
       }),
     );
@@ -274,44 +280,45 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _scheduleHide();
   }
 
-  void _toggleControls() {
-    if (_visible && !_session.paused && _session.ready && !_session.stalled) {
-      _hideTimer?.cancel();
-      setState(() => _visible = false);
+  int _tapSide(double x, double width) =>
+      !widget.fullscreen || !_session.store.playbackPreferences.doubleTapSeek
+      ? 0
+      : x < width / 4
+      ? -1
+      : x > width * 3 / 4
+      ? 1
+      : 0;
+
+  bool _streakIntercept(TapUpDetails details, double width) {
+    if (_streak == 0) return false;
+    final side = _tapSide(details.localPosition.dx, width);
+    if (side == _streak.sign) {
+      _streakTap(side);
     } else {
-      _show();
+      setState(_commitStreak);
+    }
+    return true;
+  }
+
+  /// 双击既有分工：小屏进全屏；全屏中间暂停/继续、两侧快进退。
+  void _doubleTap(TapUpDetails details, double width) {
+    widget.onSurface();
+    final side = _tapSide(details.localPosition.dx, width);
+    if (!widget.fullscreen) {
+      widget.onFullscreen();
+    } else if (side == 0) {
+      _session.togglePlayback();
+    } else {
+      _startStreak(side);
     }
   }
 
-  void _tapUp(TapUpDetails details, double width) {
+  /// 单击/鼠标单击暂停/继续并呼出菜单：暂停后菜单常显，
+  /// 继续后按计时自动藏。选集/弹窗开时点外由遮罩关，不走这里。
+  void _singleTap() {
     widget.onSurface();
-    final x = details.localPosition.dx;
-    // 小屏（未全屏）双击任意位置进全屏，与全屏按钮同路；
-    // 全屏里双击仍是中间暂停、两侧快进/快退，不抢。
-    final side =
-        !widget.fullscreen || !_session.store.playbackPreferences.doubleTapSeek
-        ? 0
-        : x < width / 4
-        ? -1
-        : x > width * 3 / 4
-        ? 1
-        : 0;
-    if (_streak != 0) {
-      if (side == _streak.sign) return _streakTap(side);
-      setState(_commitStreak);
-    }
-    if (_tapTimer?.isActive ?? false) {
-      _tapTimer!.cancel();
-      if (!widget.fullscreen) {
-        widget.onFullscreen();
-      } else if (side == 0) {
-        _session.togglePlayback();
-      } else {
-        _startStreak(side);
-      }
-      return;
-    }
-    _tapTimer = Timer(const Duration(milliseconds: 300), _toggleControls);
+    _show();
+    _session.togglePlayback();
   }
 
   void _wheel(PointerSignalEvent event) {
@@ -352,6 +359,16 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   void _desktopPointerUp(PointerUpEvent event) {
     if (event.pointer == _primaryPointer) {
+      // 倍速等弹窗开着时点面板外只关弹窗，不暂停、不翻转显隐
+      // （触摸面已有遮罩拦截，桌面此前会穿透到单击暂停）。
+      if (_popup != null) {
+        _primaryPointer = null;
+        _primaryDown = null;
+        _tapTimer?.cancel();
+        _lastDesktopTap = null;
+        _close();
+        return;
+      }
       final down = _primaryDown;
       _primaryPointer = null;
       _primaryDown = null;
@@ -368,11 +385,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       }
       _lastDesktopTap = event.position;
       _tapTimer?.cancel();
+      // PC 鼠标单击暂停/继续+呼出菜单，双击进/出全屏不变；
+      // 等双击窗口过完才触发，双击不先暂停再翻回来。
       _tapTimer = Timer(kDoubleTapTimeout, () {
         _lastDesktopTap = null;
         if (!mounted) return;
-        widget.onSurface();
-        _session.togglePlayback();
+        _singleTap();
       });
       return;
     }
@@ -526,16 +544,15 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   enabled: widget.fullscreen && !locked,
                   levels: _session.store.playbackPreferences.swipeLevels,
                   episodes: _session.store.playbackPreferences.swipeEpisodes,
-                  child: LayoutBuilder(
-                    builder: (context, constraints) => GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: locked
-                          ? null
-                          : (details) => _tapUp(details, constraints.maxWidth),
-                      onLongPressStart: locked ? null : (_) => _pressStart(),
-                      onLongPressEnd: locked ? null : (_) => _pressEnd(),
-                      onLongPressCancel: locked ? null : _pressEnd,
-                    ),
+                  child: PlayerTapGestureDetector(
+                    enabled: !locked,
+                    isHolding: () => _holding,
+                    onSingleTap: _singleTap,
+                    onDoubleTap: _doubleTap,
+                    onTapIntercept: _streakIntercept,
+                    onLongPressStart: (_) => _pressStart(),
+                    onLongPressEnd: (_) => _pressEnd(),
+                    onLongPressCancel: _pressEnd,
                   ),
                 ),
               )
@@ -572,7 +589,6 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 null => null,
               },
             ),
-            _pausedMark(_session.ready && _session.paused),
             FadePresence(
               scaleFrom: .9,
               child: _streak != 0 ? _streakBadge() : null,
@@ -662,36 +678,6 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     },
   );
 
-  Widget _pausedMark(bool shown) => Positioned(
-    right: 20,
-    bottom: 92,
-    child: IgnorePointer(
-      child: AnimatedOpacity(
-        opacity: shown ? 1 : 0,
-        duration: Motion.of(context, Motion.short),
-        curve: shown ? Motion.enter : Motion.exit,
-        child: AnimatedScale(
-          scale: shown ? 1 : .8,
-          duration: Motion.of(context, Motion.short),
-          curve: shown ? Motion.enter : Motion.exit,
-          child: Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: .4),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.play_arrow_rounded,
-              size: 42,
-              color: Colors.white.withValues(alpha: .9),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-
   Widget _streakBadge() {
     final forward = _streak > 0;
     return IgnorePointer(
@@ -756,6 +742,18 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             ),
           ),
         ),
+        if (visible && _session.ready && _popup == null && !_episodesOpen)
+          Center(
+            child: PlayerCenterPlayButton(
+              key: const ValueKey('center-play'),
+              paused: _session.paused,
+              onPressed: () {
+                widget.onSurface();
+                _show();
+                _session.togglePlayback();
+              },
+            ),
+          ),
         if (_lockable)
           Align(
             alignment: Alignment.centerLeft,

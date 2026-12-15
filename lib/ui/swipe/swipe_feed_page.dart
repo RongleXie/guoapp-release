@@ -14,6 +14,7 @@ import '../../swipe_feed.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../player/mini_player.dart';
+import '../player/player_tap_gesture.dart';
 import '../player/playback_handle.dart';
 import '../player/player_video.dart';
 import '../shell/app_shell.dart';
@@ -681,7 +682,9 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
           _feedFocus.requestFocus();
           return KeyEventResult.handled;
         case LogicalKeyboardKey.enter:
+        case LogicalKeyboardKey.numpadEnter:
         case LogicalKeyboardKey.select:
+        case LogicalKeyboardKey.gameButtonA:
         case LogicalKeyboardKey.space:
           _switchTab(focusedTab);
           return KeyEventResult.handled;
@@ -719,7 +722,9 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
         return KeyEventResult.handled;
       case LogicalKeyboardKey.space:
       case LogicalKeyboardKey.enter:
+      case LogicalKeyboardKey.numpadEnter:
       case LogicalKeyboardKey.select:
+      case LogicalKeyboardKey.gameButtonA:
         final pool = _pool;
         if (pool.items.isEmpty && !pool.loading) {
           _retryPool(pool);
@@ -863,17 +868,19 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
   /// 分类胶囊：选中白底黑字；遥控焦点停留时白描边+放大（V3Chip 口径）。
   Widget _tabCapsule(_SwipeTab tab, {required bool television}) {
     final node = _tabFocus[tab]!;
-    return Focus(
-      focusNode: node,
-      child: ListenableBuilder(
-        listenable: node,
-        builder: (context, _) => V3Chip(
-          label: tr(tab.label),
-          selected: _tab == tab,
-          focused: focusVisible(node.hasPrimaryFocus),
-          television: television,
-          onTap: () => _switchTab(tab),
-        ),
+    // 焦点节点交给 V3Chip 本体：再叠一层 Focus 的话真实
+    // 焦点落在内层节点，_onKey 按 _tabFocus 判左右移动
+    // 就架空了。确认键由 V3Chip 触发 _switchTab，方向键
+    // 不消费、冒泡回喂流区的 _onKey。
+    return ListenableBuilder(
+      listenable: node,
+      builder: (context, _) => V3Chip(
+        label: tr(tab.label),
+        selected: _tab == tab,
+        focused: focusVisible(node.hasPrimaryFocus),
+        television: television,
+        focusNode: node,
+        onTap: () => _switchTab(tab),
       ),
     );
   }
@@ -884,9 +891,13 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
         ? _handle
         : null;
     final session = handle?.session;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: current ? () => session?.togglePlayback() : null,
+    // 单击暂停/继续（顶栏/信息/右侧栏常显即菜单，暂停时
+    // 中心按钮出现作继续入口；遥控 OK/空格不变）。
+    // 无双击动作，单击立即生效不加延迟。
+    return PlayerTapGestureDetector(
+      enabled: current,
+      doubleTapEnabled: false,
+      onSingleTap: () => session?.togglePlayback(),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -918,12 +929,19 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
           ),
           if (current && (_loadingDetail || (session?.loading ?? false)))
             const Center(child: CircularProgressIndicator(color: Colors.white)),
-          if (current && session != null && session.paused && !session.loading)
-            const Center(
-              child: Icon(
-                Icons.play_arrow_rounded,
-                color: Colors.white70,
+          // 中心按钮只在暂停时出现（继续入口）：信息流播放中
+          // 常驻大按钮会遮画面，暂停入口是单击/遥控 OK。
+          if (current &&
+              session != null &&
+              session.paused &&
+              session.ready &&
+              !session.loading)
+            Center(
+              child: PlayerCenterPlayButton(
+                key: const ValueKey('center-play'),
+                paused: session.paused,
                 size: 84,
+                onPressed: session.togglePlayback,
               ),
             ),
           if (current && (_error != null || session?.error != null))

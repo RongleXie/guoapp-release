@@ -95,6 +95,7 @@ type nativeInput struct {
 	Source          string                  `json:"source"`
 	Page            int                     `json:"page"`
 	Query           string                  `json:"query"`
+	Cursor          string                  `json:"cursor"`
 	Category        string                  `json:"category"`
 	Drama           LibraryDrama            `json:"drama"`
 	Chapter         Chapter                 `json:"chapter"`
@@ -404,6 +405,9 @@ func saveNativeCrash(recovered any, context ...string) {
 	if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
 		return
 	}
+	// message 统一脱敏+截断：safeGo 传进来的已脱敏，其余调用方
+	// （NativeRequest 等）传原始 recovered，与 Dart/Android 落盘
+	// 口径一致，诊断导出不带接口地址/token。
 	payload := map[string]any{
 		"version":     "",
 		"platform":    AppPlatform,
@@ -411,7 +415,7 @@ func saveNativeCrash(recovered any, context ...string) {
 		"source":      "go-core",
 		"type":        "panic",
 		"context":     crashContext,
-		"message":     fmt.Sprint(recovered),
+		"message":     Truncate(redactErrorString(fmt.Sprint(recovered)), 500),
 		"stack":       stack,
 		"fingerprint": fingerprint,
 		"time":        time.Now().UTC().Format(time.RFC3339),
@@ -515,7 +519,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
-	if input.Action == "danmaku" || input.Action == "preload" || input.Session != "" && (input.Action == "catalog" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata") {
+	if input.Action == "danmaku" || input.Action == "preload" || input.Session != "" && (input.Action == "catalog" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata" || input.Action == "reviews") {
 		work, finish, err := engine.beginRead(ctx, input)
 		if err != nil {
 			return nil, err
@@ -724,6 +728,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeDetail(ctx, input.Drama)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
+	case "reviews":
+		return engine.nativeReviews(ctx, input)
 	case "metadata":
 		return engine.nativeMetadata(ctx, input.Drama)
 	case "followCheck":

@@ -1,0 +1,229 @@
+import 'package:duanju_app/ui/player/player_tap_gesture.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// 模拟播放面：单击暂停/继续+呼出菜单、中心按钮同路、双击中间暂停。
+class _Harness extends StatefulWidget {
+  const _Harness({
+    this.panelOpen = false,
+    this.innerButton = false,
+    this.chromeShown = true,
+  });
+  final bool panelOpen;
+  final bool chromeShown;
+
+  /// 刷一刷结构：中心按钮在单击判定器的子树里。
+  final bool innerButton;
+
+  @override
+  State<_Harness> createState() => _HarnessState();
+}
+
+class _HarnessState extends State<_Harness> {
+  bool playing = true;
+  bool chrome = true;
+  bool holding = false;
+  bool panel = false;
+  int singleTaps = 0;
+  int doubleTaps = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    panel = widget.panelOpen;
+    chrome = widget.chromeShown;
+  }
+
+  /// 单击/中心按钮同路：暂停/继续并呼出菜单。
+  void _toggle() => setState(() {
+    playing = !playing;
+    chrome = true;
+  });
+
+  Widget _center() => Center(
+    child: PlayerCenterPlayButton(
+      key: const ValueKey('center-play'),
+      paused: !playing,
+      onPressed: _toggle,
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final detector = PlayerTapGestureDetector(
+      doubleTapEnabled: !widget.innerButton,
+      isHolding: () => holding,
+      onSingleTap: () {
+        singleTaps++;
+        _toggle();
+      },
+      onDoubleTap: (_, _) {
+        doubleTaps++;
+        _toggle();
+      },
+      onLongPressStart: (_) => setState(() => holding = true),
+      onLongPressEnd: (_) => setState(() => holding = false),
+      onLongPressCancel: () => setState(() => holding = false),
+      child: widget.innerButton
+          ? Stack(fit: StackFit.expand, children: [if (chrome) _center()])
+          : null,
+    );
+    return MaterialApp(
+      home: Scaffold(
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            detector,
+            if (!widget.innerButton && chrome) _center(),
+            if (chrome)
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Text('menu', key: ValueKey('menu')),
+              ),
+            Positioned(
+              left: 0,
+              top: 0,
+              child: IgnorePointer(
+                child: Text(
+                  '${playing ? 'playing' : 'paused'}:$singleTaps:$doubleTaps',
+                  key: const ValueKey('state'),
+                ),
+              ),
+            ),
+            if (panel)
+              Positioned.fill(
+                child: GestureDetector(
+                  key: const ValueKey('panel-scrim'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => panel = false),
+                  child: const ColoredBox(color: Color(0x4D000000)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+void main() {
+  Future<void> pumpHarness(
+    WidgetTester tester, {
+    bool panelOpen = false,
+    bool innerButton = false,
+    bool chromeShown = true,
+  }) async {
+    tester.view.physicalSize = const Size(800, 450);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      _Harness(
+        panelOpen: panelOpen,
+        innerButton: innerButton,
+        chromeShown: chromeShown,
+      ),
+    );
+  }
+
+  bool menuShown(WidgetTester tester) =>
+      find.byKey(const ValueKey('menu')).evaluate().isNotEmpty;
+  String state(WidgetTester tester) => tester
+      .widget<Text>(find.byKey(const ValueKey('state')))
+      .data!
+      .split(':')[0];
+  int singles(WidgetTester tester) => int.parse(
+    tester
+        .widget<Text>(find.byKey(const ValueKey('state')))
+        .data!
+        .split(':')[1],
+  );
+
+  testWidgets('播放中单击暂停+呼出菜单，暂停中单击恢复播放+菜单', (tester) async {
+    await pumpHarness(tester, chromeShown: false);
+    expect(menuShown(tester), isFalse);
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(state(tester), 'paused', reason: '单击暂停');
+    expect(menuShown(tester), isTrue, reason: '暂停同时呼出菜单');
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(state(tester), 'playing', reason: '暂停中单击恢复播放');
+    expect(menuShown(tester), isTrue, reason: '恢复播放同时呼出菜单');
+    expect(singles(tester), 2);
+  });
+
+  testWidgets('中心按钮与单击同路暂停/继续，菜单保持呼出', (tester) async {
+    await pumpHarness(tester);
+    await tester.tap(find.byKey(const ValueKey('center-play')));
+    await tester.pump();
+    expect(state(tester), 'paused');
+    expect(menuShown(tester), isTrue, reason: '暂停后菜单保持呼出');
+    expect(singles(tester), 0, reason: '点中心按钮不穿透触发单击');
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(state(tester), 'playing', reason: '暂停中单击恢复播放');
+    expect(menuShown(tester), isTrue);
+    await tester.tap(find.byKey(const ValueKey('center-play')));
+    await tester.pump();
+    expect(state(tester), 'paused', reason: '中心按钮暂停与单击一致');
+    expect(menuShown(tester), isTrue);
+  });
+
+  testWidgets('双击不误触发单击暂停，只走双击动作', (tester) async {
+    await pumpHarness(tester);
+    await tester.tapAt(const Offset(200, 225));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAt(const Offset(200, 225));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(state(tester), 'paused', reason: '双击中间暂停');
+    expect(menuShown(tester), isTrue, reason: '双击不先翻转菜单');
+    expect(singles(tester), 0, reason: '双击窗口内单击被取消，不先暂停/恢复');
+  });
+
+  testWidgets('长按倍速中第二指单击不误触，松手恢复', (tester) async {
+    await pumpHarness(tester);
+    final hold = await tester.startGesture(const Offset(700, 225));
+    await tester.pump(const Duration(milliseconds: 600));
+    final second = await tester.startGesture(const Offset(120, 120));
+    await second.up();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(menuShown(tester), isTrue);
+    expect(state(tester), 'playing');
+    expect(singles(tester), 0, reason: '倍速中第二指不触发单击暂停');
+    await hold.up();
+    await tester.pump();
+    // 松手后单击恢复正常：暂停+呼出菜单。
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(menuShown(tester), isTrue);
+    expect(state(tester), 'paused');
+  });
+
+  testWidgets('面板打开时点面板外只关面板，不误暂停', (tester) async {
+    await pumpHarness(tester, panelOpen: true);
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey('panel-scrim')), findsNothing);
+    expect(menuShown(tester), isTrue);
+    expect(state(tester), 'playing');
+    expect(singles(tester), 0);
+  });
+
+  testWidgets('刷一刷结构：单击立即暂停/恢复，中心按钮不穿透', (tester) async {
+    await pumpHarness(tester, innerButton: true);
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump();
+    expect(state(tester), 'paused', reason: '无双击动作时单击立即暂停不等窗口');
+    expect(menuShown(tester), isTrue);
+    await tester.tap(find.byKey(const ValueKey('center-play')));
+    await tester.pump();
+    expect(state(tester), 'playing', reason: '中心按钮恢复播放');
+    expect(singles(tester), 1, reason: '点中心按钮不穿透再触发单击');
+    await tester.tapAt(const Offset(120, 120));
+    await tester.pump();
+    expect(state(tester), 'paused');
+    expect(menuShown(tester), isTrue);
+  });
+}

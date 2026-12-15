@@ -677,8 +677,9 @@ jobs:
     needs: [prepare, checks, checks-go, analyze, android, windows, ios, macos, linux]
     # !cancelled() 保证整轮被手动/并发取消时不误发布；其余 needs
     # 逐个要求 success，测试/分析/任一平台失败或取消都拦发版。
-    # 平台 job 被 runner 抢不到取消时 release 仍跳过，由
-    # rerun-runner-cancel.yml 自动重跑恢复，不发缺平台的半套包。
+    # macos 尽力而为（Jordan 2026-12-15 22:17 拍板）：仍在
+    # needs 里等它出结果（成功带 dmg），但取消/失败不拦发版，
+    # 缺 dmg 时其余平台照常发、下载页与说明标注待补。
     if: >-
       ${{ !cancelled()
       && needs.prepare.outputs.should_build == 'true'
@@ -689,7 +690,6 @@ jobs:
       && (needs.prepare.outputs.platforms == 'android-mobile'
         || (needs.windows.result == 'success'
           && needs.ios.result == 'success'
-          && needs.macos.result == 'success'
           && needs.linux.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -50,6 +50,19 @@ class AppArchiveTest(unittest.TestCase):
         self.assertNotEqual(app.plan(dict(ENV, GITHUB_EVENT_NAME='workflow_dispatch',
                                           INPUT_PLATFORMS='all'))['tag'], self.info['tag'])
 
+    def test_upstream_supplement_and_android_scope_are_rejected(self):
+        for value in ('supplement',):
+            with self.subTest(release_type=value), self.assertRaises(SystemExit):
+                app.plan({**ENV, 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                          'INPUT_RELEASE_TYPE': value})
+        for value in ('android',):
+            with self.subTest(platforms=value), self.assertRaises(SystemExit):
+                app.plan({**ENV, 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                          'INPUT_PLATFORMS': value})
+        raw = (Path(__file__).resolve().parents[1] / '.github/workflows/build.yml').read_text('utf-8')
+        self.assertNotIn('- supplement', raw)
+        self.assertNotIn('- android\n', raw)
+
     def test_event_repository_branch_and_commit_guards(self):
         for key, value in [('GITHUB_EVENT_NAME', 'push'), ('GITHUB_REF', 'refs/heads/main'),
                            ('GH_REPO', 'another/repo'), ('GITHUB_SHA', 'b' * 40)]:
