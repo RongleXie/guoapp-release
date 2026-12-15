@@ -163,20 +163,30 @@ class MainActivity : FlutterActivity() {
         if (mode == Configuration.UI_MODE_TYPE_CAR ||
             mode == Configuration.UI_MODE_TYPE_WATCH ||
             mode == Configuration.UI_MODE_TYPE_VR_HEADSET ||
-            configuration.touchscreen != Configuration.TOUCHSCREEN_NOTOUCH ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) ||
-            packageManager.hasSystemFeature(PackageManager.FEATURE_SENSOR_ACCELEROMETER) ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE) ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH) ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_PC)) {
             return false
         }
+        // 廉价盒子常误报 touchscreen/accelerometer/telephony 特性，
+        // 不能拿它们一票否决：无触摸（NOTOUCH）且有方向键导航就是
+        // 遥控环境。真手机/平板 touchscreen 为 FINGER，不会误入。
         val remoteNavigation = configuration.navigation == Configuration.NAVIGATION_DPAD ||
             InputDevice.getDeviceIds().any { id ->
                 val device = InputDevice.getDevice(id)
                 device != null && !device.isVirtual && device.supportsSource(InputDevice.SOURCE_DPAD)
             }
+        if (configuration.touchscreen == Configuration.TOUCHSCREEN_NOTOUCH &&
+            (remoteNavigation ||
+                packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_TV))) {
+            return true
+        }
+        if (configuration.touchscreen != Configuration.TOUCHSCREEN_NOTOUCH ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_SENSOR_ACCELEROMETER)) {
+            return false
+        }
         return remoteNavigation || packageManager.hasSystemFeature(PackageManager.FEATURE_LIVE_TV)
     }
 
@@ -335,6 +345,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 原生崩溃证据（未捕获异常落盘 + 上次退出原因）：
+        // 闪退回桌面后下次启动能区分 native 崩溃/低内存杀/ANR。
+        CrashEvidence.install(this)
         televisionMode = if (savedInstanceState?.containsKey("duanju.televisionMode") == true) {
             savedInstanceState.getBoolean("duanju.televisionMode")
         } else isTelevisionDevice()
@@ -482,6 +495,14 @@ class MainActivity : FlutterActivity() {
                             result.success(
                                 mapOf(
                                     "television" to isTelevisionDevice(),
+                                    // 与 isTelevisionDevice 同口径：廉价盒子常误报
+                                    // FEATURE_TOUCHSCREEN，不能采信；只认
+                                    // configuration.touchscreen（真手机/平板为
+                                    // FINGER，盒子为 NOTOUCH）。此前上报采信
+                                    // 误报特性，Dart 遥控自救的方向键判据
+                                    // （无触摸大屏横屏）被误报堵死。
+                                    "touchscreen" to (resources.configuration.touchscreen !=
+                                        Configuration.TOUCHSCREEN_NOTOUCH),
                                     "version" to version,
                                     "compatibleRendering" to compatibleRendering(),
                                 ),
