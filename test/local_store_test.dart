@@ -780,7 +780,7 @@ void main() {
         [second.id],
       );
       expect(store.following(external.id), isNull);
-      expect(store.watched(external.id), isNotNull);
+      expect(store.watched(external.id), allSourcesEnabled ? isNotNull : isNull);
       expect((await restartStore(store)).favoritesAll.single.id, second.id);
     });
   });
