@@ -1,6 +1,6 @@
 # 糖果 HarmonyOS 开发与验收
 
-基线为上游 `2bf1191`（2.5.46+240）。独立私有库 `RongleXie/guoapp` 的 main 保留上游历史，鸿蒙代码位于 `feat/ohos-poc`。upstream 只读，继承的 Actions 已关闭。当前已生成 ARM64 Debug、Release 和 FFI 验证包，均未签名。详见[主机回归与真机进度](../.trellis/tasks/12-14-ohos-release/evidence.md)。
+基线为上游 `bebb81e`（2.5.54+248）。独立私有库 `RongleXie/guoapp` 的 main 保留上游历史，鸿蒙代码位于 `feat/ohos-poc`。upstream 只读，继承的 Actions 已关闭。当前已生成 ARM64 Debug、Release 和 FFI 验证包，均未签名。详见[主机回归与真机进度](../.trellis/tasks/12-14-ohos-release/evidence.md)。
 
 ## 从哪个目录开发和签名
 
