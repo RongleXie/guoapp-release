@@ -66,3 +66,8 @@ echo '::endgroup::'
 python3 -B scripts/build_ohos.py --release --offline
 cd build/ohos
 sha256sum guoapp-release-unsigned.hap | tee SHA256SUMS
+cd ../..
+# Keep the SDK location available after this script exits for candidate inventory checks.
+printf '%s\n' "HOS_SDK_HOME=$HOS_SDK_HOME" >> "$GITHUB_ENV"
+printf '%s\n' "DEVECO_SDK_HOME=$DEVECO_SDK_HOME" >> "$GITHUB_ENV"
+printf '%s\n' "OHOS_NDK_HOME=$OHOS_NDK_HOME" >> "$GITHUB_ENV"
