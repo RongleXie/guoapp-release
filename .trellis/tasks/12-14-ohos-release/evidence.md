@@ -52,8 +52,117 @@
 
 FFmpeg HAR 内的 `package/oh-package.json5` 写有 MIT，`package/LICENSE` 为 LGPL v3。锁定仓库的 `ohos/src/main/cpp/doc/ffmpeg-kit/README.OpenSource` 标注 LGPL-2.0。三处说明可能涉及不同组件，须逐项确认适用范围。MPV 压缩包中没有许可文本，需另核对对应构建所用源码、编译选项及声明。公开分发前还须复核站源和渠道授权。文件一致性检查只能确认本次成品使用的字节。
 
+### 同一候选包中的两组 FFmpeg
+
+对照时还核对了 7ba61ef 候选包中各个 ELF 的版本、配置和许可字符串。两组组件需分别登记。
+
+| 用途 | 二进制证据 | 对应构建信息 |
+| --- | --- | --- |
+| 下载与合并 | libavcodec、libavdevice、libavfilter、libavformat、libavutil、libswresample、libswscale 七个独立动态库均有 LGPL 2.1 或更高版本标记，多处可见 FFmpeg cd9d8e8 | 与上表 FFmpeg Kit HAR 内文件逐一匹配，封装层和 NAPI 声明仍待核实 |
+| MPV 播放 | libmpv.so 内有 FFmpeg n8.0、六项 LGPL 3 或更高版本标记及 mpv v0.41.0-dev-g6edeee00a | 上游 scripts/ffmpeg.sh 启用静态构建、version3 和 ohcodec，scripts/mpv.sh 设定 -Dgpl=false，与包内配置一致 |
+
+GitHub 仓库 mpv-ohos/libmpv-ohos-build 的 20260715 发布标签与成功构建 29397317561 均指向 `1bab837e662ffa47ce51efd0720d3ed7c4988944`。发布附件摘要与本地 ZIP 一致。download/deps-version.sh 引用 FFmpeg n8.0 和 ErBWs/mpv 的 feat-ohos-0.41.0 分支。包内版本短哈希在该仓库解析为 `6edeee00a07b9b76f197aa71eee3d029fb090de4`。复查时应保留相应补丁和完整源码版本，单靠分支名无法复现原输入。上述证据用于定位构建来源，尚需确认实际分发所需的声明、源码和授权。
+
+## 独立媒体对照包
+
+执行 `python -B scripts/build_ohos_media_probe.py --offline --check` 完成全流程。在同一 Stage 同步格式化后的最终源码后，再次运行分析、页面测试、Hvigor 打包与验包。Dart 格式检查通过，分析有 2 条 Material 导入弃用提示。两个新增 Python 文件通过 Ruff 和 Pyright。主机用例包括以下内容。
+
+- 5 项 Flutter 测试模拟 AVPlayer 通道，覆盖互斥与定时重播、非法纹理、后台中断、渲染后播放错误、超时与释放失败。初次测试时默认横屏视口未构建结果行，采用 390×844 竖屏复测通过。未执行真实解码。
+- 4 项 Python 测试检查正常样本及拒绝后台模式或权限、正式通道、错误样本和缺失 MPV。与原有 31 项合计 35 项通过。
+
+最终 `guoapp-media-probe-unsigned.hap` 为 `com.ronglexie.guoapp_media_probe` 2.5.46+240 Debug，共 230068543 字节，SHA-256 为 `40c8965f5d74f925e07d008a52607e002e210468a3ed185063ef66d743a8aaba`。包内 15 个 ARM64 动态库通过检查，libmpv.so 摘要与上表相同。仅声明 INTERNET 权限，无后台音频模式。ArkTS 字节码包含对照通道和两个媒体插件，未发现正式文档、画中画或媒体控制通道。
+
+FFprobe 确认测试视频为 H.264、640×360、24 fps，音频为 AAC，双轨均为 12 秒。HAP 内样本与构建输入逐字节一致，SHA-256 为 `3eacf6bbbe04e62aaa762c84f3d47d4b9a9666783f34add87231da7407e04f0d`。待依照[同机对照步骤](../../../docs/ohos.md)完成实测。当前没有可用于比较两种播放器出画速度或内存回收的设备数据。
+
+## Windows 主机 FFI 与实际媒体联测
+
+从干净副本 7ba61ef 的 native 目录编译主机 DLL。Go 1.27.3、Zig 0.13.0 的 Windows GNU C 编译器，构建参数为 `go build -mod=readonly -trimpath -buildmode=c-shared -ldflags="-s -w" -tags=netgo,openharmony_compat -o duanju_core.dll ./bridge`。Go 元数据为 windows/amd64、vcs.modified=false，DLL 的 SHA-256 为 `cbc608c441801c76761e83aa76c8a8b0688e28441acc32f8fda85cf6687b355a`。核对过该版本与 d7625b7 的 native 跟踪文件无差异。测试程序和 DLL 留在仓库外。
+
+用 Dart 3.14.0 和 ffi 2.2.0 复用 [验证页](../../../scripts/ohos/poc/lib/main.dart) 的 Core、initialize、exercise 和 Isolate 调用。主机改用临时数据目录、DLL 和 amd64 断言。初始化返回核心 0.2.17、一个站源、业务平台 ohos，Mihomo 不可用。每轮重新检查初始化与平台，再串行读取 1000 次 resourceSettings，随后 4 个 Isolate 各读 250 次。输入由 Dart 释放，输出由 DuanjuFree 释放。两次独立进程共完成 52 万次压力调用，计数不含初始化和恢复检查。
+
+| 进程 | 轮数 | 单轮最短 / 中位 / 最长，毫秒 | 初始 / 末轮 / 空闲 5 秒 / 峰值 RSS，MiB |
+| --- | ---: | --- | --- |
+| 短测 | 10 | 63 / 73 / 157 | 179.45 / 209.24 / 208.98 / 218.41 |
+| 加长测试 | 250 | 38 / 60.5 / 268 | 178.73 / 58.02 / 57.75 / 228.30 |
+
+两个进程均正常退出，无超时。每个进程结束前及长测每 25 轮提交一次 invalidProbeAction，共 12 次。每次必须收到“不支持的应用操作”，随后读取设置成功。长测第 100 轮 RSS 为 211.75 MiB，第 125 轮为 51.86 MiB。RSS 覆盖整个进程，受系统工作集变化影响，不能据此排除泄漏。此处未覆盖鸿蒙 ARM64 的 TLS、动态加载、沙箱路径或设备内存压力。
+
+### Goja 站源到播放代理
+
+使用同一 DLL，通过 Python ctypes 调用 DuanjuRequest 和 DuanjuFree。在临时数据目录安装本地双集 Goja 样例，读取列表和详情。第一集为媒体对照包的原始 MP4，第二集用 FFmpeg 复制音视频流，生成 6 个两秒 TS 分片和 VOD 播放列表。源站与 Go 代理使用不同的回环端口。
+
+按 MP4、HLS、MP4、HLS 顺序执行四次 resolve。每次核对代理端口、会话和实际字节。MP4 共 1291887 字节，HLS 六个分片均经过代理并与源文件逐字节一致。主机 FFmpeg 通过代理同时解码视频和音频，每次从头解码得到 288 帧，从第 6 秒起解码得到 144 帧。四次 release 都返回 true，最后卸载测试模块。此项验证代理输出可解码，手机播放器切集、拖动、出画、声音和历史记录仍需单独验收。
+
+### 双集下载、离线重启与合并
+
+本机联测包 `build/ohos/guoapp-ohos-device-fixture.zip` 共 2607076 字节，SHA-256 为 `835e801f45b88bc9bb2137a54c425aa95368dd12fed01bfbf5c7fd05cae7a19b`。该文件仅留在构建目录。包内有使用说明、Python 回环服务、可导入的 ohoslocaltest 模块、MP4 和 HLS。解压至空目录后独立启动服务，逐一读取 MP4、播放列表和 6 个分片，内容与磁盘文件一致。另验证 MP4 第 128 至 383 字节的范围请求返回 206 和正确字节。
+
+1. 通过同一主机 DLL 安装样例，读取列表。将回环服务切换为返回 HTTP 502，确认搜索“鸿蒙样例 & 1”访问服务并失败。恢复服务、调用 resetNetwork 并重试同一关键词，确认在线搜索结果与列表标识相同，详情含两集。
+2. 通过 enqueueDownloads 一次加入两集，等待两个任务进入 converting。调用 beginConversion，采用 [转换器](../../../lib/download_converter.dart) 中的鸿蒙参数执行主机 FFmpeg 转封装，测量时长后调用 finishConversion。两项均为 completed，时长分别为 12.000 和 12.032 秒。
+3. 关闭回环服务并退出进程，以相同目录重新初始化。核对安装标识不变、样例站源仍在、两个任务 ID 与完成状态均保留。通过 localPlayback 获取本地成品，FFprobe 分别读取 288 帧视频和 563、564 帧音频。
+4. 对两个下载成品执行 concat 流复制，完整解码音视频通过。合并后 24.053333 秒，视频 576 帧、时间基 1/90000，音频 1128 帧、时间基 1/48000。
+
+本次覆盖同版本主机进程重启。HDC 反向转发、手机文件选择器、FFmpeg Kit、实际断网恢复、签名升级后的数据保留仍待真机验证。
+
+## 239 到 240 的升级演练准备
+
+在仓库外以 d7625b7 为基础，将上游 2bf1191 的四处产品变更还原到 1590990 的状态，涉及 playback_preferences.dart、playback_session.dart、settings_sections.dart 和 pubspec.yaml。保留鸿蒙画中画入口。使用 `python -B scripts/build_ohos.py --offline --release` 生成 2.5.45+239。此版本仅用于演练，未曾作为本项目的正式鸿蒙版发行。
+
+| 产物 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| guoapp-upgrade-baseline-239-unsigned.hap | 123544902 | 4a28064c6a6fcc036a5095bd4c5375af0aefa78b1a597aa044cdff4406968da2 |
+| 首次构建的 guoapp-release-unsigned.hap，240 | 123561286 | 4eac6927ebdf01ea1b408bc0ef6147d5e143e4e43deac9a575f6fbb3ecafd912 |
+
+两份 HAP 与各自 Stage 产物摘要相符。包名均为 com.ronglexie.guoapp，Release，debug=false。module.json 的 app 部分仅版本号和版本名变化，module 部分一致。入口为 entry / EntryAbility，保留后台音频、网络及后台运行权限。8 个插件、3 个通道和 16 个 ARM64 库检查通过。所有库的直接依赖相同，14 个库逐字节一致，libapp.so 与 libduanju_core.so 有差异。两包 Go 元数据均为 vcs.modified=true，分别记录 d7625b7 与 ac6ffef。上述比较无签名证据。
+
+### 播放偏好与回滚风险
+
+在独立 Flutter OHOS 测试工程载入两版实际 PlaybackPreferences，依赖按锁文件离线解析。14 项现有测试与 2 项跨版本测试通过。239 保存的倍速、清晰度、弹幕过滤、后台播放、自动画中画、音量增强和跳过片头片尾等偏好由 240 读取后，序列化结果与原数据一致。新增的 frameInterpolation60 和 qualityEnhance 默认关闭。
+
+在 240 开启两个新选项并交给 239 读取，公共字段保留。239 重新序列化后丢弃这两个选项，240 再次读取时恢复为关闭。回滚演练应保留 240 原始备份，单独核对两项设置。真机升级前，两个版本各用自身源码的 scripts/ohos_device.py 验签，使用同一签名身份与递增版本号。已安装 240 的设备跳过 239 首装，保留现有数据。
+
+### 2026 年 12 月 15 日存储回归
+
+旧版新增、删除或清空搜索记录后只更新了文件。随后保存倍速时，旧的内存快照覆盖了搜索记录。一次复现中，settings.json 中的列表为空，上一份 .bak 仍有“鸿蒙样例”。修复后先完成写入，再更新内存并通知。已经覆盖的记录无法通过此改动自动恢复。
+
+在 Windows 的 Flutter OHOS 隔离工程中，模拟 SharedPreferences 初始化状态并使用真实 LocalFiles 目录。六个独立进程按 239 写入、240 升级和导入、240 重开、239 读取并修改、240 恢复、240 最终重开运行，全部通过。239 最后写入搜索词以避开旧缺陷。核对了收藏、第二集进度 6.25/12 秒、深色主题、倍速、后台播放、弹幕过滤和搜索记录。239 改写后两项新偏好回到关闭，导入原 240 备份后恢复开启。拒绝 schema=999 的备份后原数据不变。主机缺少旧凭据清理插件，未验证该功能。这次演练不包括真机安装升级。
+
+使用仓库 test/flutter_test_config.dart 初始化站源。local_store.dart 与 local_store_test.dart 静态分析通过，搜索专项 4 项通过。对 local_store、incognito_browse、local_store_access 三组测试，d7625b7 对照为 55 通过、14 失败，修复后 60 通过、11 失败。按文件和用例名核对，单条删除、100 条搜索备份和重置设置保留记录三项恢复通过。新增两项通过，剩余 11 项在对照中均可复现。未重新运行全量套件。
+
+恢复 Pub 缓存时按锁文件重新检出长路径中断的依赖，复核 FFmpeg HAR 和 MPV ZIP 的 SHA-256。独立构建的 `guoapp-storage-240-unsigned.hap` 共 123561153 字节，SHA-256 为 `3640cc11752a25ee9408b1e681a5ca2d008652e09ba00e33581ec4979402afab`。Release 包标识、16 个 ARM64 库及直接依赖、插件和通道均通过检查。新 Stage 的 230 个 Dart 和 ArkTS 文件中有 11 个仅换行符不同。两个 240 包版本号相同，不能作为递增版本升级对。
+
+## 2026 年 12 月 15 日 GitHub Actions 云构建
+
+私有库 RongleXie/guoapp 仅启用鸿蒙工作流，六个继承的工作流均为 disabled_manually。main 仍为 2bf1191。推送到 feat/ohos-poc 后自动执行，构建步骤与下载命令见[云构建说明](../../../docs/ohos-ci.md)。以下时间使用北京时间。
+
+首轮 [49341427733](https://github.com/RongleXie/guoapp/actions/runs/49341427733) 在下载 Go 模块时因磁盘不足而中止。修复只在 GitHub 托管的 Linux 虚拟机上运行，检出源码前释放闲置工具空间。未删除本机工程。
+
+[49343953570](https://github.com/RongleXie/guoapp/actions/runs/49343953570) 对应 fd98c2626fc7080cd38063ba7e8491d2b9ddc4b8。任务从 01:09:05 至 01:21:23，共 12 分 18 秒，其中构建与校验用时 10 分 35 秒。根分区可用空间从 13G 增至 35G。云端检查通过，正式 Release 包为 com.ronglexie.guoapp 2.5.46+240，含 16 个 ARM64 库。Go 核心导出 DuanjuRequest、DuanjuFree，直接依赖 libc.so。正式打包检查还覆盖插件注册、三条平台通道、权限及后台音频声明。
+
+| 对象 | SHA-256 |
+| --- | --- |
+| GitHub 产物 16785673665，ZIP 共 123550968 字节 | `3ba274bb0c1ebad8ef46204d51561187909304dd368a752edc92f355a3caf5c6` |
+| 运行日志中的 guoapp-release-unsigned.hap | `8014dd59626cb84e3f4b7ce9cdfaaf33620768348877aab02594280fafed676f` |
+
+产物保留一天，接口返回的到期时间为 2026 年 12 月 16 日 01:21:04。工作流没有签名、发布或安装步骤。该次运行没有执行 Flutter 和 Go 全量测试。
+
+本机只保存了 `build/ohos/cloud-49343953570/` 下的 HAP 和 SHA256SUMS。原始 ZIP 的长度与摘要匹配 GitHub 产物接口。HAP 共 123550594 字节，摘要与清单及日志一致。独立运行 verify_hap 复核正式包、16 个 ARM64 动态库及直接依赖、8 个插件和 3 个通道。Go 元数据确认提交 fd98c26、工作树干净、20 项模块依赖及目标标签。与本机存储修复版比较，16 个 ARM64 库中只有 libapp.so 和 libduanju_core.so 摘要不同。另有 armeabi-v7a 和 x86_64 两个目录，各只有 libaki_jsbind.so 与 libc++_shared.so，不具备完整运行条件。验收范围限 ARM64。
+
+### 工具预检修复后的复跑
+
+Bash 合并查询两个命令时，只命中任意一个就可能返回成功。拆开检查 hvigorw 和 ohpm，验证两者齐全时通过，缺任意一个或全部缺失时均停止。actionlint、bash -n 和 35 项 Python 脚本测试通过。
+
+[49419032168](https://github.com/RongleXie/guoapp/actions/runs/49419032168) 对应 a80a67b0ec5bdf12cd2493c33d8f76da99cb11a6。任务从 07:24:45 至 07:34:34，共 9 分 49 秒。云端再次从 13G 释放至 35G 可用空间，通过打包、16 个 ARM64 库及导出检查并上传。与上次成功运行相比，仅更新预检脚本及构建规范，应用版本相同。两次产物各自核对摘要，不能作为递增版本升级对。
+
+| 对象 | SHA-256 |
+| --- | --- |
+| GitHub 产物 16824450987，ZIP 共 123550968 字节 | `d5432fb2a67036b9f5450fd68cb84dcc8c77b31fac16f89687800e7026b18c5e` |
+| 运行日志中的 guoapp-release-unsigned.hap | `60bf2486dcba25fe9a511a4ffaef28255fe3aa95e1ba210a3857725694566d1e` |
+
+本次通过运行日志及产物接口复核，云端到期时间为 2026 年 12 月 16 日 07:34:12。仅下载前一次成功运行的包进行本机交叉验证。
+
 ## 设备进度
 
-复核保留的 DevEco 工程时，仓库 `lib` 下的 Dart 文件和 `scripts/ohos/app` 顶层 ArkTS 文件共 230 个与副本逐字节一致。该工程的未签名 HAP 仍对应原表中的 `4EAC6927…`，适合继续调试。签名后的验收记录须标明实际使用的工程与包摘要，不能沿用干净复构建的 `10c7db90…`。
+旧 DevEco 工程的 230 个文件在存储修复前与当时源码逐字节一致。其未签名 HAP 仍对应原表中的 `4EAC6927…`，缺少搜索记录修复。验证修复时选用存储回归一节的新 Stage 或已核验的云端包。签名后的验收记录须标明实际使用的工程或运行编号与包摘要。
 
-HDC 曾连接 ARM64 手机 SUP-AL90，系统 7.0.0.111，API 26。使用单包查询和设备端过滤复核，检查时正式应用未安装。复构建时 HDC 显示无设备，尚缺匹配的签名包。未执行安装、启动、FFI 压力、播放、系统交互、升级或回滚。后续记录签名包摘要、系统、版本、首屏、路径与文件往返、网络恢复、音视频结果、内存和升级前后数据。设备标识、证书、配置和原始日志保留在本机。
+HDC 曾连接 ARM64 手机 SUP-AL90，系统 7.0.0.111，API 26。使用单包查询和设备端过滤复核，检查时正式应用未安装。复构建时 HDC 显示无设备，尚缺匹配的签名包。尚未在手机上执行安装、启动、FFI 压力、播放、系统交互、升级或回滚。后续记录签名包摘要、系统、版本、首屏、路径与文件往返、网络恢复、音视频结果、内存和升级前后数据。设备标识、证书、配置和原始日志保留在本机。
