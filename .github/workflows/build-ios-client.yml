@@ -14,7 +14,7 @@ permissions:
 jobs:
   ios:
     if: github.repository == 'RongleXie/guoapp' && github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
