@@ -17,6 +17,9 @@ permissions:
 
 jobs:
   build:
+    if: >-
+      github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
+      github.ref == 'refs/heads/feat/ohos-poc'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -41,6 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="${ASSET_TAG:-$(date -u +%Y%m%d)}"
+          [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]] || exit 1
           asset="mpv-linux-x86_64-0.42.0-${tag}.tar.gz"
           output="dist/linux-mpv/${asset}"
           python native/linux_mpv/build.py --from-source --arch x86_64 --package "${output}"
@@ -64,12 +68,12 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view linux-native-deps >/dev/null 2>&1; then
-            gh release upload linux-native-deps "${ASSET_PATH}" --clobber
+            gh release upload linux-native-deps "${ASSET_PATH}"
           elif ! gh release create linux-native-deps "${ASSET_PATH}" \
               --prerelease \
               --title "Linux 构建依赖镜像" \
               --notes "Linux 构建用的原生依赖镜像，不是应用发布。"; then
             # 与并发的另一次手动发布撞车时改走 upload，不丢产物。
-            gh release upload linux-native-deps "${ASSET_PATH}" --clobber
+            gh release upload linux-native-deps "${ASSET_PATH}"
           fi
           echo "已上传完整依赖集 ${ASSET_NAME} (SHA256: ${ASSET_SHA256})，更新 native/linux_mpv/build.py 中 PREBUILT_ASSETS 后生效。"

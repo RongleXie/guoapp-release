@@ -1,14 +1,13 @@
 name: Sync hongguo module
 
-# 每天 05:30（北京时间）检查上游红果模块新版：同步（含真1080补丁重放）
-# 并发布到 docs/v1/modules/hongguo，应用启动/定期自动热更新，无需发新版。
+# 北京时间 05:30 检查直接上游发布的模块清单。只读，不运行模块代码。
 on:
   schedule:
     - cron: '30 21 * * *'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: hongguo-module
@@ -16,47 +15,56 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: >-
+      github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
+      github.event.repository.default_branch == 'feat/ohos-poc' &&
+      github.ref == 'refs/heads/feat/ohos-poc'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: main
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: native/go.mod
-          cache-dependency-path: native/go.sum
-      - name: Sync and publish hongguo module
-        run: python3 scripts/sync_hongguo_module.py
-      - name: Commit if changed
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bundled-modules/hongguo/manifest.json
+            /docs/v1/modules/hongguo/latest.json
+      - name: Compare public and bundled Hongguo versions
+        shell: bash
         run: |
           set -euo pipefail
-          if git diff --quiet && git diff --cached --quiet && [ -z "$(git status --porcelain)" ]; then
-            echo "红果模块无新版。"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bundled-modules/hongguo docs/v1/modules/hongguo
-          # 同步脚本若改了这两个目录之外的文件，旧写法会静默丢弃
-          # （runner 销毁即消失）且照常提交半套结果；这里直接报错。
-          if [ -n "$(git status --porcelain)" ]; then
-            # 已暂存的预期改动也出现在 porcelain 里，只看未暂存部分。
-            if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
-              echo "::error::同步脚本改动了预期目录之外的文件，已停止提交："
-              git diff --name-only
-              git ls-files --others --exclude-standard
-              exit 1
-            fi
-          fi
-          git commit -m "sync: 红果模块自动更新"
-          # 与 05:17 上游同步/手动提交撞车时 push 会 non-ff 失败；
-          # 本提交只动模块目录，rebase 到最新 main 后重试。
-          for attempt in 1 2 3; do
-            if git push; then
-              exit 0
-            fi
-            echo "推送被拒，rebase 到最新 main 后重试（第 $attempt 次）。"
-            git pull --rebase origin main
-          done
-          git push
+          trap 'echo "## 红果模块核验失败，请检查网络和清单格式。" >> "$GITHUB_STEP_SUMMARY"' ERR
+          path=docs/v1/modules/hongguo/latest.json
+          curl --fail --silent --show-error --retry 3 --max-time 30 \
+            "https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/$path" -o "$RUNNER_TEMP/upstream.json"
+          python3 - "$path" "$RUNNER_TEMP/upstream.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          bundled = json.loads(Path('bundled-modules/hongguo/manifest.json').read_bytes())
+          api = str(bundled['api'])
+          if bundled['id'] != 'hongguo' or not re.fullmatch(r'[1-9][0-9]*', api):
+              raise SystemExit('红果模块标识或接口版本无效')
+
+          def read_entry(path):
+              data = json.loads(Path(path).read_bytes())
+              entry = data['apis'][api]
+              version, digest = entry['version'], entry['sha256']
+              if (data['format'] != 1 or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version)
+                      or not re.fullmatch('[0-9a-f]{64}', digest)
+                      or entry['path'] != f'hongguo-{version}.zip'):
+                  raise SystemExit('红果发布清单无效')
+              return version, digest
+
+          local, remote = map(read_entry, sys.argv[1:])
+          if local[0] != bundled['version']:
+              raise SystemExit('本地发布清单与内置版本不符')
+          if local != remote:
+              print('::warning::红果版本或 SHA-256 有差异，请人工复核。')
+          print('## 红果模块核验 · ' + ('已同步' if local == remote else '待处理'))
+          print(f'- jiaguoliang2022/guoapp main · {remote[0]} · {remote[1]}')
+          print(f'- 私有鸿蒙分支 · {local[0]} · {local[1]}')
+          print(f'- 仅核对 API {api} 的清单，未下载或执行模块。')
+          PY
