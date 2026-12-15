@@ -174,7 +174,13 @@ git push origin feat/ohos-poc
 | 2026-12-15 | `b021cfb`（2.5.58+252） | `af79d99` | [49544600418](https://github.com/RongleXie/guoapp/actions/runs/49544600418) 成功 | [252 自动发布](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.58%2B252-af79d99) |
 | 2026-12-15 | `de8af3a`（2.5.59+253） | `5026c43` | [49551854463](https://github.com/RongleXie/guoapp/actions/runs/49551854463) 成功 | [253 自动发布](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.59%2B253-5026c43) |
 
-253 发布后同版本后续修复已合入至 `7d3dc7d`，属于后续提交，不替代原 253 标签。该提交同版构建仅上传一天期 Artifact，没有创建新 Release。公开上游已升至 2.5.60+254，需另开同步轮次。后续每次同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
+253 发布后同版本后续修复已合入至 `7d3dc7d`，属于后续提交，不替代原 253 标签。该提交同版构建仅上传一天期 Artifact，没有创建新 Release。公开上游已升至 2.5.60+254，需另开同步轮次。
+
+| 2026-12-16 | 7468f00（2.5.61+255） | e03b49c | [49672614201](https://github.com/RongleXie/guoapp/actions/runs/49672614201) runner 未分配 | 尚无 255 鸿蒙 Release |
+
+255 合入后需要云端重新构建、验包和检查 Release。客户端四个平台 Artifact 仍来自 65c1401，不能代表 255。独立 iOS 工作流和 Ubuntu/macOS 作业当前均在 runner 分配前失败，完整客户端 Release 待 runner 恢复后继续。
+
+后续每轮同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
 
 ## 6. 发版关系
 
