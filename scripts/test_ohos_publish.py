@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 import ohos_publish as publish
@@ -66,7 +67,7 @@ class PublishTest(unittest.TestCase):
 
 class ExistingReleaseTest(unittest.TestCase):
     def setUp(self):
-        self.assets = [
+        self.assets: list[dict[str, Any]] = [
             dict(name=name, state='uploaded', size=100, digest='sha256:' + DIGEST)
             for name in ('guoapp-release-unsigned.hap', 'SHA256SUMS', 'inventory.json',
                          'Flutter-NOTICES.txt', 'Emoji-LICENSE.txt', 'LICENSE', 'GO-LICENSE')

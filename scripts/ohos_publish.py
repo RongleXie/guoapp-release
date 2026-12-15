@@ -136,18 +136,17 @@ def verify_archive(assets, commit, version):
     # Rebuilding the same commit need not produce identical bytes. Check the
     # original manifest against GitHub's digests, never against the new HAP.
     def read(name):
-        for attempt in range(3):
+        for _ in range(3):
             try:
                 data = subprocess.check_output(
                     ['gh', 'api', '-H', 'Accept: application/octet-stream',
                      f"repos/{REPO}/releases/assets/{assets[name]['id']}"], stderr=subprocess.PIPE)
-                break
             except subprocess.CalledProcessError:
-                if attempt == 2:
-                    raise SystemExit(f'Cannot read archived {name}') from None
-        if 'sha256:' + hashlib.sha256(data).hexdigest() != assets[name]['digest']:
-            raise SystemExit(f'Invalid archived {name} digest')
-        return data
+                continue
+            if 'sha256:' + hashlib.sha256(data).hexdigest() != assets[name]['digest']:
+                raise SystemExit(f'Invalid archived {name} digest')
+            return data
+        raise SystemExit(f'Cannot read archived {name}')
 
     sums = read('SHA256SUMS').decode('utf-8').splitlines()
     if sorted(sums) != sorted(f"{assets[n]['digest'][7:]}  {n}" for n in ASSETS - {'SHA256SUMS'}):
@@ -164,6 +163,7 @@ def publish(info):
     tag, version, commit = info['tag'], info['version'], info['commit']
     existing = next((r for r in releases() if r['tag_name'] == tag), None)
     if check_existing(existing, tag_target(tag), commit):
+        assert existing is not None
         verify_archive({a['name']: a for a in existing['assets']}, commit, version)
         print(f'{tag} already archived and verified. Skipping publication.')
         return
