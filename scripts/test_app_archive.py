@@ -98,7 +98,7 @@ class AppArchiveTest(unittest.TestCase):
         self.history.return_value = [draft]
         self.target.side_effect = [None, SHA]
         self.api.return_value = published
-        digests = {a['name']: a['digest'] for a in draft['assets']}
+        digests = {a['name']: a['digest'] for a in published['assets']}
         with patch.dict(os.environ, EXPECTED_TAG=self.info['tag'], PLAN_ONLY='false',
                         ANDROID_CERT='1' * 64, GITHUB_RUN_ID='1'), \
                 patch.object(app, 'prepare_files', return_value=([], digests, 'changes')), \

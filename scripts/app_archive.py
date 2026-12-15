@@ -22,6 +22,8 @@ def plan(env):
             or gh.api('')['private'] is not True):
         raise SystemExit('Expected a private app build on feat/ohos-poc at the event SHA')
     version = gh.parse_version(gh.git('show', 'HEAD:pubspec.yaml'))
+    if not isinstance(version, str):
+        raise SystemExit('Missing app version')
     kind = 'pre-release' if event == 'schedule' else env['INPUT_RELEASE_TYPE']
     platforms = 'all' if event == 'schedule' else env['INPUT_PLATFORMS']
     if kind not in ('pre-release', 'release') or platforms not in ('all', 'android-mobile'):
