@@ -99,21 +99,25 @@ type nativeInput struct {
 	Chapter         Chapter                 `json:"chapter"`
 	Index           int                     `json:"index"`
 	Quality         int                     `json:"quality"`
-	Session         string                  `json:"session"`
-	Sequence        int64                   `json:"sequence"`
-	Force           bool                    `json:"force"`
-	Bundled         bool                    `json:"bundled"`
-	Version         string                  `json:"version"`
-	Since           string                  `json:"since"`
-	Account         json.RawMessage         `json:"account"`
-	Music           json.RawMessage         `json:"music"`
-	Device          string                  `json:"device"`
-	File            string                  `json:"file"`
-	URL             string                  `json:"url"`
-	Token           string                  `json:"token"`
-	Incognito       string                  `json:"incognito"`
-	Clear           bool                    `json:"clear"`
-	Mihomo          mihomoSettingsInput     `json:"mihomo"`
+	// Distance 预载目标距当前集的集数距离（滚动窗口分预算）。
+	Distance  int                 `json:"distance"`
+	Session   string              `json:"session"`
+	Sequence  int64               `json:"sequence"`
+	Force     bool                `json:"force"`
+	Bundled   bool                `json:"bundled"`
+	Version   string              `json:"version"`
+	Since     string              `json:"since"`
+	Account   json.RawMessage     `json:"account"`
+	Music     json.RawMessage     `json:"music"`
+	Device    string              `json:"device"`
+	File      string              `json:"file"`
+	URL       string              `json:"url"`
+	Token     string              `json:"token"`
+	Incognito string              `json:"incognito"`
+	Clear     bool                `json:"clear"`
+	Mihomo    mihomoSettingsInput `json:"mihomo"`
+	Headers   map[string]string   `json:"headers"`
+	Key       string              `json:"key"`
 }
 
 type nativeCatalogResult struct {
@@ -469,7 +473,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return true, nil
 	}
 	duration := 60 * time.Second
-	if input.Action == "mihomoDownload" || input.Action == "mihomoAutoSelect" ||
+	if input.Action == "mihomoDownload" || input.Action == "mihomoAutoSelect" || input.Action == "mihomoOneClick" ||
 		input.Action == "mihomoUpdateSubscription" || input.Action == "mihomoSaveLocalConfig" {
 		duration = 5 * time.Minute
 	} else if input.Action == "moveDownloads" || input.Action == "deleteAllData" {
@@ -540,6 +544,11 @@ func nativeDispatch(input nativeInput) (any, error) {
 			return nil, err
 		}
 		return engine.mihomo().status(ctx), nil
+	case "mihomoOneClick":
+		if err := engine.mihomo().oneClick(ctx); err != nil {
+			return nil, err
+		}
+		return engine.mihomo().status(ctx), nil
 	case "mihomoStart":
 		if err := engine.mihomo().start(ctx); err != nil {
 			return nil, err
@@ -590,12 +599,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "prepareCatvod":
 		return engine.prepareCatvodSite(ctx, input.Account)
 	case "catvodRefresh":
+		// input.URL 是 Dart 本进程当前回环本地资源 config
+		// 地址，刷新时改写 manifest 里旧令牌的回环地址自愈。
 		if input.Source != "" {
-			result, err := engine.catvodRefresh(ctx, input.Source, input.Force)
+			result, err := engine.catvodRefresh(ctx, input.Source, input.Force, input.URL)
 			return map[string]any{"items": []catvodRefreshResult{result},
 				"sources": engine.sourceList()}, err
 		}
-		return engine.catvodRefreshAll(ctx, input.Force)
+		return engine.catvodRefreshAll(ctx, input.Force, input.URL)
 	case "lxInit":
 		return engine.nativeLxInit(ctx, input.Music)
 	case "lxRequest":
@@ -704,6 +715,45 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "cancelPlayback":
 		engine.nativeCancelPlayback(input.Sequence)
 		return true, nil
+	case "openProxyStream":
+		// Python 爬虫等外部解析的播放地址经 Go 流代理播放：
+		// 模块代理/mihomo、播放头、HLS 重写与预取统一生效，
+		// 不再直链给播放器导致设了代理时灵时不灵。
+		media := ProviderMedia{URL: input.URL, Referer: input.Headers["Referer"]}
+		if len(input.Headers) > 0 {
+			media.Credentials = &MediaCredentials{
+				Headers: sanitizeMediaHeaders(input.Headers),
+				Referer: input.Headers["Referer"],
+			}
+			if ua := input.Headers["User-Agent"]; ua != "" {
+				media.Credentials.UserAgent = ua
+			}
+			if cookie := input.Headers["Cookie"]; cookie != "" {
+				media.Credentials.Cookie = cookie
+			}
+		}
+		if input.Key != "" {
+			if key, err := hex.DecodeString(input.Key); err == nil {
+				media.CENCKey = key
+			}
+		}
+		choice := nativePlaybackChoices(media, 0)
+		choice.source = input.Source
+		plan, err := engine.nativeOpenPlayback(ctx, choice)
+		if err != nil {
+			return nil, err
+		}
+		// 提前预取首段，切集即播（无缝衔接）。与 nativePreload
+		// 同口径：plan 先返回入槽，预取后台跑并给当前取流
+		// 让路，不让切集陪等整段预取收尾。
+		engine.mu.Lock()
+		opened, exists := engine.playbacks[plan.Session]
+		stream := engine.stream
+		engine.mu.Unlock()
+		if exists && stream != nil && opened.streamSession != "" {
+			stream.startNativePrefetch(opened.streamSession, plan.URL, 0, 1)
+		}
+		return plan, nil
 	case "release":
 		engine.nativeReleasePlayback(input.Session)
 		return true, nil

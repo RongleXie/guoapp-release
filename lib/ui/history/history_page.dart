@@ -398,6 +398,9 @@ class _HistoryPageState extends State<HistoryPage> {
       child: Row(
         spacing: V3.chipGap,
         children: [
+          if (widget.store.historyAutoSwitchNote case final note?
+              when view.history.isNotEmpty)
+            chip(Icons.swap_horiz_rounded, note, null),
           chip(
             Icons.delete_outline_rounded,
             tr('清空记录'),

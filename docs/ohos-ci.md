@@ -40,6 +40,6 @@ Write-Output $hap
 ## 手动发布 Release
 
 1. 在仓库 Actions 中打开 `HarmonyOS ARM64 Release`，点击 `Run workflow`，分支选择 `feat/ohos-poc`，勾选 `publish_release`。发布说明留空则使用 GitHub 默认说明。
-2. 工作流从根 `pubspec.yaml` 读取版本，标签形如 `ohos-v2.5.46+240-dcecf54`。同一版本和短提交号再次发布会因标签已存在而失败，避免覆盖历史产物。
+2. 工作流从根 `pubspec.yaml` 读取版本，标签形如 `ohos-v2.5.54+248-a08a8b5`。同一版本和短提交号再次发布会因标签已存在而失败，避免覆盖历史产物。
 3. Release 附件包括未签名 HAP、`SHA256SUMS`、`inventory.json` 和四份许可文件。`inventory.json` 记录 Go 核心提交、ARM64 库摘要、锁文件摘要和未验签状态。
 4. 下载附件核对 `SHA256SUMS` 后在本机签名，再用同一附件验签。不要直接把未签名 HAP 当成可安装的正式包分发。

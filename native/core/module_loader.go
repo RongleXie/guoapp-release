@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/hex"
@@ -13,10 +14,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dop251/goja"
 )
@@ -32,7 +36,10 @@ const (
 	moduleStatePrefix   = "module-"
 )
 
-var moduleIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+// 模块标识：小写字母/数字开头，允许下划线、连字符与点
+// （反域名式 com.example.foo），最长 64。斜杠不允许，
+// 标识直接用作安装目录名，不能穿越路径。
+var moduleIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 var moduleCapabilityTypes = map[string][]reflect.Type{
 	"search":          {reflect.TypeFor[Searcher](), reflect.TypeFor[WarningSearcher]()},
@@ -73,6 +80,7 @@ type ModuleManifest struct {
 	Group              string   `json:"group"`
 	GroupName          string   `json:"groupName"`
 	EntryName          string   `json:"entryName"`
+	Entry              string   `json:"entry,omitempty"`
 	SkipVIPPrompt      bool     `json:"skipVipPrompt"`
 	Aliases            []string `json:"aliases"`
 	HostSuffixes       []string `json:"hostSuffixes"`
@@ -121,6 +129,17 @@ func (module *jsModule) compiledProgram() (*goja.Program, error) {
 			module.compileErr = err
 			return
 		}
+		// 启动懒加载（readModuleManifest）不预编译，首次调用才
+		// 走到这里：catvod 爬虫必须与安装时 parseModule 同口径
+		// 过 catvodProgram（import/export 变换 + shim + ext 注入），
+		// 旧实现一律普通模块包裹，重启后 JS 站点首次打开恒
+		// SyntaxError 未载入，直到重装/刷新才恢复。
+		code = normalizeModuleCode(code)
+		if module.manifest.Runtime == moduleRuntimeCatvod {
+			module.program, module.compileErr = catvodProgram(
+				module.manifest, code)
+			return
+		}
 		module.program, module.compileErr = goja.Compile(
 			module.manifest.ID+"/"+moduleEntry,
 			"(function(module, exports, host) {"+string(code)+"\n})",
@@ -128,6 +147,77 @@ func (module *jsModule) compiledProgram() (*goja.Program, error) {
 		)
 	})
 	return module.program, module.compileErr
+}
+
+// normalizeModuleCode 把脚本源码归一为 UTF-8：本地 js 文件
+// 常见 Windows 记事本存的 UTF-16（带/不带 BOM）与 ANSI/GBK
+// 编码，原样喂 goja 不是 SyntaxError 就是中文字符串乱码。
+// UTF-8 BOM 去掉；UTF-16 按 BOM 或 NUL 分布判定解码；
+// 不是合法 UTF-8 的按 GB18030 解（GBK 是其子集）。合法
+// UTF-8 原样返回，不改动正常脚本一字节。落盘文件不改写，
+// 每次编译前归一，安装/懒加载/刷新三条链同口径。
+func normalizeModuleCode(code []byte) []byte {
+	if bytes.HasPrefix(code, []byte{0xEF, 0xBB, 0xBF}) {
+		return code[3:]
+	}
+	if decoded, ok := decodeUTF16ModuleCode(code); ok {
+		return decoded
+	}
+	if utf8.Valid(code) {
+		return code
+	}
+	return []byte(decodeLegacyText(code, "gb18030"))
+}
+
+func decodeUTF16ModuleCode(code []byte) ([]byte, bool) {
+	littleEndian := false
+	body := code
+	switch {
+	case bytes.HasPrefix(code, []byte{0xFF, 0xFE}):
+		littleEndian, body = true, code[2:]
+	case bytes.HasPrefix(code, []byte{0xFE, 0xFF}):
+		body = code[2:]
+	default:
+		// 无 BOM：ASCII 为主的 UTF-16 里 NUL 集中在同一奇偶位。
+		sample := code
+		if len(sample) > 512 {
+			sample = sample[:512]
+		}
+		if len(sample) < 16 {
+			return nil, false
+		}
+		var evenNul, oddNul int
+		for index, value := range sample {
+			if value != 0 {
+				continue
+			}
+			if index%2 == 0 {
+				evenNul++
+			} else {
+				oddNul++
+			}
+		}
+		pairs := len(sample) / 2
+		switch {
+		case oddNul > pairs/3 && evenNul == 0:
+			littleEndian = true
+		case evenNul > pairs/3 && oddNul == 0:
+		default:
+			return nil, false
+		}
+	}
+	if len(body)%2 != 0 {
+		body = body[:len(body)-1]
+	}
+	units := make([]uint16, len(body)/2)
+	for index := range units {
+		if littleEndian {
+			units[index] = uint16(body[2*index]) | uint16(body[2*index+1])<<8
+		} else {
+			units[index] = uint16(body[2*index])<<8 | uint16(body[2*index+1])
+		}
+	}
+	return []byte(string(utf16.Decode(units))), true
 }
 
 var loadedModules = struct {
@@ -197,56 +287,115 @@ func readModule(directory string) (*jsModule, error) {
 
 func parseModuleManifest(raw []byte) (ModuleManifest, map[reflect.Type]bool, error) {
 	var manifest ModuleManifest
-	if err := json.Unmarshal(raw, &manifest); err != nil {
+	if err := json.Unmarshal(trimJSONBOM(raw), &manifest); err != nil {
 		return manifest, nil, fmt.Errorf("%s 无法解析：%w", moduleManifest, err)
 	}
 	if !moduleIDPattern.MatchString(manifest.ID) {
-		return manifest, nil, errors.New("模块标识只能用小写字母、数字、下划线和连字符，最长 32 个字符")
+		return manifest, nil, errors.New("模块标识只能用小写字母、数字、下划线、连字符和点，最长 64 个字符")
 	}
 	if strings.TrimSpace(manifest.Name) == "" {
-		return manifest, nil, errors.New("模块缺少名称")
+		// 缺名称用标识兜底显示，不整包拒绝。
+		manifest.Name = manifest.ID
 	}
-	if manifest.Runtime != moduleRuntimeJS && manifest.Runtime != moduleRuntimeCatvod {
+	// runtime 写法归一：缺省/空为 js，大小写与别名认齐；
+	// 真正不认识的运行时仍拒绝（代码无从执行）。
+	switch strings.ToLower(strings.TrimSpace(manifest.Runtime)) {
+	case "", moduleRuntimeJS, "javascript":
+		manifest.Runtime = moduleRuntimeJS
+	case moduleRuntimeCatvod, "catvod", "catvod_js":
+		manifest.Runtime = moduleRuntimeCatvod
+	default:
 		return manifest, nil, fmt.Errorf("不支持的模块运行时 %q", manifest.Runtime)
 	}
-	if manifest.API < moduleMinAPIVersion || manifest.API > moduleAPIVersion {
-		return manifest, nil, fmt.Errorf("模块接口版本为 %d，当前应用支持 %d~%d", manifest.API, moduleMinAPIVersion, moduleAPIVersion)
+	// 能力名大小写不敏感归一到规范名，未知能力（上游新版
+	// 新增）丢弃该项而非整包拒绝，模块其余功能照常。
+	manifest.Capabilities = normalizeCapabilities(manifest.Capabilities)
+	// api 缺省按声明推导：用了 api2 特性（dynamicHosts /
+	// coverDecrypt）即 api2，否则 api1。api 高于当前版本
+	// （上游新模块）同样接受：未知能力已丢弃，宿主接口
+	// 缺失只影响对应功能，不整包拒绝。显式 api1 却声明
+	// api2 特性仍按原口径拒绝（声明自相矛盾）。
+	if manifest.API < moduleMinAPIVersion {
+		manifest.API = moduleMinAPIVersion
+		if manifest.DynamicHosts != nil || slices.Contains(manifest.Capabilities, "coverDecrypt") {
+			manifest.API = 2
+		}
 	}
 	if manifest.Adult == nil {
-		return manifest, nil, errors.New("模块缺少 adult 声明")
+		adult := false
+		manifest.Adult = &adult
+	}
+	if err := validateStaticHosts(&manifest); err != nil {
+		return manifest, nil, err
 	}
 	if err := validateDynamicHosts(&manifest); err != nil {
 		return manifest, nil, err
 	}
 	capabilities := map[reflect.Type]bool{}
 	for _, name := range manifest.Capabilities {
-		types, known := moduleCapabilityTypes[name]
-		if !known {
-			return manifest, nil, fmt.Errorf("未知的模块能力 %q", name)
-		}
-		for _, capability := range types {
+		for _, capability := range moduleCapabilityTypes[name] {
 			capabilities[capability] = true
 		}
 	}
 	if capabilities[reflect.TypeFor[CoverDecryptProvider]()] && manifest.API < 2 {
 		return manifest, nil, errors.New("coverDecrypt 能力需要 api 为 2")
 	}
-	if capabilities[reflect.TypeFor[MediaAuthorizer]()] != (len(manifest.MediaAuthPaths) > 0) {
-		return manifest, nil, errors.New("媒体鉴权能力与 mediaAuthPaths 须同时声明")
-	}
+	// mediaAuthPaths 缺前导斜杠自动补；只声明路径未声明能力
+	// 时补能力（声明意图明确），只声明能力无路径时丢能力。
+	paths := manifest.MediaAuthPaths[:0]
 	for _, path := range manifest.MediaAuthPaths {
-		if !strings.HasPrefix(path, "/") {
-			return manifest, nil, errors.New("mediaAuthPaths 的每一项须以 / 开头")
+		if path = strings.TrimSpace(path); path != "" {
+			if !strings.HasPrefix(path, "/") {
+				path = "/" + path
+			}
+			paths = append(paths, path)
 		}
 	}
+	manifest.MediaAuthPaths = paths
+	if len(paths) > 0 && !capabilities[reflect.TypeFor[MediaAuthorizer]()] {
+		manifest.Capabilities = append(manifest.Capabilities, "mediaAuth")
+		for _, capability := range moduleCapabilityTypes["mediaAuth"] {
+			capabilities[capability] = true
+		}
+	}
+	if len(paths) == 0 && capabilities[reflect.TypeFor[MediaAuthorizer]()] {
+		manifest.Capabilities = slices.DeleteFunc(manifest.Capabilities,
+			func(name string) bool { return name == "mediaAuth" })
+		delete(capabilities, reflect.TypeFor[MediaAuthorizer]())
+	}
+	// 榜单单条无效（缺标识/名称、重复）只丢该条。
 	rankings := map[string]bool{}
+	kept := manifest.Rankings[:0]
 	for _, ranking := range manifest.Rankings {
-		if strings.TrimSpace(ranking.ID) == "" || strings.TrimSpace(ranking.Name) == "" || rankings[ranking.ID] {
-			return manifest, nil, errors.New("榜单缺少标识、名称或标识重复")
+		if strings.TrimSpace(ranking.ID) == "" || rankings[ranking.ID] {
+			continue
+		}
+		if strings.TrimSpace(ranking.Name) == "" {
+			ranking.Name = ranking.ID
 		}
 		rankings[ranking.ID] = true
+		kept = append(kept, ranking)
 	}
+	manifest.Rankings = kept
 	return manifest, capabilities, nil
+}
+
+// normalizeCapabilities 能力名归一：大小写不敏感匹配规范名、
+// 去重、未知能力丢弃。
+func normalizeCapabilities(names []string) []string {
+	canonical := map[string]string{}
+	for name := range moduleCapabilityTypes {
+		canonical[strings.ToLower(name)] = name
+	}
+	seen := map[string]bool{}
+	normalized := []string{}
+	for _, name := range names {
+		if known, ok := canonical[strings.ToLower(strings.TrimSpace(name))]; ok && !seen[known] {
+			seen[known] = true
+			normalized = append(normalized, known)
+		}
+	}
+	return normalized
 }
 
 const (
@@ -392,6 +541,7 @@ func parseModule(raw, code []byte) (*jsModule, error) {
 	if len(code) > moduleEntryBytes {
 		return nil, fmt.Errorf("%s 超过 %d MB", moduleEntry, moduleEntryBytes>>20)
 	}
+	code = normalizeModuleCode(code)
 	var program *goja.Program
 	if manifest.Runtime == moduleRuntimeCatvod {
 		program, err = catvodProgram(manifest, code)

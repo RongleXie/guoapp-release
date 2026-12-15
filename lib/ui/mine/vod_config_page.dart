@@ -9,6 +9,7 @@ import '../../android_spiders.dart';
 import '../../app_language.dart';
 import '../../catvod_configs.dart';
 import '../../core_bridge.dart';
+import '../../local_config_paths.dart';
 import '../../local_resources.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -200,18 +201,34 @@ class _VodConfigPageState extends State<VodConfigPage> {
     });
     try {
       final isUrl = input.startsWith('http://') || input.startsWith('https://');
-      // 本地文件路径（选文件填入或手输）：相对 api/ext 以配置文件
-      // 所在目录为基准，由核心解析；粘贴 JSON 无基准，相对路径
-      // 站点会标注不支持。
-      final isLocalFile =
-          !isUrl &&
-          (input.startsWith('/') ||
-              input.startsWith('file://') ||
-              input.startsWith('./') ||
-              input.startsWith('../') ||
-              RegExp(r'^[A-Za-z]:[\\/]').hasMatch(input));
+      // 本地文件路径（选文件填入或手输）：绝对路径/file:// 直接
+      // 用；相对路径（config.json、py/config.json、./config.json）
+      // 以 Candy 目录为基准解析，不要求写完整路径。config 里的
+      // 相对 api/ext（./py/甲.py、py/甲.py、../modules/包.zip）
+      // 以 config.json 所在目录为基准，由核心解析并校验允许
+      // 范围与存在性；粘贴 JSON 无基准，相对路径站点标注不支持。
+      final isLocalFile = !isUrl && isLocalConfigInput(input);
+      var address = input;
+      if (isLocalFile) {
+        final resolved = resolveLocalConfigInput(
+          input,
+          await localResourceRootPath(),
+        );
+        if (resolved == null) {
+          if (mounted) {
+            setState(
+              () => _error = tr(
+                '相对路径「{0}」超出了 Candy 目录，已拒绝；请把配置文件放进 Candy 目录内再用相对路径载入',
+                [input],
+              ),
+            );
+          }
+          return;
+        }
+        address = resolved;
+      }
       final sites = await _repository.catvodSites(
-        url: isUrl || isLocalFile ? input : '',
+        url: isUrl || isLocalFile ? address : '',
         text: isUrl || isLocalFile ? '' : input,
       );
       if (!mounted) return;
@@ -234,13 +251,51 @@ class _VodConfigPageState extends State<VodConfigPage> {
         });
         return;
       }
+      // 订阅（plugins/cms）条目可选装：400 条不一次性全装，
+      // 限制级默认不预选；取消则保留当前接口不动。
+      var selected = supported;
+      if (sites.any((site) => site.subscription)) {
+        // 已载入的同一订阅刷新时不重复弹框：按已装条目
+        // 自动勾选，换订阅/首次载入才弹选择。
+        Set<String>? picked;
+        if (input == _store.vodConfigAddress) {
+          final installedIds = {
+            for (final module in await _repository.modules()) module.id,
+          };
+          final already = {
+            for (final site in sites)
+              if (site.subscription &&
+                  installedIds.contains(androidSpiderSiteId(site.key)))
+                site.key,
+          };
+          if (already.isNotEmpty) picked = already;
+        }
+        if (!mounted) return;
+        picked ??= await showDialog<Set<String>>(
+          context: context,
+          builder: (_) => _SubscriptionPickerDialog(sites: sites),
+        );
+        if (!mounted) return;
+        if (picked == null) {
+          setState(() => _error = tr('已取消载入订阅，当前接口未切换'));
+          return;
+        }
+        selected = [
+          for (final site in supported)
+            if (!site.subscription || picked.contains(site.key)) site,
+        ];
+        if (selected.isEmpty) {
+          setState(() => _error = tr('没有勾选要安装的条目，当前接口未切换'));
+          return;
+        }
+      }
       final installedBefore = await _repository.modules();
       if (!mounted) return;
       setState(() {
         _installing = true;
         _cancelRequested = false;
         _done = 0;
-        _total = supported.length;
+        _total = selected.length;
         _current = '';
       });
       var succeeded = 0;
@@ -251,8 +306,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
       Future<void> worker() async {
         while (!_cancelRequested) {
           final index = next++;
-          if (index >= supported.length) return;
-          final site = supported[index];
+          if (index >= selected.length) return;
+          final site = selected[index];
           if (mounted) setState(() => _current = site.name);
           try {
             final module = await _repository
@@ -273,10 +328,10 @@ class _VodConfigPageState extends State<VodConfigPage> {
       }
 
       await Future.wait([
-        for (var i = 0; i < 6 && i < supported.length; i++) worker(),
+        for (var i = 0; i < 6 && i < selected.length; i++) worker(),
       ]);
       if (!mounted) return;
-      final cancelled = _cancelRequested && _done < supported.length;
+      final cancelled = _cancelRequested && _done < selected.length;
       if (succeeded == 0) {
         // 全部失败不换接口：旧站点保留，免得一次坏接口清空。
         setState(
@@ -291,7 +346,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
       final removeFailures = <String>[];
       if (!cancelled) {
         final keepIds = {
-          for (final site in supported) androidSpiderSiteId(site.key),
+          for (final site in selected) androidSpiderSiteId(site.key),
         };
         for (final stale in replacedCatvodSites(
           installed: installedBefore,
@@ -304,11 +359,20 @@ class _VodConfigPageState extends State<VodConfigPage> {
             removeFailures.add('${stale.name}：$failure');
           }
         }
-        await _store.setVodConfigAddress(isUrl || isLocalFile ? input : '');
+        // 本地资源地址落盘只存无令牌基地址：带令牌的地址
+        // 重启即失效，存下来只会被原样复用吃 403；识别与
+        // 刷新都认基地址，实际请求时生成当前地址。
+        await _store.setVodConfigAddress(
+          isLocalConfigUrl(input)
+              ? localConfigUrl
+              : isUrl || isLocalFile
+              ? input
+              : '',
+        );
         await _store.setConfigLoaded(true);
         try {
           await _store.setSourceOrder([
-            for (final site in supported) androidSpiderSiteId(site.key),
+            for (final site in selected) androidSpiderSiteId(site.key),
           ]);
         } catch (_) {}
       }
@@ -335,7 +399,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
           tr('已载入 {0} 个站点', [succeeded]),
           if (removed > 0) tr('旧接口 {0} 个站点已消失', [removed]),
           if (cancelled)
-            tr('已取消，当前接口未切换，剩余 {0} 个未安装', [supported.length - _done]),
+            tr('已取消，当前接口未切换，剩余 {0} 个未安装', [selected.length - _done]),
           if (removeFailures.isNotEmpty)
             tr('{0} 个旧站移除失败：{1}', [
               removeFailures.length,
@@ -407,6 +471,14 @@ class _VodConfigPageState extends State<VodConfigPage> {
       _localScan = scan;
     });
     if (scan.sites.isEmpty) {
+      if (!scan.readable) {
+        // 扫不到不等于删空：没权限时保留已装站，明确提示。
+        _show(tr('本地资源目录不可读（可能没有全部文件访问权限），已保留已装站点。'));
+        return;
+      }
+      // 确认删空：卸载残留本地站，与启动热加载同口径。
+      await uninstallConfirmedEmptyLocalSites(_repository, scan);
+      await _reload();
       _show(
         tr(
           '本地资源为空：还没有 Python/JS 爬虫文件。点「添加 Python 爬虫」或「添加 JS 爬虫」添加文件，或把文件放进 {0}/py 与 {0}/js 后点「本地资源」刷新载入。',
@@ -457,9 +529,17 @@ class _VodConfigPageState extends State<VodConfigPage> {
       await _loadLocalResources();
       return;
     }
-    try {
-      await _repository.uninstallModule(androidSpiderSiteId(site.key));
-    } catch (_) {}
+    // 删空走与启动/点本地资源相同的卸载口径；helper 没认出
+    // 本地站（旧记录 configUrl 缺失等）时兜底卸掉刚删的这一站。
+    var removed = 0;
+    if (scan != null) {
+      removed = await uninstallConfirmedEmptyLocalSites(_repository, scan);
+    }
+    if (removed == 0) {
+      try {
+        await _repository.uninstallModule(androidSpiderSiteId(site.key));
+      } catch (_) {}
+    }
     await _reload();
     _show(
       tr(
@@ -820,7 +900,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                           ? tr('点播接口')
                           : tr('接口 / 仓库地址'),
                       hintText: widget.onIndexAddress == null
-                          ? tr('https://…/config.json、本地文件路径或粘贴 JSON')
+                          ? tr(
+                              'https://…/config.json、Candy 相对路径（如 config.json、py/config.json）或粘贴 JSON',
+                            )
                           : tr('影视接口 config.json 或在线仓库 index.json'),
                     ),
                   ),
@@ -964,6 +1046,59 @@ class _VodConfigPageState extends State<VodConfigPage> {
                           _localSiteRow(site),
                       ],
                     ),
+                  // 热加载扫描到的用户 config：点选填入相对路径，
+                  // 确认后点「载入接口」按本地文件载入，config 里
+                  // 的相对 api/ext 以它所在目录为基准解析。
+                  if (_localScan != null && _localScan!.configs.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    Text(tr('Candy 里的配置文件'), style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 8),
+                    GroupCard(
+                      children: [
+                        for (final config in _localScan!.configs)
+                          SettingsTile(
+                            icon: Icons.description_outlined,
+                            title: config.relativePath,
+                            subtitle: switch (config.kind) {
+                              'subscription' => tr(
+                                '{0}插件订阅 · {1} 条{2} · 点选后载入可选装',
+                                [
+                                  config.name.isEmpty
+                                      ? ''
+                                      : '${config.name} · ',
+                                  config.siteCount,
+                                  config.adultCount > 0
+                                      ? tr('（含限制级 {0} 条，默认不装）', [
+                                          config.adultCount,
+                                        ])
+                                      : '',
+                                ],
+                              ),
+                              'plugin' => tr('idj 插件{0} · 点选后载入安装', [
+                                config.name.isEmpty ? '' : ' · ${config.name}',
+                              ]),
+                              'multiRepo' => tr('多仓配置 · {0} 个仓库 · 载入后逐个选', [
+                                config.siteCount,
+                              ]),
+                              'lives' => tr('只有直播源 · 糖果已不支持直播'),
+                              _ => tr('{0} 个站点 · 相对路径以配置文件所在目录为基准', [
+                                config.siteCount,
+                              ]),
+                            },
+                            onTap: _busy
+                                ? null
+                                : () {
+                                    _controller.value = TextEditingValue(
+                                      text: config.relativePath,
+                                      selection: TextSelection.collapsed(
+                                        offset: config.relativePath.length,
+                                      ),
+                                    );
+                                  },
+                          ),
+                      ],
+                    ),
+                  ],
                   if (_history.isNotEmpty) ...[
                     const SizedBox(height: 20),
                     Text(tr('历史接口'), style: theme.textTheme.titleSmall),
@@ -1226,6 +1361,157 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
                   for (final path in _selected) File(path),
                 ]),
           child: Text(tr('添加 {0} 个', [_selected.length])),
+        ),
+      ],
+    );
+  }
+}
+
+/// 订阅选择安装：plugins/cms 条目列出可选装，限制级默认
+/// 不勾选并标注，漫画/小说/音乐/直播等不支持条目置灰
+/// 说明原因；非订阅站点（混合配置的 sites）不在此列、
+/// 照常载入。返回勾选的订阅条目 key 集合，取消返回 null。
+class _SubscriptionPickerDialog extends StatefulWidget {
+  const _SubscriptionPickerDialog({required this.sites});
+  final List<CatvodSite> sites;
+
+  @override
+  State<_SubscriptionPickerDialog> createState() =>
+      _SubscriptionPickerDialogState();
+}
+
+class _SubscriptionPickerDialogState extends State<_SubscriptionPickerDialog> {
+  final _search = TextEditingController();
+  late final List<CatvodSite> _entries = [
+    for (final site in widget.sites)
+      if (site.subscription) site,
+  ];
+  late final Set<String> _selected = {
+    for (final site in _entries)
+      if (site.supported && !site.adult) site.key,
+  };
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final query = _search.text.trim().toLowerCase();
+    final visible = [
+      for (final site in _entries)
+        if (query.isEmpty || site.name.toLowerCase().contains(query)) site,
+    ];
+    final adultCount = _entries.where((site) => site.adult).length;
+    final unsupportedCount = _entries.where((site) => !site.supported).length;
+    return AlertDialog(
+      title: Text(tr('选择要安装的订阅条目')),
+      content: SizedBox(
+        width: 560,
+        height: 520,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              tr('共 {0} 条，已勾选 {1} 条。限制级 {2} 条默认不装，勾选才会安装；不支持的 {3} 条已置灰。', [
+                _entries.length,
+                _selected.length,
+                adultCount,
+                unsupportedCount,
+              ]),
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _search,
+              decoration: InputDecoration(
+                hintText: tr('搜索名称'),
+                prefixIcon: const Icon(Icons.search_rounded),
+                isDense: true,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: () => setState(() {
+                    _selected.addAll([
+                      for (final site in visible)
+                        if (site.supported && !site.adult) site.key,
+                    ]);
+                  }),
+                  child: Text(tr('全选非限制级')),
+                ),
+                TextButton(
+                  onPressed: () => setState(_selected.clear),
+                  child: Text(tr('全不选')),
+                ),
+              ],
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: visible.length,
+                itemBuilder: (context, index) {
+                  final site = visible[index];
+                  final typeLabel = switch (site.idjType) {
+                    'video' => tr('视频'),
+                    'shortdrama' => tr('短剧'),
+                    'comic' => tr('漫画'),
+                    'novel' => tr('小说'),
+                    'music' => tr('音乐'),
+                    'live' => tr('直播'),
+                    _ => site.type == 4 ? tr('采集站') : '',
+                  };
+                  return CheckboxListTile(
+                    dense: true,
+                    value: _selected.contains(site.key),
+                    onChanged: site.supported
+                        ? (checked) => setState(() {
+                            if (checked ?? false) {
+                              _selected.add(site.key);
+                            } else {
+                              _selected.remove(site.key);
+                            }
+                          })
+                        : null,
+                    title: Text(
+                      site.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      [
+                        if (typeLabel.isNotEmpty) typeLabel,
+                        if (site.version.isNotEmpty) site.version,
+                        if (site.adult) tr('限制级'),
+                        if (!site.supported) site.reason,
+                      ].join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: site.adult
+                          ? TextStyle(color: theme.colorScheme.error)
+                          : null,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('取消')),
+        ),
+        FilledButton(
+          onPressed: _selected.isEmpty
+              ? null
+              : () => Navigator.pop(context, _selected),
+          child: Text(tr('安装勾选的 {0} 条', [_selected.length])),
         ),
       ],
     );

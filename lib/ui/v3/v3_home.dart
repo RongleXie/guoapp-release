@@ -17,6 +17,7 @@ import '../explore/source_actions.dart';
 import '../history/history_page.dart';
 import '../modules/modules_page.dart';
 import '../calendar/calendar_page.dart';
+import '../calendar/source_features.dart';
 import '../ranking/ranking_page.dart';
 import '../shell/app_shell.dart';
 import '../swipe/swipe_feed_page.dart';
@@ -618,31 +619,55 @@ class V3HomeState extends State<V3Home> {
                                             ),
                                           ),
                                         ),
-                                        // 排行榜常驻：原先只靠「热门剧」板块
-                                        // 标题进，榜单为空/加载失败时整页
-                                        // 无入口，与原版不一致。
-                                        const SizedBox(width: 5),
-                                        V3CircleButton(
-                                          icon: Icons.leaderboard_rounded,
-                                          tooltip: tr('排行榜'),
-                                          onTap: () => openPage(
-                                            context,
-                                            (_) => RankingsPage(
-                                              store: widget.store,
-                                            ),
+                                        // 排行榜/日历入口随站源能力显隐：
+                                        // 当前站源没有榜单/日期数据就隐藏，
+                                        // 不留点进去空白的入口。
+                                        SourceFeatureGate(
+                                          store: widget.store,
+                                          feature: SourceFeature.ranking,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const SizedBox(width: 5),
+                                              V3CircleButton(
+                                                icon: Icons.leaderboard_rounded,
+                                                tooltip: tr('排行榜'),
+                                                onTap: () => openPage(
+                                                  context,
+                                                  (_) => RankingsPage(
+                                                    store: widget.store,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                        const SizedBox(width: 5),
-                                        V3CircleButton(
-                                          icon: Icons.calendar_month_rounded,
-                                          tooltip: tr('新剧日历'),
-                                          onTap: () => openPage(
-                                            context,
-                                            (_) => CalendarPage(
-                                              store: widget.store,
+                                        // 有侧栏（平板/PC）时日历只留侧栏
+                                        // 一处，首页顶栏不再重复；手机/TV
+                                        // 无侧栏，保留顶栏入口。
+                                        if (form == FormFactor.phone ||
+                                            form == FormFactor.television)
+                                          SourceFeatureGate(
+                                            store: widget.store,
+                                            feature: SourceFeature.calendar,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const SizedBox(width: 5),
+                                                V3CircleButton(
+                                                  icon: Icons
+                                                      .calendar_month_rounded,
+                                                  tooltip: tr('新剧日历'),
+                                                  onTap: () => openPage(
+                                                    context,
+                                                    (_) => CalendarPage(
+                                                      store: widget.store,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
-                                        ),
                                       ],
                                     ),
                                   ],
@@ -704,6 +729,7 @@ class V3HomeState extends State<V3Home> {
                             ),
                             onOpen: (entry) =>
                                 _open(entry.drama, autoplay: true),
+                            note: widget.store.historyAutoSwitchNote,
                             onCardFocus: (drama) =>
                                 _cardFocused(tr('继续观看'), drama),
                           ),
@@ -731,12 +757,15 @@ class V3HomeState extends State<V3Home> {
                         ),
                       ),
                     for (final section in sections)
-                      // 热门剧固定板块：加载中/为空/失败都留空态行，
-                      // 不整排消失让人以为功能没了；其余板块为空隐藏。
+                      // 热门剧板块：加载中留骨架、失败留重试；
+                      // 加载完确实没数据就整排隐藏，不留空白板块。
                       if (section.isHot &&
                           (_sectionFeeds[section.tab.id]?.items ??
                                   const <Drama>[])
-                              .isEmpty)
+                              .isEmpty &&
+                          (_sectionFeeds[section.tab.id] == null ||
+                              _sectionFeeds[section.tab.id]!.loading ||
+                              _sectionFeeds[section.tab.id]!.error.isNotEmpty))
                         SliverToBoxAdapter(
                           child: Padding(
                             padding: EdgeInsets.fromLTRB(inset, 24, 0, 0),
@@ -832,6 +861,7 @@ class V3HomeState extends State<V3Home> {
                             ),
                             onOpen: (entry) =>
                                 _open(entry.drama, autoplay: true),
+                            note: widget.store.historyAutoSwitchNote,
                             onCardFocus: (drama) =>
                                 _cardFocused(tr('继续观看'), drama),
                           ),
@@ -2089,8 +2119,12 @@ class _ContinueRail extends StatefulWidget {
     this.onTitleTap,
     this.landscape = false,
     this.onCardFocus,
+    this.note,
   });
   final List<WatchEntry> entries;
+
+  /// 自动换源标注（当前模块无记录时），与历史页同文案。
+  final String? note;
   final VoidCallback? onTitleTap;
   final double width;
   final double inset;
@@ -2136,6 +2170,29 @@ class _ContinueRailState extends State<_ContinueRail> {
           onTitleTap: widget.onTitleTap,
           television: landscape,
         ),
+        if (widget.note case final note?)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              spacing: 5,
+              children: [
+                const Icon(
+                  Icons.swap_horiz_rounded,
+                  size: 15,
+                  color: V3.textTertiary,
+                ),
+                Flexible(
+                  child: Text(
+                    note,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: V3.textTertiary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         const SizedBox(height: V3.railGap),
         SizedBox(
           height: landscape ? width * 9 / 16 : width * 1.5 + 66,

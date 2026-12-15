@@ -3,15 +3,28 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as path_lib;
 import 'package:path_provider/path_provider.dart';
 
 import 'android_spiders.dart';
 import 'catvod_configs.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
+import 'local_loopback.dart';
 import 'local_store.dart';
 import 'smart_load.dart';
+import 'source_modules.dart';
 import 'ui/modules/module_install.dart';
+
+export 'local_loopback.dart'
+    show
+        currentLocalConfigUrl,
+        freshLocalResourceUrl,
+        isLocalConfigUrl,
+        isLocalResourceUrl,
+        localConfigUrl,
+        localConfigUrlForPort,
+        stripLocalResourceToken;
 
 /// 本地资源：影视配置的默认本地接口。
 ///
@@ -22,35 +35,44 @@ import 'ui/modules/module_install.dart';
 /// `http://127.0.0.1:9979/local/config.json` 提供，影视配置页
 /// 点「本地资源」即重新扫描生成并载入这个地址（启动时同样），
 /// 新放进去的爬虫热加载进来、删掉的随之消失。脚本 api 写
-/// 本机 file:// 绝对路径，安装走与接口导入相同的 prepareCatvod
-/// 链，同目录依赖文件也在原地可达。
-const localConfigUrl = 'http://127.0.0.1:9979/local/config.json';
-const _localPort = 9979;
-
-/// 9979 被别的软件占时服务顺延到后续端口，实际地址随之变；
-/// 判断「当前接口是本地资源」认回环任意端口的这个路径。
-bool isLocalConfigUrl(String? address) =>
-    address != null &&
-    RegExp(
-      r'^http://127\.0\.0\.1:\d+/local/config\.json$',
-    ).hasMatch(address.trim());
-
-String localConfigUrlForPort(int port) =>
-    'http://127.0.0.1:$port/local/config.json';
+/// 相对路径（`./py/甲.py`，以 config.json 所在目录即 Candy
+/// 根目录为基准，口径见 local_config_paths.dart）：落盘的
+/// Candy/config.json 与回环服务下发的 config 同一份相对
+/// 口径，前者可直接当本地文件导入、整夹搬走仍可用，后者
+/// 相对 api 另带回环令牌（解析后不继承 config 的查询串）。
+/// 安装走与接口导入相同的 prepareCatvod 链，同目录依赖
+/// 文件也在原地可达。
 const _androidCandyPath = '/storage/emulated/0/Download/Candy';
 
 class LocalResourceScan {
   const LocalResourceScan({
     required this.rootPath,
     required this.sites,
-    this.configUrl = localConfigUrl,
+    this.configs = const [],
+    this.readable = true,
+    this._configUrl,
   });
 
   final String rootPath;
   final List<SmartLoadSite> sites;
 
-  /// 回环服务实际地址：默认 9979，被占顺延后是实际端口。
-  final String configUrl;
+  /// Candy 根与 py/js 目录（大小写变体都算）是否确实可读。
+  /// 扫描为空有两种：文件真删空了（可读）与没权限/目录
+  /// 不可读（扫不到）。前者要卸载残留本地站，后者不清站，
+  /// 靠这个字段区分，见 [confirmedEmpty]。
+  final bool readable;
+
+  /// 目录可读且一个站点都没有：确认删空，可以卸载本地站。
+  bool get confirmedEmpty => readable && sites.isEmpty;
+
+  /// 热加载扫描到的用户 config（带 sites 的 JSON），
+  /// 相对引用以各自所在目录为基准。
+  final List<CandyConfigFile> configs;
+  final String? _configUrl;
+
+  /// 回环服务实际地址（带令牌）：默认 9979，被占顺延后是实际端口。
+  String get configUrl =>
+      _configUrl ?? localConfigUrlForPort(LocalResourceServer.port);
 
   int get pythonCount => sites.where((site) => site.isPython).length;
   int get jsCount => sites.length - pythonCount;
@@ -121,17 +143,265 @@ void migrateLegacyLocalResourceDirs(String rootPath) {
 
 /// 只认 py/ 下的 .py 与 js/ 下的 .js（子目录递归），其余位置的
 /// 脚本不算本地资源，避免模块包解压残留被误扫成站点。
+/// 目录名大小写不敏感：用户建的 Py/JS 目录同样认，相对
+/// 路径保留原大小写（回环服务/落盘 config 按原名找文件）。
 List<SmartLoadSite> scanLocalResourceSites(Directory root) => [
   for (final site in scanSmartLoadDirectory(root))
-    if ((site.isPython && site.relativePath.startsWith('py/')) ||
-        (!site.isPython && site.relativePath.startsWith('js/')))
+    if ((site.isPython &&
+            site.relativePath.split('/').first.toLowerCase() == 'py') ||
+        (!site.isPython &&
+            site.relativePath.split('/').first.toLowerCase() == 'js'))
       site,
 ];
 
-String localResourceConfigJson(List<SmartLoadSite> sites) =>
-    const JsonEncoder.withIndent('  ').convert({
-      'sites': [for (final site in sites) site.toConfigSite()],
-    });
+/// Candy 根与 py/js 目录是否确实可读：根目录能列、存在的
+/// py/js（大小写变体）能递归列，才算可读。根不存在/列不
+/// 出来、py/js 是文件或链接、子目录无权限，一律不可读——
+/// 扫描为空时据此不清站（没给全部文件访问时扫不到文件，
+/// 不能把已装本地站误卸）。py/js 目录不存在但根可读，
+/// 说明目录被整体删掉，同样是确认删空。
+bool localResourceDirectoriesReadable(Directory root) {
+  final List<FileSystemEntity> entries;
+  try {
+    if (!root.existsSync()) return false;
+    entries = root.listSync(followLinks: false);
+  } catch (_) {
+    return false;
+  }
+  for (final entity in entries) {
+    final name = entity.path
+        .split(Platform.pathSeparator)
+        .where((part) => part.isNotEmpty)
+        .last
+        .toLowerCase();
+    if (name != 'py' && name != 'js') continue;
+    if (entity is! Directory) return false;
+    try {
+      entity.listSync(recursive: true, followLinks: false);
+    } catch (_) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// 已装站是否来自 Candy 本地资源：configUrl 是回环本地
+/// config，或 Candy 目录内的本地 config 文件。远程接口站
+/// 与普通模块不算，删空本地文件时不动它们。
+bool isLocalResourceModule(SourceModule module, String rootPath) {
+  if (!module.isCatvod) return false;
+  if (isLocalConfigUrl(module.configUrl)) return true;
+  final configPath = androidSpiderLocalPath(module.configUrl);
+  if (configPath == null) return false;
+  final root = path_lib.absolute(rootPath);
+  final target = path_lib.absolute(configPath);
+  return path_lib.isWithin(root, target);
+}
+
+/// 确认删空（目录可读且无站点）时卸载全部已装本地站，
+/// 返回卸载个数；不可读或还有站点时什么都不做返回 0。
+/// 启动热加载与点「本地资源」两入口共用同一口径，文件在
+/// 外部全删后残留站随之消失，没权限时不清站。
+Future<int> uninstallConfirmedEmptyLocalSites(
+  AppRepository repository,
+  LocalResourceScan scan,
+) async {
+  if (!scan.confirmedEmpty) return 0;
+  var removed = 0;
+  for (final module in await repository.modules()) {
+    if (!isLocalResourceModule(module, scan.rootPath)) continue;
+    try {
+      await repository.uninstallModule(module.id);
+      removed++;
+    } catch (_) {}
+  }
+  if (removed > 0) {
+    DiaryService.add('[Local] 本地资源已删空，卸载残留本地站 $removed 个');
+  }
+  return removed;
+}
+
+/// 生成 config 内容：api 相对路径（`./py/甲.py`/`./js/乙.js`，
+/// 以 config.json 所在目录为基准）。落盘文件不带令牌；
+/// 回环服务下发时传 [token] 给相对 api 带上令牌查询串，
+/// 否则相对解析出的脚本地址无令牌、被服务 403 拒绝。
+String localResourceConfigJson(
+  List<SmartLoadSite> sites, {
+  String token = '',
+}) => const JsonEncoder.withIndent('  ').convert({
+  'sites': [for (final site in sites) site.toConfigSite(token: token)],
+});
+
+/// 热加载扫描到的用户 config：Candy 目录里带 sites 的 JSON
+/// 配置（如根目录 config.json、子目录 py/config.json、
+/// 智能接口.json），相对引用以各自所在目录为基准解析，
+/// 点选即按本地文件导入。生成的那份根 config.json 也在内
+/// （与「本地资源」同一份相对口径）。
+class CandyConfigFile {
+  const CandyConfigFile({
+    required this.path,
+    required this.relativePath,
+    required this.siteCount,
+    this.kind = 'sites',
+    this.name = '',
+    this.adultCount = 0,
+  });
+
+  final String path;
+
+  /// 相对 Candy 根目录的路径（正斜杠）。
+  final String relativePath;
+  final int siteCount;
+
+  /// sites（影视配置）/ subscription（idj 插件订阅，
+  /// plugins+cms）/ plugin（单个 .idjplugin）/
+  /// multiRepo（多仓）/ lives（只有直播）。
+  final String kind;
+
+  /// 订阅/插件自带名称（全部源等），无则为空。
+  final String name;
+
+  /// 订阅里限制级条数，列表里提前标明。
+  final int adultCount;
+}
+
+/// 识别一份 Candy 里 JSON 的形态：sites 配置、idj 订阅
+/// （plugins/cms，无 sites，此前被过滤静默不识别）、单个
+/// 插件包/manifest、多仓、只有直播。识别不了返回 null，
+/// 模块 manifest 等无关 JSON 不列。
+({String kind, String name, int count, int adultCount})? candyConfigShape(
+  Object? decoded,
+) {
+  if (decoded is List) {
+    return decoded.isEmpty
+        ? null
+        : (kind: 'sites', name: '', count: decoded.length, adultCount: 0);
+  }
+  if (decoded is! Map) return null;
+  int listLength(Object? value) => value is List ? value.length : 0;
+  final sites = listLength(
+    decoded['sites'] ?? decoded['site'] ?? decoded['data'],
+  );
+  final plugins = decoded['plugins'] is List
+      ? decoded['plugins'] as List
+      : const [];
+  final cms = listLength(decoded['cms']);
+  if (plugins.isNotEmpty || cms > 0) {
+    final adult = plugins
+        .where((item) => item is Map && item['adult'] == true)
+        .length;
+    return (
+      kind: 'subscription',
+      name: decoded['name']?.toString() ?? '',
+      count: sites + plugins.length + cms,
+      adultCount: adult,
+    );
+  }
+  if (sites > 0) {
+    return (kind: 'sites', name: '', count: sites, adultCount: 0);
+  }
+  final manifest = decoded['manifest'];
+  if (manifest is Map && manifest['id'] != null) {
+    return (
+      kind: 'plugin',
+      name: manifest['name']?.toString() ?? '',
+      count: 1,
+      adultCount: manifest['adult'] == true ? 1 : 0,
+    );
+  }
+  if (decoded['id'] != null &&
+      decoded['entry'] != null &&
+      decoded['type'] != null) {
+    return (
+      kind: 'plugin',
+      name: decoded['name']?.toString() ?? '',
+      count: 1,
+      adultCount: decoded['adult'] == true ? 1 : 0,
+    );
+  }
+  final repos = listLength(decoded['urls'] ?? decoded['storeHouse']);
+  if (repos > 0) {
+    return (kind: 'multiRepo', name: '', count: repos, adultCount: 0);
+  }
+  final lives = listLength(decoded['lives'] ?? decoded['live']);
+  if (lives > 0) {
+    return (kind: 'lives', name: '', count: lives, adultCount: 0);
+  }
+  return null;
+}
+
+/// 递归扫描 Candy 目录里的 config JSON（限深 5 层、最多 50
+/// 份、单份 4MB，隐藏目录与依赖目录跳过）；认 sites 配置、
+/// idj 订阅（plugins/cms）、单个 .idjplugin/插件 manifest、
+/// 多仓与直播配置，模块 manifest 等无关 JSON 不列。
+/// 目录不可读返回空，不抛错。
+List<CandyConfigFile> scanCandyConfigFiles(Directory root) {
+  if (!root.existsSync()) return const [];
+  // 隐藏/影子目录（__MACOSX 资源分叉、回收站）里的 config
+  // 是副本，不列；隐藏 config 文件同理。
+  const skipDirectories = {
+    'node_modules',
+    '__pycache__',
+    '.git',
+    '__macosx',
+    r'$recycle.bin',
+    'system volume information',
+  };
+  final found = <CandyConfigFile>[];
+  final stack = <(Directory, String, int)>[(root, '', 0)];
+  while (stack.isNotEmpty && found.length < 50) {
+    final (current, prefix, depth) = stack.removeLast();
+    final List<FileSystemEntity> entities;
+    try {
+      entities = current.listSync(followLinks: false);
+    } catch (_) {
+      continue;
+    }
+    entities.sort((a, b) => a.path.compareTo(b.path));
+    for (final entity in entities) {
+      final name = entity.path
+          .split(Platform.pathSeparator)
+          .where((part) => part.isNotEmpty)
+          .last;
+      final relative = prefix.isEmpty ? name : '$prefix/$name';
+      if (entity is Directory) {
+        if (name.startsWith('.') ||
+            skipDirectories.contains(name.toLowerCase())) {
+          continue;
+        }
+        if (depth < 5) stack.add((entity, relative, depth + 1));
+        continue;
+      }
+      final lowerName = name.toLowerCase();
+      if (entity is! File ||
+          name.startsWith('.') ||
+          !(lowerName.endsWith('.json') || lowerName.endsWith('.idjplugin'))) {
+        continue;
+      }
+      try {
+        final length = entity.lengthSync();
+        if (length == 0 || length > 4 << 20) continue;
+        final shape = candyConfigShape(jsonDecode(entity.readAsStringSync()));
+        if (shape == null) continue;
+        found.add(
+          CandyConfigFile(
+            path: entity.absolute.path,
+            relativePath: relative,
+            siteCount: shape.count,
+            kind: shape.kind,
+            name: shape.name,
+            adultCount: shape.adultCount,
+          ),
+        );
+        if (found.length >= 50) break;
+      } catch (_) {
+        continue;
+      }
+    }
+  }
+  found.sort((a, b) => a.relativePath.compareTo(b.relativePath));
+  return found;
+}
 
 /// APP 内添加爬虫：把选中的文件写进 Candy/py 或 Candy/js，
 /// 文件名只取 basename、扩展名必须与目录对应（.py/.js，大小写
@@ -158,6 +428,7 @@ Future<File> writeLocalResourceFile({
 
 /// 只扫描不生成：影视配置页本地资源列表展示用。
 Future<LocalResourceScan> scanLocalResources() async {
+  _registerLoopbackEnsure();
   final rootPath = await localResourceRootPath();
   // 进影视配置页就把三文件夹建好，不等点「本地资源」。
   await ensureCandyDirectories(rootPath);
@@ -165,6 +436,8 @@ Future<LocalResourceScan> scanLocalResources() async {
     configUrl: localConfigUrlForPort(LocalResourceServer.port),
     rootPath: rootPath,
     sites: scanLocalResourceSites(Directory(rootPath)),
+    configs: scanCandyConfigFiles(Directory(rootPath)),
+    readable: localResourceDirectoriesReadable(Directory(rootPath)),
   );
 }
 
@@ -199,25 +472,44 @@ Future<void> writeLocalResourceConfigFile(
   } catch (_) {}
 }
 
+/// 注册回环服务启动钩子：android_spiders/core_bridge 请求
+/// 旧记录里的回环地址前先确保服务在跑、端口定下来，再改写
+/// 成当前令牌自愈，不吃旧令牌的 403。启动热加载与进影视
+/// 配置页扫描都会走到这里注册。
+void _registerLoopbackEnsure() {
+  localLoopbackEnsureStarted ??= () async {
+    await LocalResourceServer.ensureStarted(await localResourceRootPath());
+  };
+}
+
 /// 扫描 py/js 两目录并生成配置：建好 Candy 三文件夹、迁移旧版
 /// modules/py|js，配置落 `Candy/config.json`（与 py/js 同级，
 /// 不再建 local 文件夹；写不了不拦，服务动态生成同一份），
 /// 并确保回环服务在跑。返回扫描结果报数。
 Future<LocalResourceScan> refreshLocalResources() async {
+  _registerLoopbackEnsure();
   final rootPath = await localResourceRootPath();
   await ensureCandyDirectories(rootPath);
   migrateLegacyLocalResourceDirs(rootPath);
   final sites = scanLocalResourceSites(Directory(rootPath));
-  await writeLocalResourceConfigFile(rootPath, sites);
+  final readable = localResourceDirectoriesReadable(Directory(rootPath));
+  // 不可读扫空时不把落盘 config 覆盖成空站点：没权限扫不到
+  // 不等于删空，旧 config 与已装站都保留。
+  if (sites.isNotEmpty || readable) {
+    await writeLocalResourceConfigFile(rootPath, sites);
+  }
   final port = await LocalResourceServer.ensureStarted(rootPath);
   return LocalResourceScan(
     rootPath: rootPath,
     sites: sites,
+    configs: scanCandyConfigFiles(Directory(rootPath)),
+    readable: readable,
     configUrl: localConfigUrlForPort(port),
   );
 }
 
-/// 回环配置服务：只绑 127.0.0.1:9979，只读。
+/// 回环配置服务：只绑 127.0.0.1:9979，只读，逐请求校验
+/// 随机令牌（config URL 的 ?token=）。
 /// `/local/config.json` 每次请求现扫现生成（放新文件不用重启
 /// 也能被重新载入读到）；`/local/py/…`、`/local/js/…` 供脚本
 /// 与同目录依赖文件，路径穿越一律拒绝。
@@ -226,8 +518,10 @@ class LocalResourceServer {
   static Future<int>? _starting;
   static String _rootPath = '';
 
-  /// 实际监听端口（9979 被占顺延后为顺延端口）。
-  static int port = _localPort;
+  /// 实际监听端口（9979 被占顺延后为顺延端口），与
+  /// local_loopback 的改写口径共用同一份状态。
+  static int get port => localLoopbackPort;
+  static set port(int value) => localLoopbackPort = value;
 
   /// 串行启动：启动热加载与点「本地资源」并发时只绑一次，
   /// 此前两边同时 bind 9979，后到的一边直接报端口占用。
@@ -240,7 +534,11 @@ class LocalResourceServer {
   static Future<int> _start() async {
     // 优先 9979；被占时先探是不是自家服务（上个进程/并发残留），
     // 是就复用；是别的软件占的就顺延端口，不再整页报错。
-    for (var candidate = _localPort; candidate < _localPort + 10; candidate++) {
+    for (
+      var candidate = localLoopbackDefaultPort;
+      candidate < localLoopbackDefaultPort + 10;
+      candidate++
+    ) {
       try {
         final server = await HttpServer.bind(
           InternetAddress.loopbackIPv4,
@@ -249,12 +547,13 @@ class LocalResourceServer {
         _server = server;
         port = candidate;
         server.listen(_handle, onError: (_) {});
-        if (candidate != _localPort) {
+        if (candidate != localLoopbackDefaultPort) {
           DiaryService.add('[Local] 9979 被占用，本地资源服务改用 $candidate');
         }
         return port;
       } on SocketException {
-        if (candidate == _localPort && await _probeOwnServer(candidate)) {
+        if (candidate == localLoopbackDefaultPort &&
+            await _probeOwnServer(candidate)) {
           port = candidate;
           return port;
         }
@@ -268,7 +567,9 @@ class LocalResourceServer {
     return port;
   }
 
-  /// 探 9979 上是不是自家本地资源服务（回配置 JSON）。
+  /// 探 9979 上是不是自家本地资源服务（带本进程令牌回配置
+  /// JSON）。上个进程残留的服务令牌不同、探不通，按被占顺延
+  /// 端口另起，不复用无令牌校验口径的旧服务。
   static Future<bool> _probeOwnServer(int candidate) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     try {
@@ -300,12 +601,24 @@ class LocalResourceServer {
         await response.close();
         return;
       }
+      // 令牌校验：同机其它应用/网页打回环端口一律拒绝，
+      // 配置与脚本文件都不外泄。
+      if (request.uri.queryParameters['token'] != localLoopbackToken) {
+        response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
       final segments = request.uri.pathSegments;
       if (segments.length == 2 &&
           segments[0] == 'local' &&
           segments[1] == 'config.json') {
         final sites = scanLocalResourceSites(Directory(_rootPath));
-        final body = utf8.encode(localResourceConfigJson(sites));
+        // 相对 api 带令牌：按 config 地址解析出的
+        // /local/py/甲.py 不继承 config 的 ?token=，
+        // 不带令牌脚本下载会被下面的令牌校验 403。
+        final body = utf8.encode(
+          localResourceConfigJson(sites, token: localLoopbackToken),
+        );
         response.headers.contentType = ContentType.json;
         response.headers.contentLength = body.length;
         if (request.method == 'GET') response.add(body);
@@ -314,18 +627,46 @@ class LocalResourceServer {
       }
       if (segments.length >= 3 &&
           segments[0] == 'local' &&
-          (segments[1] == 'py' || segments[1] == 'js') &&
-          !segments.contains('..')) {
-        final relative = segments.sublist(1).join('/');
-        final file = File('$_rootPath/$relative');
-        final normalized = file.absolute.path;
-        if (!normalized.startsWith('$_rootPath/${segments[1]}/') ||
-            !await file.exists()) {
+          // py/js 目录大小写不敏感（Py/JS 同样供文件），路径
+          // 按请求原大小写拼，落到磁盘上的实际目录。
+          (segments[1].toLowerCase() == 'py' ||
+              segments[1].toLowerCase() == 'js') &&
+          // 单段里混入分隔符（%2F/%5C 解码）或 .. 一律拒绝，
+          // 不让它拼出目录外路径。
+          segments.every(
+            (segment) =>
+                segment.isNotEmpty &&
+                segment != '..' &&
+                !segment.contains('/') &&
+                !segment.contains('\\'),
+          )) {
+        final file = File(
+          path_lib.joinAll([_rootPath, ...segments.sublist(1)]),
+        );
+        // 符号链接先 resolve 再判定：py/ 里放指向目录外的链接
+        // 不能把任意文件读出来。判定用 path 包 isWithin 按
+        // 平台分隔符/大小写口径比，旧 startsWith 拼 '/' 在
+        // Windows 上恒不匹配、文件请求恒 404。
+        final String resolvedDir;
+        final String resolvedFile;
+        try {
+          resolvedDir = await Directory(
+            path_lib.join(_rootPath, segments[1]),
+          ).resolveSymbolicLinks();
+          resolvedFile = await file.resolveSymbolicLinks();
+        } catch (_) {
           response.statusCode = HttpStatus.notFound;
           await response.close();
           return;
         }
-        final length = await file.length();
+        if (!path_lib.isWithin(resolvedDir, resolvedFile) ||
+            !await File(resolvedFile).exists()) {
+          response.statusCode = HttpStatus.notFound;
+          await response.close();
+          return;
+        }
+        final resolved = File(resolvedFile);
+        final length = await resolved.length();
         response.headers.contentType = ContentType(
           'text',
           'plain',
@@ -333,7 +674,7 @@ class LocalResourceServer {
         );
         response.headers.contentLength = length;
         if (request.method == 'GET') {
-          await response.addStream(file.openRead());
+          await response.addStream(resolved.openRead());
         }
         await response.close();
         return;
@@ -366,10 +707,28 @@ Future<void> refreshLocalResourcesOnStartup(
       '[Local] 本地资源扫描：Python ${scan.pythonCount} 个，'
       'JS ${scan.jsCount} 个',
     );
+    if (isLocalConfigUrl(store.vodConfigAddress) &&
+        store.vodConfigAddress != localConfigUrl) {
+      // 存下的当前接口地址带旧进程令牌/顺延端口，重启后已
+      // 失效：归一回无令牌基地址落盘，实际请求时再生成
+      // 当前地址，不留过期凭据在偏好里被原样复用吃 403。
+      try {
+        await store.setVodConfigAddress(localConfigUrl);
+      } catch (_) {}
+    }
+    if (scan.sites.isEmpty) {
+      // 文件在外部全删：目录可读确认删空才卸载残留本地站，
+      // 不可读（没权限）不清站。不论当前接口是不是本地
+      // 资源都清（残留站与当前接口无关），与点「本地资源」
+      // 同口径；仍限管理员且未锁定。
+      if (store.profile.admin && !store.locked) {
+        await uninstallConfirmedEmptyLocalSites(repository, scan);
+      }
+      return;
+    }
     if (!isLocalConfigUrl(store.vodConfigAddress) ||
         !store.profile.admin ||
-        store.locked ||
-        scan.sites.isEmpty) {
+        store.locked) {
       return;
     }
     final sites = await repository.catvodSites(url: scan.configUrl);
