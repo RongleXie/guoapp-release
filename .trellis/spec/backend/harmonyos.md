@@ -10,6 +10,9 @@
 
 ## 2. 接口
 
+- `python -B -X utf8 scripts/ohos_upstream.py [--output 文件.md]` 只读检查分支、版本与归档元数据。
+- `python -B -X utf8 scripts/ohos_verify_archive.py --run ID --commit 完整SHA --upstream 上游SHA` 在 Artifact 有效期内复核自动发布的原包。
+
 - 榜单经 `native/core/provider_rankings.go` 传到 `lib/ranking_models.dart`，分别调用 `RankingBoard.fromJson`、`RankingItem.fromJson` 与 `groupRankingBoards`。
 
 - 云端执行 `bash scripts/ci_ohos.sh`，最后调用 `python3 -B scripts/build_ohos.py --release --offline`。按[下载说明](../../../docs/ohos-ci.md)获取产物。默认分支未包含该工作流时，用 `gh run rerun <run-id> -R RongleXie/guoapp` 重跑原提交。
@@ -22,6 +25,8 @@
 - `python -B scripts/ohos_device.py <hap> [--target ID] [--install | --upgrade] [--start] [--signer-sha256 HEX]` 只接受正式应用。
 
 ## 3. 数据与环境
+
+私有默认分支为 `feat/ohos-poc`，镜像始终显式指定 `main`。上游巡检用 `GH_TOKEN` 和 `contents: read`，每日 UTC 01:17 或手动触发，输出到 `GITHUB_STEP_SUMMARY`。从 +248 起检查连续归档，不写分支、标签或 Release。
 
 发布需要完整 Git 历史与 `origin/main`。自动归档要求推送前的提交为祖先，构建号递增且版本等于当前提交和基线分支共同祖先的版本。手动发布要求勾选 `publish_release`。标签使用 `ohos-v<版本>+<构建号>-<七位提交号>`。只在私有仓库的鸿蒙分支发布，签名材料留在本机。
 
@@ -39,6 +44,9 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 | --- | --- |
 | 同标签不同目标、孤立标签、遗留草稿或附件不全 | 停止发布，保留原记录 |
 | 同一提交重跑且历史归档完整 | 核对原始清单、远端附件摘要与版本，跳过上传 |
+| 创建草稿返回 HTTP 500、502、503 或 504 | 分别等待 5 秒、10 秒后重新读取 Release 和标签，仅在两者均不存在时重试，总计最多三次。查询失败则停止 |
+| 巡检返回 0、1、2 | 分别表示已同步、待处理、核验失败。1 有报告时发出警告，2 使工作流失败 |
+| 自动发布验包发现同名产物 | 按成功尝试起止时间筛选，匹配数不等于一或已过期即失败 |
 | 缺少分组名 | 使用分组标识。空榜单返回空列表 |
 | 缺少指标类型 | 兼容旧缓存，`isUpcoming` 为假 |
 | HTTP 502 | 返回失败和错误信息，无业务数据，服务恢复后可重试 |
@@ -52,6 +60,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 
 ## 5. 示例
 
+251 的首次尝试已上传 ZIP，随后创建草稿失败。原运行重跑成功产生第二份 ZIP。用成功尝试的产物 ID 验证 ZIP，解包复算 HAP 和其余附件的摘要。重复构建成功但跳过发布时，若字节不同就不能用新包证明旧包。
+
 249 升到 250 时自动发布。250 的日常修改只上传保留一天的 Artifact，鸿蒙专项修复可手动生成独立标签。单独修改文档不触发打包。
 
 存在 `all` 和 `human` 分组时按声明顺序显示并隐藏 `legacy`。仅有旧榜或未分组榜单时保留单组。把所有旧榜一律过滤会丢失旧入口。
@@ -61,6 +71,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 无操作参数时只在主机验签。首次安装需确认包不存在。升级传上版已核验的证书链 SHA-256，与新包一致且已装版本更低才执行替换。仅启动时核对已装版本，不能据此断言设备二进制与本地包完全一致。
 
 ## 6. 测试断言
+
+执行 `python -B -X utf8 -m unittest discover -s scripts -p "test_ohos*.py"`。覆盖同版本补丁、归档缺口、权限错误、重复尝试、摘要不符及草稿冲突。用私有分支手动触发 `ohos-upstream.yml` 验证令牌权限和任务摘要。
 
 运行 `python -B scripts/test_ohos_publish.py -v`，检查自动与手动触发、中文说明、重复归档、冲突拒绝及 Latest 选择。真实发布还需比对 Git 标签、构建提交与七份附件，包括 HAP、`SHA256SUMS`、`inventory.json` 和四份许可或声明文件。
 
@@ -75,6 +87,8 @@ Windows 上 `create_stage()` 在仓库外新建与 Pub 缓存同盘的目录，�
 运行 `python -B scripts/test_ohos_release.py -v`。覆盖指定源码目录、工作树改动、Go 标签与提交不匹配、已有目录保护和校验文件回读。真实候选需比对包内库摘要与构建依赖，记录媒体组件的来源与许可差异。
 
 ## 7. 常见错误与修正
+
+同一运行的多个 ZIP 可能同名同大小。直接取第一项会误选失败尝试的附件。应固定成功尝试的时间范围，再核验 ZIP、HAP 及原提交生成的清单。
 
 同一提交重建可能产生不同字节。核对旧归档时读取旧清单和原附件摘要，禁止用新产物替换。禁止按分支取消旧构建，避免连续推送漏发版本。
 

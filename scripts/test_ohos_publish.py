@@ -2,12 +2,12 @@
 import hashlib
 import json
 import os
+import subprocess
 import unittest
 from typing import Any
 from unittest.mock import patch
 
 import ohos_publish as publish
-
 
 PREVIOUS = '2.5.55+249'
 CURRENT = '2.5.56+250'
@@ -65,15 +65,72 @@ class PublishTest(unittest.TestCase):
         self.assertFalse(publish.is_latest('2.5.54+248', history))
 
 
+class DraftRetryTest(unittest.TestCase):
+    def start_patch(self, target, name, **kwargs):
+        patcher = patch.object(target, name, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def setUp(self):
+        self.tag = 'ohos-v2.5.56+250-aaaaaaa'
+        self.error = subprocess.CompletedProcess([], 1, stderr='HTTP 500 (GitHub)')
+        self.run_gh = self.start_patch(publish.subprocess, 'run')
+        self.sleep = self.start_patch(publish.time, 'sleep')
+        self.history = self.start_patch(publish, 'releases', return_value=[])
+        self.target = self.start_patch(publish, 'tag_target', return_value=None)
+
+    def create(self):
+        publish.create_draft(self.tag, COMMIT, 'title', 'notes', ['file'])
+
+    def test_server_error_with_no_remote_state_retries_same_create(self):
+        self.run_gh.side_effect = [self.error, subprocess.CompletedProcess([], 0)]
+        self.create()
+        self.sleep.assert_called_once_with(5)
+        self.history.assert_called_once_with()
+        self.target.assert_called_once_with(self.tag)
+        self.assertEqual(self.run_gh.call_count, 2)
+        self.assertEqual(*self.run_gh.call_args_list)
+
+    def test_never_retries_partial_draft_or_existing_tag(self):
+        self.run_gh.return_value = self.error
+        for releases, target in [([{'tag_name': self.tag, 'draft': True}], None), ([], COMMIT)]:
+            self.history.return_value = releases
+            self.target.return_value = target
+            self.run_gh.reset_mock()
+            with self.assertRaisesRegex(SystemExit, 'remote state'):
+                self.create()
+            self.run_gh.assert_called_once()
+
+    def test_failed_lookup_prevents_second_create(self):
+        self.run_gh.return_value = self.error
+        self.history.side_effect = subprocess.CalledProcessError(1, 'gh')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.create()
+        self.run_gh.assert_called_once()
+
+    def test_conflicts_do_not_retry_and_temporary_errors_are_bounded(self):
+        self.run_gh.return_value = subprocess.CompletedProcess([], 1, stderr='HTTP 422')
+        with self.assertRaises(SystemExit):
+            self.create()
+        self.sleep.assert_not_called()
+        self.run_gh.assert_called_once()
+        self.run_gh.reset_mock()
+        self.run_gh.return_value = self.error
+        with self.assertRaises(SystemExit):
+            self.create()
+        self.assertEqual(self.run_gh.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 2)
+
+
 class ExistingReleaseTest(unittest.TestCase):
     def setUp(self):
         self.assets: list[dict[str, Any]] = [
-            dict(name=name, state='uploaded', size=100, digest='sha256:' + DIGEST)
+            {'name': name, 'state': 'uploaded', 'size': 100, 'digest': 'sha256:' + DIGEST}
             for name in ('guoapp-release-unsigned.hap', 'SHA256SUMS', 'inventory.json',
                          'Flutter-NOTICES.txt', 'Emoji-LICENSE.txt', 'LICENSE', 'GO-LICENSE')
         ]
-        self.release = dict(target_commitish=COMMIT, draft=False, prerelease=False,
-                            assets=self.assets)
+        self.release = {'target_commitish': COMMIT, 'draft': False, 'prerelease': False,
+                        'assets': self.assets}
 
     def test_skip_only_complete_release_for_same_commit(self):
         self.assertFalse(publish.check_existing(None, None, COMMIT))
@@ -82,10 +139,10 @@ class ExistingReleaseTest(unittest.TestCase):
     def test_repeat_checks_original_archive_without_writing(self):
         tag = 'ohos-v2.5.56+250-aaaaaaa'
         self.release['tag_name'] = tag
-        info = dict(publish='true', tag=tag, version=CURRENT, commit=COMMIT)
+        info = {'publish': 'true', 'tag': tag, 'version': CURRENT, 'commit': COMMIT}
         files = {a['name']: a for a in self.assets}
-        report = json.dumps(dict(gitCommit=COMMIT, sha256=DIGEST,
-                                 identity=[publish.BUNDLE, '2.5.56', 250])).encode()
+        report = json.dumps({'gitCommit': COMMIT, 'sha256': DIGEST,
+                             'identity': [publish.BUNDLE, '2.5.56', 250]}).encode()
         files['inventory.json'].update(id=1, digest='sha256:' + hashlib.sha256(report).hexdigest())
         checks = ''.join(f"{a['digest'][7:]}  {a['name']}\n"
                          for a in self.assets if a['name'] != 'SHA256SUMS').encode()

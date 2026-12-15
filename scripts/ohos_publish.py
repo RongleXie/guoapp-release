@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -157,6 +158,25 @@ def verify_archive(assets, commit, version):
         raise SystemExit('Archived Release metadata mismatch')
 
 
+def create_draft(tag, commit, title, notes, files):
+    """Retry a temporary create failure only when GitHub recorded no state."""
+    command = ['gh', 'release', 'create', tag, '--draft', '--target', commit,
+               '--title', title, '--notes', notes, *files]
+    for attempt in range(3):
+        result = subprocess.run(command, check=False, stderr=subprocess.PIPE, encoding='utf-8')
+        if result.returncode == 0:
+            return
+        status = re.search(r'\bHTTP (500|502|503|504)\b', result.stderr)
+        if not status or attempt == 2:
+            raise SystemExit(f'Cannot create {tag} draft. Inspect the Release and tag before retrying. '
+                             + (status[0] if status else f'gh exit {result.returncode}'))
+        time.sleep(5 * (attempt + 1))
+        # A server error may arrive after the draft or some assets were saved.
+        if any(r['tag_name'] == tag for r in releases()) or tag_target(tag) is not None:
+            raise SystemExit(f'Found remote state for {tag} after create failure. Inspect manually.')
+        print(f'::warning::{status[0]} creating {tag}. No draft or tag found, retrying.')
+
+
 def publish(info):
     if info['publish'] != 'true' or os.environ.get('GH_REPO') != REPO or not api('')['private']:
         raise SystemExit('Release not authorized for this event or repository')
@@ -182,9 +202,7 @@ def publish(info):
                           datetime.now(timezone.utc).isoformat(timespec='seconds'), report['sha256'],
                           changelog((ROOT / 'CHANGELOG.md').read_text('utf-8'), version),
                           os.environ.get('RELEASE_NOTES', ''))
-    subprocess.run(['gh', 'release', 'create', tag, '--draft', '--target', commit,
-                    '--title', f'HarmonyOS {version} ({commit[:7]})', '--notes', notes, *files],
-                   check=True)
+    create_draft(tag, commit, f'HarmonyOS {version} ({commit[:7]})', notes, files)
     history = releases()
     draft = next(r for r in history if r['tag_name'] == tag)
     if (not draft['draft'] or draft['target_commitish'] != commit or tag_target(tag) is not None
