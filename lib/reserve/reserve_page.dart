@@ -194,8 +194,8 @@ class _ReservePageState extends State<ReservePage> {
             final candidates = <Drama>[];
             final seen = <String>{};
             for (final drama in [
-              ...store.favorites,
-              for (final entry in store.history) entry.drama,
+              ...store.favoritesAll,
+              for (final entry in store.historyAll) entry.drama,
             ]) {
               if (reservedIds.contains(drama.id) || !seen.add(drama.id)) {
                 continue;

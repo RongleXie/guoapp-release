@@ -89,8 +89,8 @@ abstract final class ReserveRecommend {
     final taste = incognito
         ? TasteProfile.build()
         : TasteProfile.build(
-            favorites: store.favorites,
-            history: store.history,
+            favorites: store.favoritesAll,
+            history: store.historyAll,
             recentSearches: store.recentSearches,
           );
 
@@ -169,12 +169,12 @@ abstract final class ReserveRecommend {
       excludeIds: {
         ...excludeIds,
         if (!incognito)
-          for (final entry in store.history) entry.drama.id,
+          for (final entry in store.historyAll) entry.drama.id,
       },
       excludeTitles: {
         for (final title in excludeTitles) TasteProfile.titleKeyOf(title),
         if (!incognito)
-          for (final entry in store.history)
+          for (final entry in store.historyAll)
             TasteProfile.titleKeyOf(entry.drama.title),
       },
     );

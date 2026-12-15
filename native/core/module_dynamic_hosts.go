@@ -138,6 +138,127 @@ func (cfg *ModuleDynamicHosts) fingerprint() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// validateStaticHosts 校验清单静态 hosts 并归一化（小写、
+// 去尾点、去重）：IP 字面量、localhost/局域网后缀、
+// 单标签内网名与 *.com 级公共后缀通配一律不授予——这些
+// 声明等于让模块直达内网或任意站点。正常域名、子域通配
+// （*.example.com、*.cdn.example.com）放行。
+//
+// 兼容口径：URL 形态（https://a.com:443/path）先剥到主机名
+// 再校验；单条无效只丢该条（权限只减不增），不因一个坏
+// 条目整包拒绝。校验标准本身不变。
+func validateStaticHosts(manifest *ModuleManifest) error {
+	normalized := make([]string, 0, len(manifest.Hosts))
+	seen := map[string]bool{}
+	for _, raw := range manifest.Hosts {
+		entry, ok := normalizeStaticHostEntry(raw)
+		if !ok {
+			continue
+		}
+		if !seen[entry] {
+			seen[entry] = true
+			normalized = append(normalized, entry)
+		}
+	}
+	manifest.Hosts = normalized
+	return nil
+}
+
+// normalizeStaticHostEntry 归一并校验单个 hosts 条目，
+// 无效返回 ok=false（调用方丢弃该条，不授予任何权限）。
+func normalizeStaticHostEntry(raw string) (string, bool) {
+	entry := strings.ToLower(strings.TrimSpace(raw))
+	// URL 形态剥离：scheme://user@host:port/path?query#frag
+	// 与 //host/path、host:port、host/path 都只取主机名部分。
+	if index := strings.Index(entry, "://"); index >= 0 {
+		entry = entry[index+3:]
+	}
+	entry = strings.TrimPrefix(entry, "//")
+	if index := strings.LastIndex(entry, "@"); index >= 0 {
+		entry = entry[index+1:]
+	}
+	if index := strings.IndexAny(entry, "/?#"); index >= 0 {
+		entry = entry[:index]
+	}
+	if index := strings.LastIndex(entry, ":"); index >= 0 {
+		entry = entry[:index]
+	}
+	entry = strings.TrimSuffix(entry, ".")
+	if entry == "" || strings.ContainsAny(entry, " \t\r\n[]") {
+		return "", false
+	}
+	host := entry
+	if suffix, ok := strings.CutPrefix(entry, "*."); ok {
+		host = suffix
+	}
+	if strings.Contains(host, "*") {
+		return "", false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" {
+			return "", false
+		}
+	}
+	if _, err := netip.ParseAddr(host); err == nil || allNumericHostLabels(labels) {
+		return "", false
+	}
+	if len(labels) < 2 {
+		return "", false
+	}
+	switch labels[len(labels)-1] {
+	case "localhost", "local", "localdomain", "internal",
+		"intranet", "corp", "home", "lan", "arpa":
+		return "", false
+	}
+	if isASCIIHost(host) {
+		// 公共后缀本身（com、co.uk、github.io）不是可声明的
+		// 站点；*.公共后缀 更是任意站点通配，一并拒绝。
+		if _, err := publicsuffix.EffectiveTLDPlusOne(host); err != nil {
+			return "", false
+		}
+	}
+	return entry, true
+}
+
+// allNumericHostLabels 识别 2130706433、0177.0.0.1、0x7f.1
+// 这类非标准 IP 写法（netip 不解析，但系统解析器可能认）。
+func allNumericHostLabels(labels []string) bool {
+	for _, label := range labels {
+		digits := label
+		if rest, ok := strings.CutPrefix(digits, "0x"); ok {
+			digits = rest
+			if digits == "" {
+				return false
+			}
+			for _, ch := range digits {
+				if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+					return false
+				}
+			}
+			continue
+		}
+		if digits == "" {
+			return false
+		}
+		for _, ch := range digits {
+			if ch < '0' || ch > '9' {
+				return false
+			}
+		}
+	}
+	return len(labels) > 0
+}
+
+func isASCIIHost(host string) bool {
+	for index := 0; index < len(host); index++ {
+		if host[index] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func validateDynamicHosts(manifest *ModuleManifest) error {
 	cfg := manifest.DynamicHosts
 	if cfg == nil {
@@ -147,16 +268,29 @@ func validateDynamicHosts(manifest *ModuleManifest) error {
 		return errors.New("dynamicHosts 需要模块接口版本 2")
 	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cfg.Mode == "" {
+		// mode 缺省按声明推导：有 sources 为 discovered，
+		// 否则 script。
+		if len(cfg.Sources) > 0 {
+			cfg.Mode = dynamicHostModeDiscovered
+		} else {
+			cfg.Mode = dynamicHostModeScript
+		}
+	}
 	if cfg.Mode != dynamicHostModeDiscovered && cfg.Mode != dynamicHostModeScript {
 		return fmt.Errorf("不支持的 dynamicHosts.mode %q", cfg.Mode)
 	}
-	if cfg.Max < 0 || cfg.Max > dynamicHostsMaxLimit {
-		return fmt.Errorf("dynamicHosts.max 须在 1 到 %d 之间", dynamicHostsMaxLimit)
+	// max 超上限钳到上限（上限是本机护栏，作者声明更大
+	// 不构成错误，授予量仍不超过上限）；负数按缺省处理。
+	if cfg.Max > dynamicHostsMaxLimit {
+		cfg.Max = dynamicHostsMaxLimit
+	}
+	if cfg.Max < 0 {
+		cfg.Max = 0
 	}
 	if cfg.Mode == dynamicHostModeScript {
-		if len(cfg.Sources) > 0 {
-			return errors.New("dynamicHosts 的 script 模式不能声明 sources")
-		}
+		// script 模式多声明的 sources 无语义，忽略而非拒绝。
+		cfg.Sources = nil
 		return nil
 	}
 	if len(cfg.Sources) == 0 {

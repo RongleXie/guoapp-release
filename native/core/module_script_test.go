@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -438,14 +439,20 @@ module.exports = {
 	if _, value, err := authorizer.MediaAuthorization(ctx, key, ""); err != nil || value != "renewed" {
 		t.Fatalf("renewed authorization = %q %v", value, err)
 	}
-	if _, err := parseModule([]byte(`{"id":"x","name":"x","runtime":"js","api":1,"adult":false,"capabilities":["mediaAuth"]}`), []byte("")); err == nil {
-		t.Fatal("media authorization without paths was accepted")
+	// mediaAuth 只声明能力无路径：丢能力不整包拒绝，
+	// 且不授予任何媒体鉴权。
+	noPaths, err := parseModule([]byte(`{"id":"x","name":"x","runtime":"js","api":1,"adult":false,"capabilities":["mediaAuth"]}`), []byte("module.exports={};"))
+	if err != nil || noPaths.capabilities[reflect.TypeFor[MediaAuthorizer]()] {
+		t.Fatalf("mediaAuth without paths = %+v, %v", noPaths, err)
 	}
-	if _, err := parseModule([]byte(`{"id":"x","name":"x","runtime":"js","api":1}`), []byte("")); err == nil {
-		t.Fatal("manifest without adult was accepted")
+	// adult 缺省按 false、字符串布尔宽松解析。
+	noAdult, err := parseModule([]byte(`{"id":"x","name":"x","runtime":"js","api":1}`), []byte("module.exports={};"))
+	if err != nil || noAdult.manifest.Adult == nil || *noAdult.manifest.Adult {
+		t.Fatalf("manifest without adult = %+v, %v", noAdult, err)
 	}
-	if _, err := parseModule([]byte(`{"id":"x","name":"x","runtime":"js","api":1,"adult":"yes"}`), []byte("")); err == nil {
-		t.Fatal("manifest with non-boolean adult was accepted")
+	yesAdult, err := parseModule([]byte(`{"id":"x","name":"x","runtime":"js","api":1,"adult":"yes"}`), []byte("module.exports={};"))
+	if err != nil || yesAdult.manifest.Adult == nil || !*yesAdult.manifest.Adult {
+		t.Fatalf("manifest with string adult = %+v, %v", yesAdult, err)
 	}
 }
 
@@ -596,5 +603,103 @@ module.exports = {
 	}
 	if _, _, err := p.CatalogPage(ctx, 1, "too-many"); err == nil {
 		t.Fatal("oversized redirect batch was allowed")
+	}
+}
+
+func TestModuleCacheTotalLimitLRU(t *testing.T) {
+	provider := &jsProvider{cache: map[string]moduleCacheEntry{}}
+	base := time.Now().Add(-time.Hour)
+	big := strings.Repeat("x", 2<<20)
+	keys := []string{"catvod:old", "a", "b", "c", "d", "e", "f", "g"}
+	for index, key := range keys {
+		provider.cache[key] = moduleCacheEntry{
+			value: big, lastUsed: base.Add(time.Duration(index) * time.Minute)}
+	}
+	// 摸一下 a 使其成为最近使用，b 成为普通键里最久未用。
+	if _, found := provider.cached("a"); !found {
+		t.Fatal("seeded cache entry a missing")
+	}
+	if err := provider.storeCache("new", "v", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := provider.cache["b"]; found {
+		t.Fatal("LRU victim b was not evicted over total limit")
+	}
+	for _, key := range []string{"catvod:old", "a", "new"} {
+		if _, found := provider.cache[key]; !found {
+			t.Fatalf("cache entry %s wrongly evicted", key)
+		}
+	}
+	var total int64
+	for key, entry := range provider.cache {
+		total += moduleCacheEntryBytes(key, entry)
+	}
+	if total > moduleCacheTotalBytes {
+		t.Fatalf("cache total %d exceeds limit %d", total, moduleCacheTotalBytes)
+	}
+}
+
+func TestHostFetchLimitClamped(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(
+		func(writer http.ResponseWriter, request *http.Request) {
+			_, _ = writer.Write([]byte(strings.Repeat("x", ProviderMaxBodyBytes+1)))
+		}))
+	defer server.Close()
+	downloader := &Downloader{client: server.Client()}
+	response, err := downloader.Fetch(context.Background(), HTTPRequest{
+		Label: "test", Method: http.MethodGet, URL: server.URL,
+		Limit: 1 << 40, AnyStatus: true,
+	})
+	if err == nil || !response.Oversized {
+		t.Fatalf("oversized response with huge limit: err=%v response=%+v", err, response)
+	}
+}
+
+// 启动懒加载的 catvod JS 站点首次调用必须过 catvod 变换，
+// 与安装时同口径；旧实现普通包裹恒 SyntaxError（重启后
+// JS 站点未载入、重装才恢复）。
+func TestLazyLoadedCatvodModuleCompiles(t *testing.T) {
+	directory := writeTestModule(t, catvodTestManifest, catvodTestSpider)
+	module, err := readModuleManifest(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &catvodTestHost{}
+	host.state = map[string][]byte{}
+	categories, err := module.provider(host).Categories(
+		context.Background(), false)
+	if err != nil || len(categories) != 1 || categories[0].ID != "movie" {
+		t.Fatalf("lazy catvod categories = %v, %v", categories, err)
+	}
+}
+
+// 本地 js 脚本编码归一：UTF-8 BOM、UTF-16LE/BE（带/不带
+// BOM）、GBK 中文都转 UTF-8 再编译，合法 UTF-8 不动。
+func TestNormalizeModuleCodeEncodings(t *testing.T) {
+	source := "export default {homeContent() { return {class: []}; }} // 中文站"
+	utf16le := []byte{0xFF, 0xFE}
+	utf16be := []byte{0xFE, 0xFF}
+	utf16leNoBom := []byte{}
+	for _, unit := range []rune(source) {
+		utf16le = append(utf16le, byte(unit), byte(unit>>8))
+		utf16be = append(utf16be, byte(unit>>8), byte(unit))
+		utf16leNoBom = append(utf16leNoBom, byte(unit), byte(unit>>8))
+	}
+	gbk := []byte(encodeLegacyText(source, "gbk"))
+	for name, code := range map[string][]byte{
+		"utf8":          []byte(source),
+		"utf8-bom":      append([]byte{0xEF, 0xBB, 0xBF}, source...),
+		"utf16le":       utf16le,
+		"utf16be":       utf16be,
+		"utf16le-nobom": utf16leNoBom,
+		"gbk":           gbk,
+	} {
+		if got := string(normalizeModuleCode(code)); got != source {
+			t.Fatalf("%s normalized = %q", name, got)
+		}
+		if _, err := parseModule(
+			[]byte(catvodTestManifest), code); err != nil {
+			t.Fatalf("%s parseModule: %v", name, err)
+		}
 	}
 }

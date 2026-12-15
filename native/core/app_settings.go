@@ -99,6 +99,11 @@ func withProxySource(ctx context.Context, source string) context.Context {
 }
 
 func proxyGroup(source string) string {
+	// 安卓/PC Python 爬虫站统一归「爬虫站源」组，与设置页
+	// 胶囊 groupId 一致；否则逐站 id 查不到组设置，代理不生效。
+	if strings.HasPrefix(source, "catvod-") {
+		return "catvod-android"
+	}
 	source = canonicalProviderSource(source)
 	if descriptor, ok := registeredDescriptor(source); ok && descriptor.Group != "" {
 		return descriptor.Group
@@ -107,7 +112,7 @@ func proxyGroup(source string) string {
 }
 
 type proxyRouter struct {
-	mihomo         func() (*url.URL, error)
+	mihomo         func(context.Context) (*url.URL, error)
 	mu             sync.RWMutex
 	mode           string
 	manual         *url.URL
@@ -123,14 +128,23 @@ func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 	if request.URL.Hostname() == "127.0.0.1" || request.URL.Hostname() == "localhost" || request.URL.Hostname() == "::1" {
 		return nil, nil
 	}
-	group := ""
-	if source, _ := request.Context().Value(proxySourceKey{}).(string); source != "" {
-		group = proxyGroup(source)
-	}
+	source, _ := request.Context().Value(proxySourceKey{}).(string)
 	router.mu.RLock()
 	mode, manual := router.mode, router.manual
-	if route, ok := router.sources[group]; ok {
-		mode, manual = route.mode, route.manual
+	// 依次命中：模块组、站 id、历史组 key（catvod/catvod-android），
+	// 设置存错 key 不再孤儿化。
+	keys := []string{proxyGroup(source), source}
+	if strings.HasPrefix(source, "catvod-") {
+		keys = append(keys, "catvod", "catvod-android")
+	}
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if route, ok := router.sources[key]; ok {
+			mode, manual = route.mode, route.manual
+			break
+		}
 	}
 	router.mu.RUnlock()
 	switch mode {
@@ -145,7 +159,7 @@ func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 		if resolve == nil {
 			return nil, errors.New("mihomo 内核未就绪")
 		}
-		return resolve()
+		return resolve(request.Context())
 	}
 	return router.resolveSystem(request)
 }

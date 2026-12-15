@@ -11,6 +11,10 @@ typedef PreloadTarget = ({
   Episode episode,
   int quality,
   bool online,
+
+  /// 距当前集的集数距离（1=下一集）：Go 侧按距离分配预取
+  /// 预算，近集深预取保无缝、远集只取起播首段。
+  int distance,
 });
 
 typedef _Slot = ({PlaybackPlan plan, DateTime expires});
@@ -18,8 +22,10 @@ typedef _Slot = ({PlaybackPlan plan, DateTime expires});
 /// 播放前的地址与片段预取。
 ///
 /// 参考 fongmi 的预加载思路：真正看进去之后才值得准备下一批。
-/// 只排下一集（另留一槽给下一季首集），逐集串行解析，
-/// 已取到的放进带过期时间的槽位，切集时按集号直接命中，用完即释放。
+/// 滚动窗口：当前集之后 5 集（另留一槽给下一季首集）逐集
+/// 串行解析入槽，播一集窗口前移补一集；窗口外的槽位与在途
+/// 解析在 prepareMany 时释放/取消，跳集到窗口外即按新位置
+/// 重建。切集时按集号直接命中槽位，用完即释放。
 class PlaybackPreloader extends ChangeNotifier {
   PlaybackPreloader(
     this.repository, {
@@ -31,10 +37,18 @@ class PlaybackPreloader extends ChangeNotifier {
   final DateTime Function() _now;
   final bool Function(String source)? isIncognito;
 
-  /// 同时驻留的预载槽位上限：下一集 + 下一季首集。
-  static const int capacity = 2;
+  /// 同时驻留的预载槽位上限：滚动窗口 5 集 + 下一季首集。
+  /// 下一集被 standby/队列取走后不在槽内，实际驻留更少。
+  static const int capacity = 6;
+
+  /// 滚动窗口深度：当前集之后准备的集数。
+  static const int windowDepth = 5;
 
   final Map<String, _Slot> _slots = {};
+
+  /// 每槽过期定时器：凭证到期主动丢弃释放，不只靠 take/ready
+  /// 时 _prune（暂停久了没人访问，过期计划一直占会话）。
+  final Map<String, Timer> _slotTimers = {};
   List<PreloadTarget> _queue = const [];
   Timer? _delay;
 
@@ -47,6 +61,9 @@ class PlaybackPreloader extends ChangeNotifier {
   final Map<String, DateTime> _retryByKey = {};
   int _generation = 0;
   bool _closed = false, loading = false;
+
+  /// 在途（含延迟期）：闸门抖动时不能取消，否则预载永远备不好。
+  bool get busy => loading || _delay != null;
   String error = '';
 
   void _record(String source, String message) {
@@ -61,9 +78,12 @@ class PlaybackPreloader extends ChangeNotifier {
   void _release(PlaybackPlan plan) =>
       unawaited(repository.release(plan.session).catchError((Object _) {}));
 
+  void _cancelSlotTimer(String key) => _slotTimers.remove(key)?.cancel();
+
   void _prune() {
-    _slots.removeWhere((_, slot) {
+    _slots.removeWhere((key, slot) {
       if (_now().isBefore(slot.expires)) return false;
+      _cancelSlotTimer(key);
       _release(slot.plan);
       return true;
     });
@@ -72,6 +92,12 @@ class PlaybackPreloader extends ChangeNotifier {
   bool get ready {
     _prune();
     return _slots.isNotEmpty;
+  }
+
+  /// 已入槽集数（不含被 standby/队列取走的下一集）。
+  int get slotCount {
+    _prune();
+    return _slots.length;
   }
 
   String get status {
@@ -87,8 +113,8 @@ class PlaybackPreloader extends ChangeNotifier {
           ? tr('下一集已准备 · 预取 {0} KB', [(bytes / 1024).ceil()])
           : tr('下一集播放地址已准备');
     }
-    if (loading || _delay != null) return tr('正在准备下一集');
-    return error.isNotEmpty ? tr('下一集预加载暂不可用，切集时会重新获取') : tr('播放后段提前准备下一集');
+    if (loading || _delay != null) return tr('正在准备接下来几集');
+    return error.isNotEmpty ? tr('下一集预加载暂不可用，切集时会重新获取') : tr('开播后滚动准备接下来 5 集');
   }
 
   String _key(Drama drama, Episode episode, int quality, bool online) =>
@@ -109,11 +135,22 @@ class PlaybackPreloader extends ChangeNotifier {
       );
       if (seen.add(key) && !_slots.containsKey(key)) queue.add(target);
     }
+    // 播放进度/缓冲 tick 会反复以相同目标调用：目标已全部
+    // 入槽且无在途时直接返回，不再每 tick 重建队列并
+    // notifyListeners 触发 _prime 与 UI 监听连锁刷新。
+    if (queue.isEmpty &&
+        !busy &&
+        _queue.isEmpty &&
+        seen.length == _slots.length &&
+        seen.containsAll(_slots.keys)) {
+      return;
+    }
     // 目标集之外的槽位与在途预载都是旧集的：释放/取消，
     // 否则切集、改清晰度后旧计划还占着 2 个槽位，
     // 新的下一集反而被淘汰或排不上。
     _slots.removeWhere((key, slot) {
       if (seen.contains(key)) return false;
+      _cancelSlotTimer(key);
       _release(slot.plan);
       return true;
     });
@@ -135,13 +172,61 @@ class PlaybackPreloader extends ChangeNotifier {
     _pump();
   }
 
+  /// 只保留目标集的槽位/在途解析，窗外一律释放/取消，
+  /// 但不新排解析：弱网收窗口时用，不能一边收一边新解析
+  /// 近集与当前集抢带宽（近集下个健康 tick 自然补排）。
+  void retainOnly(List<PreloadTarget> targets) {
+    if (_closed) return;
+    _prune();
+    final seen = {
+      for (final target in targets)
+        _key(target.drama, target.episode, target.quality, target.online),
+    };
+    var changed = false;
+    _slots.removeWhere((key, slot) {
+      if (seen.contains(key)) return false;
+      _cancelSlotTimer(key);
+      _release(slot.plan);
+      changed = true;
+      return true;
+    });
+    final queue = [
+      for (final target in _queue)
+        if (seen.contains(
+          _key(target.drama, target.episode, target.quality, target.online),
+        ))
+          target,
+    ];
+    if (queue.length != _queue.length) changed = true;
+    _queue = queue;
+    if (_activeKey != null && !seen.contains(_activeKey)) {
+      _generation++;
+      _delay?.cancel();
+      _delay = null;
+      if (loading) {
+        unawaited(repository.cancelPreload().catchError((Object _) {}));
+      }
+      loading = false;
+      _activeKey = null;
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
   void prepare(
     Drama drama,
     Episode episode, {
     int quality = 0,
     bool online = false,
+    int distance = 1,
   }) => prepareMany([
-    (drama: drama, episode: episode, quality: quality, online: online),
+    (
+      drama: drama,
+      episode: episode,
+      quality: quality,
+      online: online,
+      distance: distance,
+    ),
   ]);
 
   void _pump() {
@@ -180,7 +265,7 @@ class PlaybackPreloader extends ChangeNotifier {
     );
     _activeKey = targetKey;
     final ticket = _generation;
-    _delay = Timer(const Duration(milliseconds: 600), () async {
+    _delay = Timer(const Duration(milliseconds: 120), () async {
       _delay = null;
       loading = true;
       _record(
@@ -194,13 +279,14 @@ class PlaybackPreloader extends ChangeNotifier {
           target.episode,
           quality: target.quality,
           online: target.online,
+          distance: target.distance,
         );
         if (_closed || ticket != _generation) {
           if (plan != null) await repository.release(plan.session);
           return;
         }
         if (plan == null || plan.url.isEmpty) throw AppFailure(tr('未取得预加载结果'));
-        var expires = _now().add(const Duration(minutes: 2));
+        var expires = _now().add(const Duration(minutes: 8));
         if (plan.expiresAt > 0) {
           final authorizationExpiry = DateTime.fromMillisecondsSinceEpoch(
             plan.expiresAt,
@@ -219,9 +305,20 @@ class PlaybackPreloader extends ChangeNotifier {
         while (_slots.length >= capacity && !_slots.containsKey(targetKey)) {
           final oldest = _slots.keys.first;
           final slot = _slots.remove(oldest);
+          _cancelSlotTimer(oldest);
           if (slot != null) _release(slot.plan);
         }
         _slots[targetKey] = (plan: plan, expires: expires);
+        // expires 已是 min(8 分钟, 凭证 expiresAt-5s)；挂定时器
+        // 到期主动丢弃，_syncPreload 下一轮会重新解析排新鲜的。
+        _cancelSlotTimer(targetKey);
+        _slotTimers[targetKey] = Timer(expires.difference(_now()), () {
+          _slotTimers.remove(targetKey);
+          final slot = _slots.remove(targetKey);
+          if (slot == null || _closed) return;
+          _release(slot.plan);
+          notifyListeners();
+        });
         _queue = [
           for (final item in _queue)
             if (_key(item.drama, item.episode, item.quality, item.online) !=
@@ -252,7 +349,7 @@ class PlaybackPreloader extends ChangeNotifier {
         final now = _now();
         _retryByKey[targetKey] = retryAt != null && retryAt.isAfter(now)
             ? retryAt
-            : now.add(const Duration(seconds: 30));
+            : now.add(const Duration(seconds: 8));
       } finally {
         if (!_closed && ticket == _generation) {
           loading = false;
@@ -274,6 +371,7 @@ class PlaybackPreloader extends ChangeNotifier {
     _prune();
     final key = _key(drama, episode, quality, online);
     final slot = _slots.remove(key);
+    _cancelSlotTimer(key);
     if (slot != null) {
       _queue = [
         for (final item in _queue)
@@ -282,6 +380,36 @@ class PlaybackPreloader extends ChangeNotifier {
       ];
     }
     return slot?.plan;
+  }
+
+  /// 目标集是否正在预载（延迟/解析中）。
+  bool isActiveFor(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    bool online = false,
+  }) => _activeKey == _key(drama, episode, quality, online) && busy;
+
+  /// 切集时若目标集正在预载，等它完成直接用，不取消后
+  /// 重新解析一遍（无缝衔接最常见的加载来源）。超时返回
+  /// null，调用方走正常解析；超时本身不取消预载——Go 侧
+  /// 预取预算 15 秒，12 秒等不到就先正常解析，在途预载
+  /// 继续跑完入槽，后续 prepareMany 会清掉用不上的槽位。
+  Future<PlaybackPlan?> takeOrWait(
+    Drama drama,
+    Episode episode, {
+    int quality = 0,
+    bool online = false,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final key = _key(drama, episode, quality, online);
+    final deadline = _now().add(timeout);
+    while (_activeKey == key && busy && _now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final plan = take(drama, episode, quality: quality, online: online);
+      if (plan != null) return plan;
+    }
+    return take(drama, episode, quality: quality, online: online);
   }
 
   void pause() {
@@ -300,6 +428,10 @@ class PlaybackPreloader extends ChangeNotifier {
 
   void clear() {
     pause();
+    for (final timer in _slotTimers.values) {
+      timer.cancel();
+    }
+    _slotTimers.clear();
     for (final slot in _slots.values) {
       _release(slot.plan);
     }

@@ -26,6 +26,29 @@ type nativePlaybackChoice struct {
 	created         time.Time
 }
 
+// pickPreferredQuality 清晰度共用选择（播放线路、HLS 预载、
+// 下载选档同一口径）：选不高于偏好的最高档；全部高于偏好时
+// 选最低档（不因无精确档就跳到最高档浪费流量/存储）；
+// 偏好<=0 表示不限，选最高档。available 无正数档位返回 0。
+func pickPreferredQuality(preferred int, available []int) int {
+	best, lowest := 0, 0
+	for _, quality := range available {
+		if quality <= 0 {
+			continue
+		}
+		if lowest == 0 || quality < lowest {
+			lowest = quality
+		}
+		if quality > best && (preferred <= 0 || quality <= preferred) {
+			best = quality
+		}
+	}
+	if best > 0 {
+		return best
+	}
+	return lowest
+}
+
 func nativePlaybackChoices(media ProviderMedia, quality int) nativePlaybackChoice {
 	choice := nativePlaybackChoice{qualities: []int{}}
 	seen := map[string]bool{}
@@ -50,14 +73,20 @@ func nativePlaybackChoices(media ProviderMedia, quality int) nativePlaybackChoic
 		choice.qualities = append(choice.qualities, value)
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(choice.qualities)))
-	if quality > 0 && qualities[quality] {
-		filtered := make([]ProviderMedia, 0, len(choice.media))
-		for _, option := range choice.media {
-			if option.Quality == quality {
-				filtered = append(filtered, option)
+	if quality > 0 {
+		// 无精确档时选不高于偏好的最高档，全高于选最低档，
+		// 不再保留全部线路让首选落到最高档。
+		if chosen := pickPreferredQuality(quality, choice.qualities); chosen > 0 {
+			filtered := make([]ProviderMedia, 0, len(choice.media))
+			for _, option := range choice.media {
+				if option.Quality == chosen {
+					filtered = append(filtered, option)
+				}
+			}
+			if len(filtered) > 0 {
+				choice.media = filtered
 			}
 		}
-		choice.media = filtered
 	}
 	return choice
 }
@@ -141,31 +170,53 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 
 func (engine *nativeEngine) registerPlayback(session string, choice nativePlaybackChoice, stream *nativeStreamServer) {
 	engine.mu.Lock()
+	activeStream := stream
+	if activeStream == nil {
+		activeStream = engine.stream
+	}
 	if engine.playbacks == nil {
 		engine.playbacks = map[string]nativePlaybackChoice{}
 	}
+	// 淘汰口径按流会话最近取流时间（无取流记录时按创建
+	// 时间），且绝不淘汰正在取流的会话：旧版按创建时间淘汰
+	// 最旧者，连播时当前集恰恰创建最早，会话累积到上限后
+	// 先被误杀的就是正在播的这一集，直接断流卡顿。
+	lastActive := func(old nativePlaybackChoice) time.Time {
+		if activeStream != nil && old.streamSession != "" {
+			if used, ok := activeStream.sessionLastUsed(old.streamSession); ok && used.After(old.created) {
+				return used
+			}
+		}
+		return old.created
+	}
+	serving := func(old nativePlaybackChoice) bool {
+		return activeStream != nil && old.streamSession != "" &&
+			activeStream.sessionServing(old.streamSession)
+	}
 	var expired []string
 	for token, old := range engine.playbacks {
-		if time.Since(old.created) > 12*time.Hour {
+		if time.Since(lastActive(old)) > 12*time.Hour && !serving(old) {
 			expired = append(expired, old.streamSession)
 			delete(engine.playbacks, token)
 		}
 	}
 	if len(engine.playbacks) >= 16 {
 		oldest := ""
+		var oldestAt time.Time
 		for token, old := range engine.playbacks {
-			if oldest == "" || old.created.Before(engine.playbacks[oldest].created) {
-				oldest = token
+			if serving(old) {
+				continue
+			}
+			if at := lastActive(old); oldest == "" || at.Before(oldestAt) {
+				oldest, oldestAt = token, at
 			}
 		}
-		expired = append(expired, engine.playbacks[oldest].streamSession)
-		delete(engine.playbacks, oldest)
+		if oldest != "" {
+			expired = append(expired, engine.playbacks[oldest].streamSession)
+			delete(engine.playbacks, oldest)
+		}
 	}
 	engine.playbacks[session] = choice
-	activeStream := stream
-	if activeStream == nil {
-		activeStream = engine.stream
-	}
 	engine.mu.Unlock()
 	if activeStream != nil {
 		for _, token := range expired {

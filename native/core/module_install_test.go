@@ -55,8 +55,9 @@ func TestModuleInstallUpdateAndUninstall(t *testing.T) {
 	if _, err := engine.prepareModule(ctx, testModulePackage(t, "", map[string]string{moduleManifest: string(manifest)}), "", "", false); err == nil || !strings.Contains(err.Error(), moduleEntry) {
 		t.Fatalf("package without entry error = %v", err)
 	}
-	if _, err := engine.prepareModule(ctx, testModulePackage(t, "a/b/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code)}), "", "", false); err == nil {
-		t.Fatal("deeply nested package was accepted")
+	// 外部工具多套文件夹的深层包同样可导入。
+	if nested, err := engine.prepareModule(ctx, testModulePackage(t, "a/b/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code)}), "", "", false); err != nil || nested.ID != "jsexample" {
+		t.Fatalf("deeply nested package = %+v, %v", nested, err)
 	}
 
 	first, err := engine.prepareModule(ctx, testModulePackage(t, "jsexample/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code), "README.md": "x"}), "", "", false)
@@ -152,5 +153,33 @@ func TestPrepareModulePreservesConcurrentStagedTokens(t *testing.T) {
 	}
 	if _, err := engine.installModule(second.Token); err != nil {
 		t.Fatalf("second token failed: %v", err)
+	}
+}
+
+// Windows 打包的入口文件名大小写变体（Main.JS）与多脚本
+// 同目录时同样认入口，不报缺少 main.js。
+func TestModulePackageEntryCaseInsensitive(t *testing.T) {
+	example := filepath.Join("..", "module_example", "jsexample")
+	manifest, err := os.ReadFile(filepath.Join(example, moduleManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := os.ReadFile(filepath.Join(example, moduleEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &nativeEngine{
+		downloader:     &Downloader{cfg: Config{dataDir: t.TempDir()}},
+		cacheDirectory: t.TempDir(),
+	}
+	pkg := testModulePackage(t, "pkg/", map[string]string{
+		"MANIFEST.JSON": string(manifest),
+		"Main.JS":       string(code),
+		"helper.js":     "// dependency",
+	})
+	info, err := engine.prepareModule(
+		context.Background(), pkg, "", "", false)
+	if err != nil || info.ID != "jsexample" {
+		t.Fatalf("case-variant entry package = %+v, %v", info, err)
 	}
 }

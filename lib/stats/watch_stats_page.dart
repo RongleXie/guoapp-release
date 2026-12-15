@@ -50,8 +50,8 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
         listenable: store,
         builder: (context, _) {
           final stats = WatchStats.of(
-            history: store.history,
-            followingCount: store.favorites.length,
+            history: store.historyAll,
+            followingCount: store.favoritesAll.length,
           );
           final log = WatchLog(store.preferences, profileId: store.profile.id);
           return ListView(
@@ -623,7 +623,7 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
   Widget _portrait(BuildContext context, WatchStats stats, WatchLog log) {
     final dark = glassDarkOf(context);
     final range = _range();
-    final watchedInPeriod = store.history
+    final watchedInPeriod = store.historyAll
         .where((e) => !e.updatedAt.toLocal().isBefore(range.start))
         .length;
     final activeInPeriod = [

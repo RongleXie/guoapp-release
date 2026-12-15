@@ -5,12 +5,14 @@ import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lpinyin/lpinyin.dart';
 import 'package:path/path.dart' as path_lib;
 import 'package:path_provider/path_provider.dart';
 
 import '../../app_language.dart';
 import '../../app_permissions.dart';
 import '../../app_updater.dart';
+import '../../catalog_sort.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -34,6 +36,16 @@ class ModulesPage extends StatefulWidget {
 
   @override
   State<ModulesPage> createState() => _ModulesPageState();
+}
+
+/// 判整包：已确认整包但过大/损坏时 parse 层抛中文
+/// FormatException，转成界面直接显示的 AppFailure。
+bool _isModuleBundle(Uint8List bytes) {
+  try {
+    return parseModuleBundle(bytes) != null;
+  } on FormatException catch (failure) {
+    throw AppFailure(failure.message);
+  }
 }
 
 Map<String, String> _missingSources(
@@ -65,6 +77,20 @@ Map<String, String> _missingSources(
 // 自动识别接口/仓库地址，相同功能不再两个页签。
 List<String> _tabLabelsFor(bool transformed) =>
     transformed ? [tr('运行时'), tr('已安装'), tr('仓库与接口'), tr('热加载')] : [tr('已安装')];
+
+/// 已安装列表排序。默认顺序 = 现有列表顺序（站源顺序 sourceOrder，
+/// 配置导入/手动排序），不打乱老用户习惯；其余为用户主动切换，
+/// 只改本页展示顺序，不动站源列表顺序/启用状态。
+enum _InstalledSort { defaultOrder, enabledFirst, name, recent }
+
+extension on _InstalledSort {
+  String get label => switch (this) {
+    _InstalledSort.defaultOrder => tr('默认顺序'),
+    _InstalledSort.enabledFirst => tr('启用优先'),
+    _InstalledSort.name => tr('按名称'),
+    _InstalledSort.recent => tr('最近安装/更新'),
+  };
+}
 
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
@@ -107,6 +133,171 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _setShowLoginModules(bool value) async {
     await _store.preferences.setBool('showLoginModules', value);
     if (mounted) setState(() {});
+  }
+
+  /// 已安装排序选择，持久化在本机偏好；没选过/值无效都回默认顺序。
+  _InstalledSort get _installedSort => _InstalledSort.values.firstWhere(
+    (sort) => sort.name == _store.preferences.getString('installedModuleSort'),
+    orElse: () => _InstalledSort.defaultOrder,
+  );
+
+  Future<void> _setInstalledSort(_InstalledSort sort) async {
+    await _store.preferences.setString('installedModuleSort', sort.name);
+    if (mounted) setState(() {});
+  }
+
+  /// 模块模型没有安装/更新时间：首次见到或版本变化时在本机记一笔
+  /// （id → 时刻+版本），「最近安装/更新」按它排。老模块首次记录
+  /// 同一时刻、保持原相对顺序，之后新装/升级的自然靠前；
+  /// 同版本覆盖安装测不出来，仍按上次记录。
+  Map<String, ({int at, String version})> get _moduleSeen {
+    try {
+      final raw = _store.preferences.getString('installedModuleSeenAt');
+      final decoded = raw == null ? null : jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final seen = <String, ({int at, String version})>{};
+      for (final entry in decoded.entries) {
+        final record = entry.value;
+        if (record is Map) {
+          seen['${entry.key}'] = (
+            at: record['at'] as int? ?? 0,
+            version: record['version'] as String? ?? '',
+          );
+        }
+      }
+      return seen;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _recordModuleSeen(List<SourceModule> modules) async {
+    final seen = {..._moduleSeen};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final present = <String>{};
+    var changed = false;
+    for (final module in modules) {
+      if (module.isCatvod || module.id.isEmpty) continue;
+      present.add(module.id);
+      if (seen[module.id]?.version != module.version) {
+        seen[module.id] = (at: now, version: module.version);
+        changed = true;
+      }
+    }
+    // 列表为空多半是异常/未就绪，不清记录免得历史全丢。
+    if (present.isEmpty) return;
+    // 已卸载的不留记录，重装同版本也算最近安装。
+    final before = seen.length;
+    seen.removeWhere((id, _) => !present.contains(id));
+    if (!changed && seen.length == before) return;
+    try {
+      await _store.preferences.setString(
+        'installedModuleSeenAt',
+        jsonEncode({
+          for (final entry in seen.entries)
+            entry.key: {'at': entry.value.at, 'version': entry.value.version},
+        }),
+      );
+    } catch (_) {
+      // 记不上只影响「最近安装/更新」排序，不挡列表加载。
+    }
+  }
+
+  /// 只排已安装页的展示副本：稳定排序，同档保持现有列表相对顺序。
+  List<SourceModule> _sortedInstalled(List<SourceModule> installed) {
+    final sort = _installedSort;
+    if (sort == _InstalledSort.defaultOrder) return installed;
+    final seen = _moduleSeen;
+    String nameKey(SourceModule module) {
+      try {
+        return PinyinHelper.getPinyin(module.name, separator: '').toLowerCase();
+      } catch (_) {
+        return module.name.toLowerCase();
+      }
+    }
+
+    final keys = {for (final module in installed) module.id: nameKey(module)};
+    int byName(SourceModule a, SourceModule b) {
+      final byKey = (keys[a.id] ?? '').compareTo(keys[b.id] ?? '');
+      return byKey != 0 ? byKey : naturalTitleCompare(a.name, b.name);
+    }
+
+    int compare(SourceModule a, SourceModule b) => switch (sort) {
+      _InstalledSort.defaultOrder => 0,
+      _InstalledSort.enabledFirst =>
+        _store.sourceEnabled(a.id) == _store.sourceEnabled(b.id)
+            ? byName(a, b)
+            : _store.sourceEnabled(a.id)
+            ? -1
+            : 1,
+      _InstalledSort.name => byName(a, b),
+      _InstalledSort.recent => (seen[b.id]?.at ?? 0).compareTo(
+        seen[a.id]?.at ?? 0,
+      ),
+    };
+    final indexed =
+        [for (var i = 0; i < installed.length; i++) (i, installed[i])]
+          ..sort((a, b) {
+            final comparison = compare(a.$2, b.$2);
+            return comparison != 0 ? comparison : a.$1.compareTo(b.$1);
+          });
+    return [for (final entry in indexed) entry.$2];
+  }
+
+  Widget _installedSortRow() {
+    final sort = _installedSort;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(tr('排序'), style: Theme.of(context).textTheme.titleSmall),
+            for (final option in _InstalledSort.values)
+              FocusRing(
+                radius: 999,
+                child: ChoiceChip(
+                  key: ValueKey('installed-sort-${option.name}'),
+                  label: Text(option.label),
+                  showCheckmark: false,
+                  selected: sort == option,
+                  onSelected: (_) => _setInstalledSort(option),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          sort == _InstalledSort.defaultOrder
+              ? tr('默认顺序即手动顺序：用每行的上移/下移调整，自动保存，站源列表同序。')
+              : tr('手动顺序在「默认顺序」下用上移/下移调整，切回默认顺序即按手动序。'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
+  /// 手动排序：默认顺序下上移/下移一格，写入 sourceOrder 持久化，
+  /// 已安装列表与站源列表同序；其它排序模式只是展示副本，不动手动序。
+  Future<void> _moveInstalled(
+    List<SourceModule> ordered,
+    int index,
+    int delta,
+  ) async {
+    final target = index + delta;
+    if (target < 0 || target >= ordered.length) return;
+    final ids = [for (final module in ordered) module.id];
+    final moved = ids.removeAt(index);
+    ids.insert(target, moved);
+    try {
+      await _store.setSourceOrder(ids);
+    } catch (failure) {
+      _show('$failure');
+      return;
+    }
+    await _refresh();
   }
 
   final _groupsScope = FocusScopeNode(
@@ -193,6 +384,7 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _refresh() async {
     try {
       final modules = await _repository.modules();
+      await _recordModuleSeen(modules);
       if (mounted) {
         setState(() {
           _modules = modules;
@@ -331,7 +523,7 @@ class _ModulesPageState extends State<ModulesPage>
     try {
       file = await FilePicker.pickFile(
         type: FileType.custom,
-        allowedExtensions: ['zip'],
+        allowedExtensions: ['zip', 'idjplugin'],
       );
     } on PlatformException catch (error) {
       if (error.code == 'explorer_not_found') {
@@ -356,8 +548,11 @@ class _ModulesPageState extends State<ModulesPage>
       await File(location).writeAsBytes(await file.readAsBytes());
     }
     final String resolvedLocation = location;
+    if (await File(resolvedLocation).length() > moduleArchiveMaxBytes) {
+      throw AppFailure(tr('安装包过大，请拆成多个整包或逐个导入模块包'));
+    }
     final bytes = await File(resolvedLocation).readAsBytes();
-    if (parseModuleBundle(bytes) != null) {
+    if (_isModuleBundle(bytes)) {
       final count = await installModuleArchiveBytes(
         _repository,
         _store,
@@ -506,6 +701,7 @@ class _ModulesPageState extends State<ModulesPage>
     try {
       final index = await _repository.moduleIndex(url: _indexUrl ?? '');
       final modules = await _repository.modules();
+      await _recordModuleSeen(modules);
       if (!mounted) return;
       setState(() {
         _index = index;
@@ -873,14 +1069,18 @@ class _ModulesPageState extends State<ModulesPage>
   /// 避免单接口模型下两处改同一批站点。
   Widget _installedTab() {
     final modules = _modules;
+    // 变身状态下已安装页列全部已装模块：清除影视配置后
+    // configLoaded 变假，站源在别处被门控隐藏，但已装模块
+    // 不能变孤儿——这里仍要能卸载/禁用。未变身只露红果，
+    // 站源显隐门控（gatedSources/sources）不变。
     final installed = [
       for (final module in modules ?? const <SourceModule>[])
         if (!module.isCatvod &&
-            ((_store.transformed && _store.configLoaded) ||
-                module.id == hongguoSourceId))
+            (_store.transformed || module.id == hongguoSourceId))
           module,
     ];
     final canManage = _store.profile.admin && !_store.locked && !_busy;
+    final sorted = _sortedInstalled(installed);
     return _list([
       _Note(
         _store.transformed
@@ -901,6 +1101,13 @@ class _ModulesPageState extends State<ModulesPage>
               enabled: canManage,
               onTap: canManage ? () => _exportInstalled(installed) : null,
             ),
+            SettingsTile(
+              icon: Icons.delete_sweep_rounded,
+              title: tr('一键卸载全部'),
+              subtitle: tr('卸载全部已安装模块（内置红果保留），追剧、历史、收藏与下载记录保留'),
+              enabled: canManage,
+              onTap: canManage ? () => _uninstallAllInstalled(installed) : null,
+            ),
           ],
         ),
       if (_error case final error?)
@@ -913,16 +1120,30 @@ class _ModulesPageState extends State<ModulesPage>
               ? tr('还没有已安装的站源模块，在仓库与接口输入地址载入，或去热加载里装。')
               : tr('还没有已安装的站源模块。'),
         )
-      else
-        for (final module in installed)
-          _installedCard(module, canManage: canManage),
+      else ...[
+        if (installed.length > 1) _installedSortRow(),
+        for (var i = 0; i < sorted.length; i++)
+          _installedCard(
+            sorted[i],
+            canManage: canManage,
+            index: i,
+            ordered: sorted,
+          ),
+      ],
     ]);
   }
 
-  Widget _installedCard(SourceModule module, {required bool canManage}) {
+  Widget _installedCard(
+    SourceModule module, {
+    required bool canManage,
+    required int index,
+    required List<SourceModule> ordered,
+  }) {
     final (icon, iconColor) = _moduleIcon(module.runtime, module.name);
     final enabled = _store.sourceEnabled(module.id);
     return _ModuleCard(
+      // 排序/启禁后列表重排，key 让焦点与控件跟着模块走，不串行。
+      key: ValueKey('installed-${module.id}'),
       name: module.name,
       adult: module.adult,
       icon: icon,
@@ -934,12 +1155,39 @@ class _ModulesPageState extends State<ModulesPage>
               if (module.loginRequired) tr('需登录 · 已下线'),
               if (module.bundled) tr('内置站源'),
               if (_store.source == module.id) tr('当前站源'),
+              if (!_store.configLoaded && module.id != hongguoSourceId)
+                tr('未载入配置'),
               if (!enabled) tr('已禁用'),
               if (module.description.isNotEmpty) module.description,
             ].join(' · '),
       // 内置红果原版不能删除：不显示卸载按钮（后端同样拒绝）；
       // 同名替换版可卸载，卸载后恢复内置原版。
       actions: [
+        if (_installedSort == _InstalledSort.defaultOrder &&
+            ordered.length > 1) ...[
+          FocusRing(
+            radius: 20,
+            child: IconButton.outlined(
+              visualDensity: VisualDensity.compact,
+              tooltip: tr('上移'),
+              onPressed: canManage && index > 0
+                  ? () => _moveInstalled(ordered, index, -1)
+                  : null,
+              icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: IconButton.outlined(
+              visualDensity: VisualDensity.compact,
+              tooltip: tr('下移'),
+              onPressed: canManage && index < ordered.length - 1
+                  ? () => _moveInstalled(ordered, index, 1)
+                  : null,
+              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+            ),
+          ),
+        ],
         if (!(module.id == hongguoSourceId && module.bundledOriginal))
           FocusRing(
             radius: 20,
@@ -955,9 +1203,9 @@ class _ModulesPageState extends State<ModulesPage>
         value: enabled,
         // 未变身时红果是唯一站源，不能关掉；但旧版遗留的
         // 关闭状态必须能开回来，否则无站源死路。
+        // 不要求站源当前可用：清除配置后的已装模块也要能禁用。
         onChanged:
             canManage &&
-                SourceSite.isAvailable(module.id) &&
                 (module.id != hongguoSourceId || _store.transformed || !enabled)
             ? (value) => _toggleInstalled(module, value)
             : null,
@@ -1010,6 +1258,78 @@ class _ModulesPageState extends State<ModulesPage>
     await _run(() async {
       await _repository.uninstallModule(module.id);
       _show(tr('{0} 已卸载', [module.name]));
+    });
+  }
+
+  /// 一键卸载全部：二次确认；内置红果原版不删（同名替换版卸载后
+  /// 恢复内置原版），追剧/历史/收藏/下载记录保留，重新安装后恢复。
+  /// 当前站源被卸载时自动切回红果，不留无站源死路。逐个卸载，
+  /// 单个失败不中断其余，最后汇总结果。
+  Future<void> _uninstallAllInstalled(List<SourceModule> installed) async {
+    final targets = [
+      for (final module in installed)
+        if (!(module.id == hongguoSourceId && module.bundledOriginal)) module,
+    ];
+    if (targets.isEmpty) {
+      _show(tr('没有可卸载的模块，内置红果不能删除'));
+      return;
+    }
+    final currentGone = targets.any((module) => module.id == _store.source);
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(tr('卸载全部 {0} 个模块？', [targets.length])),
+        content: Text(
+          [
+            tr('内置红果保留不删；同名替换版卸载后恢复内置原版。'),
+            tr('追剧、观看历史、收藏和已下载视频都保留，重新安装模块后恢复显示。'),
+            if (currentGone) tr('当前站源在卸载之列，卸载后自动切回红果。'),
+            tr('此操作不能撤销，建议先一键导出全部备份。'),
+          ].join('\n'),
+        ),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(tr('全部卸载')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _run(() async {
+      var done = 0;
+      final failed = <String>[];
+      for (final module in targets) {
+        try {
+          await _repository.uninstallModule(module.id);
+          done++;
+        } catch (_) {
+          failed.add(module.name);
+        }
+      }
+      if (currentGone) {
+        await _store.setSource(hongguoSourceId).catchError((Object _) {});
+      }
+      _show(
+        failed.isEmpty
+            ? tr('已卸载全部 {0} 个模块，内置红果与记录保留', [done])
+            : tr('已卸载 {0} 个，{1} 个失败：{2}', [
+                done,
+                failed.length,
+                failed.join('、'),
+              ]),
+      );
     });
   }
 
@@ -1182,7 +1502,7 @@ class _ModulesPageState extends State<ModulesPage>
     return _list([
       _Note(
         tr(
-          '这里只扫描下面这一个目录里的 .zip 模块包，进这个页签会自动扫描。Python/JS 爬虫放进同目录的 py、js 文件夹，在「模块 › 仓库与接口」点「本地资源」载入。已安装的站点在应用内部目录里，不会出现在这里。',
+          '这里扫描整个 Candy 目录里的 .zip 模块包，进这个页签会自动扫描；老包放在 Candy 根目录、py/js 或其它子目录哪一层都能找到，新包请统一放下面这个 modules 目录。Python/JS 爬虫放进 Candy 根目录的 py、js 文件夹，在「模块 › 仓库与接口」点「本地资源」载入。已安装的站点在应用内部目录里，不会出现在这里。',
         ),
       ),
       GroupCard(
@@ -1265,6 +1585,10 @@ class _ModulesPageState extends State<ModulesPage>
               SettingsTile(
                 title: file.name,
                 subtitle: [
+                  if (file.inCandyRoot)
+                    tr('Candy 根目录（兼容老包）')
+                  else if (file.directoryLabel.isNotEmpty)
+                    file.directoryLabel,
                   file.sizeLabel,
                   if (file.modifiedLabel.isNotEmpty) file.modifiedLabel,
                   if (installed.contains(_archiveId(file))) tr('已安装，会覆盖更新'),
@@ -1430,8 +1754,11 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installArchive(ModuleArchiveFile file) => _run(() async {
+    if (file.size > moduleArchiveMaxBytes) {
+      throw AppFailure(tr('安装包过大，请拆成多个整包或逐个导入模块包'));
+    }
     final bytes = await readModuleArchiveBytes(file);
-    if (parseModuleBundle(bytes) != null) {
+    if (_isModuleBundle(bytes)) {
       final count = await installModuleArchiveBytes(
         _repository,
         _store,
@@ -1501,8 +1828,11 @@ class _ModulesPageState extends State<ModulesPage>
       for (final file in files) {
         if (_store.locked || _store.profileEpoch != epoch) break;
         try {
+          if (file.size > moduleArchiveMaxBytes) {
+            throw AppFailure(tr('安装包过大，请拆成多个整包或逐个导入模块包'));
+          }
           final bytes = await readModuleArchiveBytes(file);
-          if (parseModuleBundle(bytes) != null) {
+          if (_isModuleBundle(bytes)) {
             succeeded += await installModuleArchiveBytes(
               _repository,
               _store,
@@ -1790,6 +2120,7 @@ class _RuntimeInfo {
 /// 右侧状态/操作。版本、标识、完整描述在点开的详情里，不占行高。
 class _ModuleCard extends StatelessWidget {
   const _ModuleCard({
+    super.key,
     required this.name,
     required this.adult,
     required this.icon,

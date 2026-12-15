@@ -1,8 +1,25 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:duanju_app/local_loopback.dart';
 import 'package:duanju_app/local_resources.dart';
+import 'package:duanju_app/source_modules.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fakes.dart';
+
+class _ModuleRepository extends FakeRepository {
+  _ModuleRepository(this.installedModules);
+
+  final List<SourceModule> installedModules;
+  final uninstalled = <String>[];
+
+  @override
+  Future<List<SourceModule>> modules() async => installedModules;
+
+  @override
+  Future<void> uninstallModule(String id) async => uninstalled.add(id);
+}
 
 void main() {
   test('local resources only scan Candy/py and Candy/js', () async {
@@ -22,7 +39,10 @@ void main() {
     write('py/丁站.js', 'export default class Spider { async homeContent() {} }');
     write('戊站.py', 'class Spider:\n    def homeContent(self, f): pass\n');
     // modules/ 是压缩模块目录，里面的脚本不算本地资源。
-    write('modules/己站.py', 'class Spider:\n    def homeContent(self, f): pass\n');
+    write(
+      'modules/己站.py',
+      'class Spider:\n    def homeContent(self, f): pass\n',
+    );
 
     final sites = scanLocalResourceSites(root);
     expect(sites.map((site) => site.name), ['甲站', '乙站']);
@@ -39,40 +59,34 @@ void main() {
     expect(localConfigUrl, 'http://127.0.0.1:9979/local/config.json');
   });
 
-  test(
-    'writeLocalResourceFile imports into Candy/py and Candy/js',
-    () async {
-      final root = await Directory.systemTemp.createTemp('local-import');
-      addTearDown(() => root.delete(recursive: true));
-      final py = await writeLocalResourceFile(
+  test('writeLocalResourceFile imports into Candy/py and Candy/js', () async {
+    final root = await Directory.systemTemp.createTemp('local-import');
+    addTearDown(() => root.delete(recursive: true));
+    final py = await writeLocalResourceFile(
+      rootPath: root.path,
+      isPython: true,
+      fileName: '下载/甲站.py',
+      bytes: 'class Spider: pass'.codeUnits,
+    );
+    expect(py.path, '${root.path}/py/甲站.py');
+    final js = await writeLocalResourceFile(
+      rootPath: root.path,
+      isPython: false,
+      fileName: '乙站.JS',
+      bytes: 'export default {}'.codeUnits,
+    );
+    expect(js.path, '${root.path}/js/乙站.JS');
+    expect(scanLocalResourceSites(root).map((site) => site.name), ['甲站', '乙站']);
+    await expectLater(
+      writeLocalResourceFile(
         rootPath: root.path,
         isPython: true,
-        fileName: '下载/甲站.py',
-        bytes: 'class Spider: pass'.codeUnits,
-      );
-      expect(py.path, '${root.path}/py/甲站.py');
-      final js = await writeLocalResourceFile(
-        rootPath: root.path,
-        isPython: false,
-        fileName: '乙站.JS',
-        bytes: 'export default {}'.codeUnits,
-      );
-      expect(js.path, '${root.path}/js/乙站.JS');
-      expect(scanLocalResourceSites(root).map((site) => site.name), [
-        '甲站',
-        '乙站',
-      ]);
-      await expectLater(
-        writeLocalResourceFile(
-          rootPath: root.path,
-          isPython: true,
-          fileName: '丙站.js',
-          bytes: const [],
-        ),
-        throwsFormatException,
-      );
-    },
-  );
+        fileName: '丙站.js',
+        bytes: const [],
+      ),
+      throwsFormatException,
+    );
+  });
 
   test('legacy modules/py|js migrate to Candy/py|js', () async {
     final root = await Directory.systemTemp.createTemp('local-migrate');
@@ -119,14 +133,70 @@ void main() {
 
   test('isLocalConfigUrl recognizes fallback ports only', () {
     expect(isLocalConfigUrl(localConfigUrl), isTrue);
-    expect(
-      isLocalConfigUrl('http://127.0.0.1:9983/local/config.json'),
-      isTrue,
-    );
+    expect(isLocalConfigUrl('http://127.0.0.1:9983/local/config.json'), isTrue);
     expect(isLocalConfigUrl('http://127.0.0.1:9979/other.json'), isFalse);
     expect(isLocalConfigUrl('https://example.com/local/config.json'), isFalse);
     expect(isLocalConfigUrl(''), isFalse);
     expect(isLocalConfigUrl(null), isFalse);
+  });
+
+  test(
+    'loopback config relative api carries token, file config clean',
+    () async {
+      final root = await Directory.systemTemp.createTemp('local-token');
+      addTearDown(() => root.delete(recursive: true));
+      final file = File('${root.path}/py/甲站.py');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync('class Spider: pass');
+      final sites = scanLocalResourceSites(root);
+      final served =
+          jsonDecode(localResourceConfigJson(sites, token: 'abc123'))
+              as Map<String, dynamic>;
+      expect(
+        ((served['sites'] as List).first as Map)['api'],
+        './py/甲站.py?token=abc123',
+      );
+      final onDisk =
+          jsonDecode(localResourceConfigJson(sites)) as Map<String, dynamic>;
+      expect(((onDisk['sites'] as List).first as Map)['api'], './py/甲站.py');
+    },
+  );
+
+  test('scanCandyConfigFiles finds configs and subscriptions', () async {
+    final root = await Directory.systemTemp.createTemp('local-configs');
+    addTearDown(() => root.delete(recursive: true));
+    void write(String relative, String content) {
+      final file = File('${root.path}/$relative');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(content);
+    }
+
+    write('config.json', '{"sites":[{"key":"a","api":"./py/甲.py"}]}');
+    write('py/config.json', '{"sites":[{"key":"b","api":"../js/乙.js"}]}');
+    write(
+      'all-subscription.json',
+      '{"name":"全部源","plugins":[{"id":"com.idj.a","name":"甲","manifest":"https://example.invalid/a.idjplugin","type":"video","adult":false},{"id":"com.idj.b","name":"乙","manifest":"https://example.invalid/b.idjplugin","type":"video","adult":true}],"cms":[]}',
+    );
+    write(
+      'demo.idjplugin',
+      '{"manifest":{"id":"com.idj.demo","name":"演示","type":"video","adult":false},"files":{"main.js":"export default {}"}}',
+    );
+    write('modules/manifest.json', '{"id":"x"}');
+    write('js/坏.json', 'not json');
+    write('js/空.json', '{"sites":[]}');
+    final configs = scanCandyConfigFiles(root);
+    expect(configs.map((config) => config.relativePath), [
+      'all-subscription.json',
+      'config.json',
+      'demo.idjplugin',
+      'py/config.json',
+    ]);
+    expect(configs.map((config) => config.siteCount), [2, 1, 1, 1]);
+    final subscription = configs.first;
+    expect(subscription.kind, 'subscription');
+    expect(subscription.name, '全部源');
+    expect(subscription.adultCount, 1);
+    expect(configs[2].kind, 'plugin');
   });
 
   test(
@@ -158,4 +228,227 @@ void main() {
       expect((jsonDecode(body) as Map)['sites'], isList);
     },
   );
+
+  test(
+    'served config relative api resolves and downloads with token',
+    () async {
+      final root = await Directory.systemTemp.createTemp('local-served');
+      addTearDown(() => root.delete(recursive: true));
+      final file = File('${root.path}/py/甲站.py');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync('class Spider: pass # 甲站');
+      final port = await LocalResourceServer.ensureStarted(root.path);
+      final configUrl = Uri.parse(localConfigUrlForPort(port));
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<(int, String)> get(Uri url) async {
+        final response = await (await client.getUrl(url)).close();
+        return (
+          response.statusCode,
+          await response.transform(utf8.decoder).join(),
+        );
+      }
+
+      final (configStatus, configBody) = await get(configUrl);
+      expect(configStatus, HttpStatus.ok);
+      final sites = (jsonDecode(configBody) as Map)['sites'] as List;
+      final api = (sites.first as Map)['api'] as String;
+      // 相对 api 以 config 地址为基准解析，带令牌可直接下载脚本；
+      // 这是回环 config 与落盘 config.json 相对口径一致的关键。
+      expect(api, startsWith('./py/甲站.py?token='));
+      final (scriptStatus, scriptBody) = await get(configUrl.resolve(api));
+      expect(scriptStatus, HttpStatus.ok);
+      expect(scriptBody, contains('甲站'));
+      // 无令牌仍拒绝，路径穿越仍拒绝。
+      final (noTokenStatus, _) = await get(
+        Uri.parse('http://127.0.0.1:$port/local/py/甲站.py'),
+      );
+      expect(noTokenStatus, HttpStatus.forbidden);
+      final token = configUrl.queryParameters['token'];
+      final (escapeStatus, _) = await get(
+        Uri.parse(
+          'http://127.0.0.1:$port/local/py/%2e%2e%2fconfig.json?token=$token',
+        ),
+      );
+      expect(escapeStatus, isNot(HttpStatus.ok));
+    },
+  );
+
+  test('stale loopback urls heal to current port and token', () {
+    for (final stale in [
+      'http://127.0.0.1:9979/local/config.json?token=oldtoken',
+      'http://127.0.0.1:9985/local/config.json',
+      'http://127.0.0.1:9985/local/py/demo.py?token=oldtoken',
+    ]) {
+      final healed = Uri.parse(freshLocalResourceUrl(stale));
+      expect(healed.port, localLoopbackPort);
+      expect(healed.queryParameters['token'], localLoopbackToken);
+      expect(isLocalResourceUrl(stale), isTrue);
+    }
+    // 远程与 9978/file 不改写、不去令牌。
+    for (final remote in [
+      'https://example.com/local/config.json?token=x',
+      'http://127.0.0.1:9978/file/py/demo.py',
+    ]) {
+      expect(freshLocalResourceUrl(remote), remote);
+      expect(stripLocalResourceToken(remote), remote);
+      expect(isLocalResourceUrl(remote), isFalse);
+    }
+    expect(
+      stripLocalResourceToken(currentLocalConfigUrl),
+      'http://127.0.0.1:9979/local/config.json',
+    );
+  });
+
+  test('served config encodes # in py filename so token survives', () async {
+    final root = await Directory.systemTemp.createTemp('local-hash-name');
+    addTearDown(() => root.delete(recursive: true));
+    final file = File('${root.path}/py/甲#站.py');
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync('class Spider: pass # 甲#站');
+    final port = await LocalResourceServer.ensureStarted(root.path);
+    final configUrl = Uri.parse(localConfigUrlForPort(port));
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<(int, String)> get(Uri url) async {
+      final response = await (await client.getUrl(url)).close();
+      return (
+        response.statusCode,
+        await response.transform(utf8.decoder).join(),
+      );
+    }
+
+    final (configStatus, configBody) = await get(configUrl);
+    expect(configStatus, HttpStatus.ok);
+    final sites = (jsonDecode(configBody) as Map)['sites'] as List;
+    final api = (sites.first as Map)['api'] as String;
+    // # 不编码会被当锚点吃掉后面的 ?token=，脚本请求恒 403。
+    expect(api, startsWith('./py/甲%23站.py?token='));
+    final (scriptStatus, scriptBody) = await get(configUrl.resolve(api));
+    expect(scriptStatus, HttpStatus.ok);
+    expect(scriptBody, contains('甲#站'));
+    // 落盘口径同样编码，本地文件导入逐段解码找真实文件。
+    final onDisk =
+        jsonDecode(localResourceConfigJson(scanLocalResourceSites(root)))
+            as Map<String, dynamic>;
+    expect(((onDisk['sites'] as List).first as Map)['api'], './py/甲%23站.py');
+  });
+
+  test('uppercase Py/JS directories are scanned and served', () async {
+    final root = await Directory.systemTemp.createTemp('local-upper');
+    addTearDown(() => root.delete(recursive: true));
+    void write(String relative, String content) {
+      final file = File('${root.path}/$relative');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(content);
+    }
+
+    write('Py/甲站.py', 'class Spider: pass # 甲站');
+    write('JS/乙站.js', 'export default class Spider { homeContent() {} }');
+    final sites = scanLocalResourceSites(root);
+    expect(sites.map((site) => site.relativePath), ['Py/甲站.py', 'JS/乙站.js']);
+    final config =
+        jsonDecode(localResourceConfigJson(sites)) as Map<String, dynamic>;
+    expect((config['sites'] as List).map((site) => (site as Map)['api']), [
+      './Py/甲站.py',
+      './JS/乙站.js',
+    ]);
+    // 回环地址认大写目录：令牌改写/去令牌不漏。
+    const stale = 'http://127.0.0.1:9985/local/Py/demo.py?token=oldtoken';
+    expect(isLocalResourceUrl(stale), isTrue);
+    expect(
+      stripLocalResourceToken(stale),
+      'http://127.0.0.1:9979/local/Py/demo.py',
+    );
+    expect(Uri.parse(freshLocalResourceUrl(stale)).path, '/local/Py/demo.py');
+    // 服务端按原大小写供文件。
+    final port = await LocalResourceServer.ensureStarted(root.path);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final url = Uri.parse(
+      'http://127.0.0.1:$port/local/Py/甲站.py?token=$localLoopbackToken',
+    );
+    final response = await (await client.getUrl(url)).close();
+    expect(response.statusCode, HttpStatus.ok);
+    expect(await response.transform(utf8.decoder).join(), contains('甲站'));
+  });
+
+  test(
+    'readable empty uninstalls local sites, unreadable keeps them',
+    () async {
+      final root = await Directory.systemTemp.createTemp('local-empty');
+      addTearDown(() => root.delete(recursive: true));
+      Directory('${root.path}/py').createSync(recursive: true);
+      Directory('${root.path}/js').createSync(recursive: true);
+      expect(localResourceDirectoriesReadable(root), isTrue);
+      // py 被同名文件占住/目录不存在：不可读，不清站。
+      final blocked = await Directory.systemTemp.createTemp('local-blocked');
+      addTearDown(() => blocked.delete(recursive: true));
+      File('${blocked.path}/py').writeAsStringSync('not a dir');
+      expect(localResourceDirectoriesReadable(blocked), isFalse);
+      expect(
+        localResourceDirectoriesReadable(Directory('${root.path}/不存在')),
+        isFalse,
+      );
+
+      SourceModule module(String id, String runtime, String configUrl) =>
+          SourceModule(
+            id: id,
+            name: id,
+            runtime: runtime,
+            installed: true,
+            configUrl: configUrl,
+          );
+      final repository = _ModuleRepository([
+        module('catvod-local-py', 'catvod-python', localConfigUrl),
+        module(
+          'catvod-local-js',
+          'catvod-js',
+          Uri.file('${root.path}/config.json').toString(),
+        ),
+        module('catvod-remote', 'catvod-js', 'https://example.com/config.json'),
+        module('hongguo', '', ''),
+      ]);
+      // 不可读：一个都不卸。
+      expect(
+        await uninstallConfirmedEmptyLocalSites(
+          repository,
+          LocalResourceScan(
+            rootPath: root.path,
+            sites: const [],
+            readable: false,
+          ),
+        ),
+        0,
+      );
+      expect(repository.uninstalled, isEmpty);
+      // 可读删空：只卸本地站，远程站与普通模块保留。
+      expect(
+        await uninstallConfirmedEmptyLocalSites(
+          repository,
+          LocalResourceScan(rootPath: root.path, sites: const []),
+        ),
+        2,
+      );
+      expect(repository.uninstalled, ['catvod-local-py', 'catvod-local-js']);
+    },
+  );
+
+  test('hidden and shadow configs are not listed', () async {
+    final root = await Directory.systemTemp.createTemp('local-hidden-config');
+    addTearDown(() => root.delete(recursive: true));
+    void write(String relative) {
+      final file = File('${root.path}/$relative');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync('{"sites":[{"key":"a"}]}');
+    }
+
+    write('config.json');
+    write('.hidden.json');
+    write('__MACOSX/config.json');
+    write('py/._config.json');
+    expect(scanCandyConfigFiles(root).map((config) => config.relativePath), [
+      'config.json',
+    ]);
+  });
 }
