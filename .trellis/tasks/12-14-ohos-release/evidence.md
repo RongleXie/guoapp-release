@@ -200,3 +200,27 @@ ZIP 摘要与 GitHub 记录一致，HAP 摘要与 `SHA256SUMS` 及构建日志�
 | --- | --- |
 | `ohos-v2.5.54+248-4f9dd69` | `5bc7785b5a13c2f3442f2ce254d6eeb6051eda8cc5655ae8eedad6c7c5fb8efb` |
 | `ohos-v2.5.55+249-5217320` | `6a05605545c699e8ace3e7d92d572013eacbec9ab3e5a32a9fc0b2238ed80f43` |
+
+## 2026 年 12 月 15 日自动归档与上游 2.5.56+250 同步
+
+同版本推送的对照运行 [49505897475](https://github.com/RongleXie/guoapp/actions/runs/49505897475) 对应 `1c4672f`，版本仍为 249。构建成功并上传一天期 Artifact，跳过 Release 步骤，保留 249 的原始归档。
+
+私有 `main` 快进至 `ee5f551`。独立工作区合并为 `799692c`，鸿蒙分支合并点为 `9f644b4`，两个提交的文件树一致。合并涉及 56 个文件，无冲突。清理了上游 `docs/index.html` 的行尾空白。保留模块包 128 MiB 限制、画中画播放器绑定和 Go 的 `AppPlatform` 判断。依赖解析产生的根锁文件临时变动已还原。
+
+| 检查 | 结果 |
+| --- | --- |
+| Flutter 分析 | 153 条信息提示，无警告和错误 |
+| Flutter 测试 | 10 个文件共 110 项，107 项通过。3 项内置红果开关测试与 249 已知失败一致。本轮未重跑日历超时用例 |
+| Go 专项 | `go vet -tags=openharmony_compat ./core` 通过。榜单、平台、下载、播放等 11 项重跑全部通过。`TestPlaybackReopensUnreachableLoopback` 首次因重连前后地址相同失败，单独重复 20 次均通过，根因未确定 |
+| Go 全量 | 默认模式失败 15 项，鸿蒙兼容模式失败 18 项，两份失败清单均与 249 一致 |
+
+推送 `9f644b4432ea1c3168238d5f0e319aeb3c1dba56` 触发 [49512660048](https://github.com/RongleXie/guoapp/actions/runs/49512660048)。云端任务耗时 14 分 17 秒，完成打包、上传、版本判断和七份附件校验，自动发布 [ohos-v2.5.56+250-9f644b4](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.56%2B250-9f644b4)。标签指向构建提交，发布后为 Latest。中文说明与 `CHANGELOG.md` 的 250 小节一致，包含上游和鸿蒙提交、运行编号、构建时间、摘要与未签名提示。
+
+| 下载复核对象 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| Artifact `16866346842` 的 ZIP | 124052652 | `464b28d17acd0f870d8a4f772f978d2d9fb306d422ebe63699a7f107f0d27e24` |
+| `guoapp-release-unsigned.hap` | 124052278 | `f50e1e7fd305d839dedd36d3f1e598d9ed5831a04e7f91cf5d78d6ab20db5ce3` |
+
+本机下载远端清单时曾间歇失败，重试后 `tag_target`、`check_existing` 和 `verify_archive` 全部通过。七份附件均为 uploaded，Release 清单中的六条摘要与 GitHub 一致。下载的 Artifact ZIP 通过完整性及摘要检查，HAP 与两个来源的 `SHA256SUMS` 均相符。
+
+本机 SDK 复核 `com.ronglexie.guoapp` 的 `2.5.56+250` Release 包通过。16 个 ARM64 库的大小、摘要和直接依赖、20 项 Go 依赖及鸿蒙锁文件摘要与 `inventory.json` 一致。Go 核心提交与构建提交相同，`vcs.modified=false`。发布前后对照 240、248 和 249，三版的目标提交、发布时间、附件数量和 HAP 摘要均未改变。本轮未签名，未安装或进行真机验收。

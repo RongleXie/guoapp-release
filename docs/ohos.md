@@ -1,6 +1,6 @@
 # 糖果 HarmonyOS 开发与验收
 
-当前[同步基线](ohos-upstream-sync.md)为上游 `7b7582b`（2.5.55+249）。独立私有库 `RongleXie/guoapp` 的 `main` 保留上游历史，鸿蒙代码位于 `feat/ohos-poc`。上游只读，继承的 Actions 已关闭。249 已生成未签名 ARM64 Release HAP。详见[主机回归与真机进度](../.trellis/tasks/12-14-ohos-release/evidence.md)。
+当前[同步基线](ohos-upstream-sync.md)为上游 `ee5f551`（2.5.56+250）。独立私有库 `RongleXie/guoapp` 的 `main` 保留上游历史，鸿蒙代码位于 `feat/ohos-poc`。上游只读，继承的 Actions 已关闭。鸿蒙工作流已自动归档 [250 未签名 ARM64 HAP](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.56%2B250-9f644b4)。详见[历史包下载与复核](ohos-ci.md)和[主机回归与真机进度](../.trellis/tasks/12-14-ohos-release/evidence.md)。
 
 ## 从哪个目录开发和签名
 

@@ -1,6 +1,6 @@
 # 鸿蒙分支上游同步方案
 
-当前基线为上游 `7b7582b`（2.5.55+249）。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
+当前基线为上游 `ee5f551`（2.5.56+250）。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
 
 ## 1. 仓库结构
 
@@ -15,7 +15,7 @@
 
 ## 2. 同步频率
 
-- 小版本或文档更新攒两到四周批量同步。
+- 小版本或文档更新可每两到四周集中处理。需要逐版留档时，每个构建号都要单独合入和推送，确认本版 Release 发布成功后再推下一版。
 - 播放、下载、代理或数据存储的修复应尽快同步，并单独验证。
 - 鸿蒙无关的平台代码只记录差异，留待后续统一同步。
 - 每日自动合入会把鸿蒙平台判断和路径差异累积到构建阶段，处理成本高。
@@ -32,10 +32,21 @@ git fetch origin main feat/ohos-poc
 git rev-parse upstream/main main feat/ohos-poc origin/main origin/feat/ohos-poc
 ~~~
 
-检查目标提交的 `pubspec.yaml`。若上游已跨版本，请按构建号递增逐版操作，每版单独推送并确认归档。推送事件只为最终提交构建，跳过的中间版本不会自动补发。先将基线层快进到选定提交，并推送。
+一次推送只构建最终提交，跳过的中间版本不会自动补发。先列出版本变动，再用完整日志检查同一版本的后续修复。例如 250 在 `6ec3957` 提升版本号，这一轮选定的基线是包含后续修复的 `ee5f551`。核对目标版本后再快进基线。
 
 ~~~powershell
-$target = git rev-parse upstream/main
+git log --first-parent --oneline main..upstream/main -- pubspec.yaml
+git log --first-parent --oneline main..upstream/main
+$target = git rev-parse --verify --end-of-options "$(Read-Host '输入本轮选定的上游提交号')^{commit}"
+if ($LASTEXITCODE) { throw '找不到目标提交' }
+git merge-base --is-ancestor $target upstream/main
+if ($LASTEXITCODE) { throw '目标提交不在上游主线历史中' }
+git show "${target}:pubspec.yaml" | Select-String '^version:'
+~~~
+
+确认构建号正确后，在同一 PowerShell 窗口执行。
+
+~~~powershell
 git merge-base --is-ancestor main $target
 if ($LASTEXITCODE) { throw '基线存在分歧' }
 git update-ref refs/heads/main $target (git rev-parse main)
@@ -158,6 +169,7 @@ git push origin feat/ohos-poc
 | --- | --- | --- | --- | --- |
 | 2026-12-15 | `bebb81e`（2.5.54+248） | `4f9dd69` | `49478580680` 成功 | [248 原包补发](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.54%2B248-4f9dd69) |
 | 2026-12-15 | `7b7582b`（2.5.55+249） | `5217320` | `49491687088` 成功 | [249 原包补发](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.55%2B249-5217320) |
+| 2026-12-15 | `ee5f551`（2.5.56+250） | `9f644b4` | [49512660048](https://github.com/RongleXie/guoapp/actions/runs/49512660048) 成功 | [250 自动发布](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.56%2B250-9f644b4) |
 
 后续每次同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
 
