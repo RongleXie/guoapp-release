@@ -262,3 +262,18 @@ ZIP 摘要与 GitHub 记录一致，HAP 摘要与 `SHA256SUMS` 及构建日志�
 - 鸿蒙安全边界：`scripts/ohos/app/pubspec.lock` 的 `flutter_secure_storage` 为 10.3.4，且没有 OHOS 实现。当前鸿蒙启动流程不接 WebDAV 自动同步，设置页也隐藏 WebDAV 卡片，防止密码写入普通偏好或明文文件。Android、iOS、Windows、macOS、Linux 保留系统凭据库实现。
 - 本机 Flutter OHOS 3.35.7 无法解析 `google_mlkit_translation 0.15.1` 的 Flutter >=3.44 要求，因此未完成本地 Dart/Stage 编译。CI 推送运行 `49668359288` 在 `ubuntu-24.04` 准备作业 `runner_id=0`、零步骤失败。
 - 全平台客户端 Artifact 仍沿用提交 `65c1401` 的 Android、Windows、Linux、macOS 成功产物。当前提交没有匹配的 iOS Artifact，不能创建完整客户端 Release。独立 iOS 工作流运行 `49659858349` 使用 `macos-14`，同样零步骤取消。
+
+## 2026 年 12 月 16 日同步上游 2.5.60+254
+
+- 上游目标提交 ea188ce0fff538ac30911d6e59c8c0679f56c6ca，版本 2.5.60+254。独立同步树合并提交 20a9c9edaca2f7118fa8bcad92df94402d893353，已原子推送到私有 main 和 feat/ohos-poc。
+- 引入 WebDAV 同步、局域网换机迁移、同步信封冲突裁决、图片缓存分档和播放器更新。默认 Go 与 openharmony_compat 全量测试通过；归档脚本 8 项测试通过。
+- 鸿蒙安全边界：scripts/ohos/app/pubspec.lock 中 flutter_secure_storage 锁定 10.3.4，Stage 未包含 OHOS 凭据插件。本轮鸿蒙启动不接 WebDAV 自动同步，设置页隐藏 WebDAV 卡片，避免密码降级到普通偏好或明文文件。
+- 鸿蒙本地 Dart 验证未完成：可用 OHOS Flutter 为 3.35.7，低于 google_mlkit_translation 0.15.1 要求的 3.44；Pub cache 也缺少 flutter_lints 6.0.0。
+
+## 2026 年 12 月 16 日全客户端发布状态
+
+- 最新已完成多平台构建 Artifact 来自提交 65c140178b190783ee313c14ec4f4e481e4446e2，Android、Windows、Linux、macOS、Android mapping 和模拟器冒烟 Artifact 均未过期。Flutter 四分片、Go、签名核验、四个平台构建及 Android 模拟器冒烟全部通过。该提交早于 254，不能代表 254。
+- 上游 iOS Artifact 属于提交 3c61988，与当前目标提交不同，未复用。
+- iOS 单独工作流运行 49656699982、49658616239、49659550197、49659858349 全部在 runner 分配前零步骤失败或取消。
+- 多平台准备作业 49650451775、49652100202、49654558099、49655583288 均显示 runner_id=0、无 runner 名称、无步骤。GitHub Actions 权限启用正常，但 Ubuntu/macOS 托管 runner 均无法分配。
+- 当前没有已发布的全客户端 Release。现有成功 Artifact 继续保留，不用错误版本的 iOS 包补齐。
