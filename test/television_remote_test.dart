@@ -251,6 +251,8 @@ void main() {
       await tester.pump();
       expect(FocusManager.instance.primaryFocus, isNot(same(before)));
       await tester.pump(const Duration(seconds: 3));
+      // 形态切换后新挂载封面会新建 200ms 节流定时器，耗尽它再结束。
+      await tester.pump(const Duration(milliseconds: 200));
     },
     // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
     timeout: const Timeout(Duration(seconds: 90)),
