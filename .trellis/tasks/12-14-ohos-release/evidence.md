@@ -255,3 +255,10 @@ ZIP 摘要与 GitHub 记录一致，HAP 摘要与 `SHA256SUMS` 及构建日志�
 - 多平台仅预检运行 `49603151374` 成功，目标标签为 `app-pre-v2.5.59-253-3f10ae7188c61a54d6dec5f17dc751d65a49315e`，没有实际构建或发布。
 - 私有库没有 Android 正式签名 Secrets 和仓库变量，因此本轮不发布正式多平台包。配置正式签名后可对同一提交单独运行正式发布。
 - 公开上游已升至 2.5.60+254 的 `ea188ce`，包含 WebDAV 同步和 75 个文件变化，需另开同步轮次，不能与本轮 253 构建混用。
+## 2026 年 12 月 16 日同步上游 2.5.60+254
+
+- 上游目标提交为 `ea188ce0fff538ac30911d6e59c8c0679f56c6ca`，版本 `2.5.60+254`。独立同步工作树合并提交为 `20a9c9edaca2f7118fa8bcad92df94402d893353`，已原子推送到私有 `main` 和 `feat/ohos-poc`。
+- 本轮引入 WebDAV 云同步、局域网换机迁移、同步信封校验、冲突裁决、图片缓存分档、榜单缓存和播放器调整。Go 默认模式与 `openharmony_compat` 模式全量测试均通过，归档脚本 8 项测试通过。
+- 鸿蒙安全边界：`scripts/ohos/app/pubspec.lock` 的 `flutter_secure_storage` 为 10.3.4，且没有 OHOS 实现。当前鸿蒙启动流程不接 WebDAV 自动同步，设置页也隐藏 WebDAV 卡片，防止密码写入普通偏好或明文文件。Android、iOS、Windows、macOS、Linux 保留系统凭据库实现。
+- 本机 Flutter OHOS 3.35.7 无法解析 `google_mlkit_translation 0.15.1` 的 Flutter >=3.44 要求，因此未完成本地 Dart/Stage 编译。CI 推送运行 `49668359288` 在 `ubuntu-24.04` 准备作业 `runner_id=0`、零步骤失败。
+- 全平台客户端 Artifact 仍沿用提交 `65c1401` 的 Android、Windows、Linux、macOS 成功产物。当前提交没有匹配的 iOS Artifact，不能创建完整客户端 Release。独立 iOS 工作流运行 `49659858349` 使用 `macos-14`，同样零步骤取消。
