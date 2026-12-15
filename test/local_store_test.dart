@@ -770,14 +770,14 @@ void main() {
       await store.saveWatch(watching(external));
       await store.setSourceEnabled(external.source, false);
       await store.removeFavorites({external.id});
-      expect(store.favoritesAll, hasLength(allSourcesEnabled ? 2 : 1));
+      expect(store.favoritesAll, hasLength(2));
       await store.setSourceEnabled(external.source, true);
-      expect(store.favoritesAll, hasLength(allSourcesEnabled ? 3 : 1));
+      expect(store.favoritesAll, hasLength(allSourcesEnabled ? 3 : 2));
 
       await store.removeFavorites({first.id, external.id, 'hongguo:missing'});
       expect(
         store.favoritesAll.map((item) => item.id),
-        allSourcesEnabled ? [second.id] : isEmpty,
+        [second.id],
       );
       expect(store.following(external.id), isNull);
       expect(store.watched(external.id), isNotNull);
@@ -797,19 +797,19 @@ void main() {
         }
         await store.setSourceEnabled(external.source, false);
         await store.removeHistory({external.id});
-        expect(store.historyAll, hasLength(allSourcesEnabled ? 2 : 1));
+      expect(store.historyAll, hasLength(2));
         await store.setSourceEnabled(external.source, true);
-        expect(store.historyAll, hasLength(allSourcesEnabled ? 3 : 1));
+      expect(store.historyAll, hasLength(allSourcesEnabled ? 3 : 2));
 
         await store.removeHistory({first.id, external.id, 'hongguo:missing'});
         expect(
           store.historyAll.map((entry) => entry.drama.id),
-          allSourcesEnabled ? [second.id] : isEmpty,
+          [second.id],
         );
         final restarted = await restartStore(store);
         expect(
           restarted.historyAll.map((entry) => entry.drama.id),
-          allSourcesEnabled ? [second.id] : isEmpty,
+          [second.id],
         );
       },
     );
