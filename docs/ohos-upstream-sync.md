@@ -1,6 +1,6 @@
 # 鸿蒙分支上游同步方案
 
-当前已发布基线为上游 `de8af3a`（2.5.59+253），鸿蒙分支已合入同版本后续修复至 `40606ea`，私有镜像 `main` 同步到该提交。公开上游已继续推进，下一轮合并需人工审阅。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
+当前已发布基线为上游 `de8af3a`（2.5.59+253），鸿蒙分支已合入同版本后续修复至 `7d3dc7d`，私有镜像 `main` 同步到该提交。公开上游已升至 2.5.60+254，下一轮合并需人工审阅。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
 
 ## 1. 仓库结构
 
@@ -174,7 +174,7 @@ git push origin feat/ohos-poc
 | 2026-12-15 | `b021cfb`（2.5.58+252） | `af79d99` | [49544600418](https://github.com/RongleXie/guoapp/actions/runs/49544600418) 成功 | [252 自动发布](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.58%2B252-af79d99) |
 | 2026-12-15 | `de8af3a`（2.5.59+253） | `5026c43` | [49551854463](https://github.com/RongleXie/guoapp/actions/runs/49551854463) 成功 | [253 自动发布](https://github.com/RongleXie/guoapp/releases/tag/ohos-v2.5.59%2B253-5026c43) |
 
-253 发布后同版本五笔修复已合入至 `40606ea`，属于后续提交，不替代原 253 标签。公开上游继续推进后需另开同步轮次。后续每次同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
+253 发布后同版本后续修复已合入至 `7d3dc7d`，属于后续提交，不替代原 253 标签。该提交同版构建仅上传一天期 Artifact，没有创建新 Release。公开上游已升至 2.5.60+254，需另开同步轮次。后续每次同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
 
 ## 6. 发版关系
 
