@@ -292,6 +292,11 @@ func nativeDramaCategory(drama Drama) string {
 }
 
 func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) {
+	return newNativeEngineWithDownloads(directory, cache, downloads, newNativeDownloads)
+}
+
+func newNativeEngineWithDownloads(directory, cache, downloads string,
+	createDownloads func(*nativeEngine) *nativeDownloads) (*nativeEngine, error) {
 	if !filepath.IsAbs(directory) {
 		return nil, errors.New("应用数据目录无效")
 	}
@@ -334,23 +339,22 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	router.mihomo = engine.mihomo().proxyURL
 	d.loadModules()
 	engine.loadResourceSettings()
-	engine.mihomoAutoStart()
 	engine.covers = newNativeCoverCache(cache, d)
 	var initGroup sync.WaitGroup
-	initGroup.Add(3)
-	safeGo("init-ranking-cache", func() {
-		defer initGroup.Done()
-		d.loadRankingCache()
-	})
-	safeGo("init-catalog-cache", func() {
-		defer initGroup.Done()
-		engine.loadCatalogCache()
-	})
-	safeGo("init-downloads", func() {
-		defer initGroup.Done()
-		engine.downloads = newNativeDownloads(engine)
+	// 等后台任务恢复并记录 panic 后再检查初始化结果。
+	initTask := func(name string, fn func()) {
+		initGroup.Go(func() { runBackground(name, fn) })
+	}
+	initTask("init-ranking-cache", d.loadRankingCache)
+	initTask("init-catalog-cache", engine.loadCatalogCache)
+	initTask("init-downloads", func() {
+		engine.downloads = createDownloads(engine)
 	})
 	initGroup.Wait()
+	if engine.downloads == nil {
+		return nil, errors.New("下载管理器初始化失败，请重新打开应用")
+	}
+	engine.mihomoAutoStart()
 	safeGo("cover-scan", engine.covers.scan)
 	return engine, nil
 }

@@ -606,6 +606,21 @@ func TestCatvodRefreshLoopbackTokenHeals(t *testing.T) {
 	}
 }
 
+func TestTransformCatvodSpiderCRLF(t *testing.T) {
+	script := "import { Spider } from 'catvod';\nexport { Spider as default };\n"
+	want, err := transformCatvodSpider(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := transformCatvodSpider(strings.ReplaceAll(script, "\n", "\r\n"))
+	if err != nil || got != want || !strings.Contains(got, "__catvodExports.default = Spider;") {
+		t.Fatalf("CRLF transform = %q, %v, want %q", got, err, want)
+	}
+	if _, err := transformCatvodSpider("import x from './other.js';\r\n"); err == nil {
+		t.Fatal("external imports must still be rejected")
+	}
+}
+
 // 本地脚本编辑后刷新生效：prepare 对回环/file:// api 不走
 // 脚本缓存（只比 api 地址会命中旧代码），静默刷新不吃
 // .catvod-checked 节流；远程 api 仍走缓存。重装保留刷新
@@ -721,8 +736,12 @@ func TestPrepareCatvodLocalScriptSkipsCacheAndThrottle(t *testing.T) {
 		strings.Replace(catvodTestSpider, "演示剧", "文件版剧", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fileAPI := "file://" + scriptPath
-	fileConfig := "file://" + filepath.Join(filepath.Dir(scriptPath), "config.json")
+	_, base, ok := catvodLocalConfigPath(filepath.Join(filepath.Dir(scriptPath), "config.json"))
+	if !ok {
+		t.Fatal("local config path not recognized")
+	}
+	fileAPI := resolveCatvodRelative(base, "./demo.js")
+	fileConfig := base.String()
 	writeInstalled(fileConfig, fileAPI)
 	prepareInstall(fmt.Sprintf(
 		`{"key":"demo","name":"演示站","type":3,"api":%q,"configUrl":%q,`+

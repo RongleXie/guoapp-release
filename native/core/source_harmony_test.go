@@ -76,8 +76,21 @@ func TestHarmonySourceRoundTrip(t *testing.T) {
 	if !init.Standalone {
 		t.Fatal("expected standalone engine")
 	}
+	// 模块仅声明域名。只在隔离引擎的测试传输层将它映射到本机服务。
+	const fixtureHost = "ohosfixture.example.com"
+	nativeState.Lock()
+	client := nativeState.engine.downloader.client
+	nativeState.Unlock()
+	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme != "http" || r.URL.Host != fixtureHost {
+			return nil, fmt.Errorf("unexpected fixture URL: %s", r.URL)
+		}
+		local := r.Clone(r.Context())
+		local.URL.Host = origin.Listener.Addr().String()
+		return origin.Client().Transport.RoundTrip(local)
+	})
 	file := testModulePackage(t, "", map[string]string{
-		moduleManifest: `{"id":"ohosfixture","name":"本地样例","runtime":"js","api":1,"version":"1.0.0","adult":false,"hosts":["127.0.0.1"],"capabilities":["search"]}`,
+		moduleManifest: fmt.Sprintf(`{"id":"ohosfixture","name":"本地样例","runtime":"js","api":1,"version":"1.0.0","adult":false,"hosts":[%q],"capabilities":["search"]}`, fixtureHost),
 		moduleEntry: fmt.Sprintf(`
 const origin = %q;
 function get(path) { return JSON.parse(host.fetch({url:origin + path}).body); }
@@ -91,7 +104,7 @@ module.exports = {
    return {drama:drama(row),chapters:[{id:host.chapterId(id,String(row.episode)), source:host.source,currentEpisode:row.episode,title:"第一集"}]};
  },
  resolveMedia(task) { return {url:origin+"/video/"+task.chapter.currentEpisode+".mp4",quality:720}; }
-};`, origin.URL),
+};`, "http://"+fixtureHost),
 	})
 	var preview nativeModuleInfo
 	harmonyRequest(t, nativeInput{Action: "prepareModule", File: file}, &preview)
@@ -157,8 +170,8 @@ module.exports = {
 	if err != nil || address.Hostname() != "127.0.0.1" || address.Host == origin.Listener.Addr().String() || plan.Session == "" || plan.Quality != 720 || plan.Local {
 		t.Fatal("invalid loopback playback plan")
 	}
-	client := http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(plan.URL)
+	player := http.Client{Timeout: 5 * time.Second}
+	resp, err := player.Get(plan.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

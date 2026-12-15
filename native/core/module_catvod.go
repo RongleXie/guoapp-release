@@ -93,6 +93,8 @@ var (
 // import {...} from "catvod" 改为从 shim 取值，export default 改为赋值。
 // 变换后仍有外部 import 说明是多文件爬虫，安装阶段直接报错。
 func transformCatvodSpider(code string) (string, error) {
+	// 内嵌和外部脚本都可能使用 CRLF，行尾的 \r 会阻止 import/export 匹配。
+	code = strings.ReplaceAll(code, "\r\n", "\n")
 	// FongMi 内置库以 assets:// 引入（如 crypto-js），shim 已提供等价全局
 	// （CryptoJS/req），副作用 import 直接去掉，具名/默认 import 绑到全局。
 	code = catvodAssetsImport.ReplaceAllStringFunc(code, func(line string) string {
@@ -984,6 +986,15 @@ func resolveCatvodRelative(base *url.URL, ref string) string {
 	return text
 }
 
+// file:///C:/... 的路径多一个前导斜杠，仅在本机识别盘符时移除。
+func catvodFilePath(path string) string {
+	if len(path) > 3 && path[0] == '/' && path[2] == ':' && path[3] == '/' &&
+		filepath.VolumeName(path[1:]) != "" {
+		path = path[1:]
+	}
+	return filepath.FromSlash(path)
+}
+
 // resolveCatvodExtValue 解析 ext 里单个字符串值：本地基准返回
 // 文件系统绝对路径（爬虫 init 后可直接 open），远程基准返回 URL。
 func resolveCatvodExtValue(base *url.URL, text string) string {
@@ -991,7 +1002,7 @@ func resolveCatvodExtValue(base *url.URL, text string) string {
 	if base != nil && base.Scheme == "file" &&
 		strings.HasPrefix(resolved, "file://") {
 		if parsed, err := url.Parse(resolved); err == nil {
-			return parsed.Path
+			return catvodFilePath(parsed.Path)
 		}
 	}
 	return resolved
@@ -1064,11 +1075,7 @@ func resolveCatvodLocalRef(base *url.URL, reference string) (catvodLocalRef, boo
 		!strings.HasPrefix(text, "file://") {
 		return catvodLocalRef{}, false
 	}
-	configPath := base.Path
-	if len(configPath) > 2 && configPath[2] == ':' {
-		configPath = configPath[1:]
-	}
-	configPath = filepath.Clean(filepath.FromSlash(configPath))
+	configPath := filepath.Clean(catvodFilePath(base.Path))
 	// 查询串/锚点不属于文件路径（./py/甲.py?v=1 仍是那个文件）。
 	refPath, _, _ := strings.Cut(text, "?")
 	refPath, _, _ = strings.Cut(refPath, "#")
@@ -1078,11 +1085,7 @@ func resolveCatvodLocalRef(base *url.URL, reference string) (catvodLocalRef, boo
 		if err != nil || parsed.Path == "" {
 			return catvodLocalRef{}, false
 		}
-		resolved = parsed.Path
-		if len(resolved) > 2 && resolved[2] == ':' {
-			resolved = resolved[1:]
-		}
-		resolved = filepath.Clean(filepath.FromSlash(resolved))
+		resolved = filepath.Clean(catvodFilePath(parsed.Path))
 	} else {
 		refPath = strings.ReplaceAll(refPath, "\\", "/")
 		if decoded, err := url.PathUnescape(refPath); err == nil {
@@ -1709,11 +1712,7 @@ func catvodLocalConfigPath(address string) (string, *url.URL, bool) {
 		if err != nil || parsed.Path == "" {
 			return "", nil, false
 		}
-		path = parsed.Path
-		// Windows file:///C:/... 去掉盘符前斜杠。
-		if len(path) > 2 && path[2] == ':' {
-			path = path[1:]
-		}
+		path = catvodFilePath(parsed.Path)
 	} else if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "./") ||
 		strings.HasPrefix(text, "../") ||
 		strings.HasPrefix(text, ".\\") || strings.HasPrefix(text, "..\\") ||
@@ -1737,7 +1736,12 @@ func catvodLocalConfigPath(address string) (string, *url.URL, bool) {
 	if err != nil {
 		return "", nil, false
 	}
-	base := &url.URL{Scheme: "file", Path: filepath.ToSlash(absolute)}
+	// 盘符路径用 file:///C:/...，否则重新解析 URL 时 C: 会变成主机名。
+	urlPath := filepath.ToSlash(absolute)
+	if len(urlPath) > 1 && urlPath[1] == ':' {
+		urlPath = "/" + urlPath
+	}
+	base := &url.URL{Scheme: "file", Path: urlPath}
 	return absolute, base, true
 }
 
