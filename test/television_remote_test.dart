@@ -331,18 +331,12 @@ void main() {
     await tester.pump();
     expect(FocusManager.instance.primaryFocus, isNot(same(initial)));
     // 焦点落到新剧胶囊后，遥控确认键切榜（不用鼠标点）。
-    // 胶囊外套 FocusRing（canRequestFocus=false），取最近的
-    // 可聚焦 Focus 祖先；节点必须从该 Focus 的 State 取，
-    // Focus.of(该元素) 拿到的是父级节点、焦点落错地方。
-    final chipFocusFinder = find.ancestor(
-      of: find.text('新剧'),
-      matching: find.byWidgetPredicate(
-        (widget) => widget is Focus && widget.canRequestFocus,
-      ),
+    // 从标签往上找 InkWell 的焦点，不取外层 FocusRing 的节点。
+    final chipFocus = Focus.of(
+      tester.element(find.text('新剧')),
+      createDependency: false,
     );
-    expect(chipFocusFinder, findsWidgets);
-    final chipFocus =
-        tester.state<FocusState>(chipFocusFinder.first).focusNode;
+    expect(chipFocus.canRequestFocus, isTrue);
     chipFocus.requestFocus();
     await tester.pump();
     expect(chipFocus.hasPrimaryFocus, isTrue);

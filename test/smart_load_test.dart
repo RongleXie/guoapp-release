@@ -78,9 +78,11 @@ void main() {
 
     final site = sites.first.toCatvodSite(root.path);
     expect(site.type, 3);
-    expect(site.api, startsWith('file://'));
-    expect(site.api, contains('%E4%B9%99%E7%AB%99.py'));
-    expect(site.raw['configUrl'], contains(smartLoadConfigName));
+    expect(Uri.parse(site.api), File('${root.path}/py/乙站.py').uri);
+    expect(
+      Uri.parse(site.raw['configUrl'] as String),
+      File('${root.path}/$smartLoadConfigName').uri,
+    );
     expect(site.raw['searchable'], 1);
     expect(site.raw['filterable'], 1);
   });
@@ -271,19 +273,13 @@ void main() {
     }
 
     // py/a-b.py 与 py/a/b.py 派生 key 同为 smart-py-a-b；
-    // py/A.py 与 py/a.py key 不同但 id 大小写归一后相同；
+    // py/C-d.py 与 py/c/d.py 在 Windows 也能共存，key 不同但 id 大小写归一后相同；
     // py/a.b.py 与 py/a-b.py id 标点归一后相同。
     write('py/a-b.py');
     write('py/a/b.py');
-    write('py/A.py');
-    write('py/a.py');
+    write('py/C-d.py');
+    write('py/c/d.py');
     write('py/a.b.py');
-    if (!File('${root.path}/py/A.py').existsSync() ||
-        File('${root.path}/py/A.py').path ==
-            File('${root.path}/py/a.py').path) {
-      markTestSkipped('case-insensitive filesystem');
-      return;
-    }
     final sites = scanSmartLoadDirectory(root);
     expect(sites, hasLength(5));
     expect(sites.map((site) => site.key).toSet(), hasLength(5));
@@ -295,6 +291,8 @@ void main() {
     final byPath = {for (final site in sites) site.relativePath: site};
     expect(byPath['py/a-b.py']!.key, 'smart-py-a-b');
     expect(byPath['py/a/b.py']!.key, startsWith('smart-py-a-b-'));
+    expect(byPath['py/C-d.py']!.key, 'smart-py-C-d');
+    expect(byPath['py/c/d.py']!.key, startsWith('smart-py-c-d-'));
     // 重扫结果稳定，key 不漂移。
     expect(
       scanSmartLoadDirectory(root).map((site) => site.key),

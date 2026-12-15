@@ -36,17 +36,28 @@ jobs:
           git -C "$FLUTTER_ROOT" checkout -q -b oh-3.50.0-preview "$revision"
           git -C "$FLUTTER_ROOT" tag 3.50.0 "$revision"
           flutter --version
-          flutter pub get
+          # Use the HarmonyOS dependency graph in an isolated host-test copy.
+          target="$RUNNER_TEMP/app"
+          mkdir -p "$target/packages"
+          cp -R scripts/ohos/app/{pubspec.yaml,pubspec.lock,file_picker,ffmpeg} "$target/"
+          cp -R packages/{shared_preferences_windows,media_kit_libs_windows_video} "$target/packages/"
+          cp -R lib test assets analysis_options.yaml "$target/"
+          cp -R scripts/ohos/app/test/. "$target/test/"
+          grep '^version: ' pubspec.yaml >> "$target/pubspec.yaml"
+          cd "$target"
+          GIT_LFS_SKIP_SMUDGE=1 flutter pub get --enforce-lockfile
       - name: Analyze application and tests
+        working-directory: ${{ runner.temp }}/app
         run: flutter analyze --no-pub --no-fatal-infos lib test
       - name: Run host tests
         if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/app
         env:
           FULL: ${{ inputs.full }}
         run: |
           files=()
           if [[ "$FULL" != true ]]; then
-            files=(test/{local_store,core_bridge,incognito_browse,smart_load,cache_clear,calendar_page,playback_session,search_hot_words,television_remote,episode_grid}_test.dart)
+            files=(test/{local_store,core_bridge,incognito_browse,smart_load,cache_clear,calendar_page,playback_session,search_hot_words,television_remote,episode_grid,ohos_picker}_test.dart)
             if [[ -f test/app_device_test.dart ]]; then
               files+=(test/app_device_test.dart)
             fi

@@ -466,18 +466,29 @@ void main() {
       expect(restarted.preferences.getString('plugin_secret'), 'stays-local');
     });
 
-    test('source switches survive a round trip', () async {
+    test('the built-in source stays on in normal mode', () async {
+      final store = await _open();
+      await expectLater(
+        store.setSourceEnabled('hongguo', false),
+        throwsStateError,
+      );
+      expect(store.sourceEnabled('hongguo'), isTrue);
+    });
+
+    test('external source switches survive a round trip', () async {
       installSourceFixture();
       final store = await _open();
-      await store.setSourceEnabled('hongguo', false);
+      await store.setSourceEnabled('guipian', false);
       final backup = jsonDecode(await store.exportBackup()) as Map;
-      expect(backup['sourceSwitches'], {'hongguo': false});
+      expect(backup['sourceSwitches'], {'guipian': false});
 
-      await store.setSourceEnabled('hongguo', true);
+      await store.setSourceEnabled('guipian', true);
+      expect(store.sourceEnabled('guipian'), isTrue);
       await store.importBackup(jsonEncode(backup));
 
       final restarted = await restartStore(store);
-      expect(restarted.sourceEnabled('hongguo'), isFalse);
+      expect(restarted.sourceEnabled('guipian'), isFalse);
+      expect(restarted.sourceEnabled('hongguo'), isTrue);
     });
 
     test(
@@ -736,22 +747,24 @@ void main() {
     });
 
     test('unfollowing skips switched-off sources and keeps them', () async {
-      final store = await _open();
-      final third = drama('3', title: '第三部');
-      for (final item in [first, second, third]) {
+      installSourceFixture();
+      final store = await _open({'transformed': true, 'configLoaded': true});
+      final external = drama('3', source: 'guipian', title: '第三部');
+      for (final item in [first, second, external]) {
         await store.toggleFavorite(item);
       }
-      await store.saveWatch(watching(first));
-      await store.setSourceEnabled('hongguo', false);
-      await store.removeFavorites({first.id});
-      await store.setSourceEnabled('hongguo', true);
-      expect(store.favorites, hasLength(3));
+      await store.saveWatch(watching(external));
+      await store.setSourceEnabled(external.source, false);
+      await store.removeFavorites({external.id});
+      expect(store.favoritesAll, hasLength(2));
+      await store.setSourceEnabled(external.source, true);
+      expect(store.favoritesAll, hasLength(3));
 
-      await store.removeFavorites({first.id, third.id, 'hongguo:missing'});
-      expect(store.favorites.map((item) => item.id), [second.id]);
-      expect(store.following(first.id), isNull);
-      expect(store.watched(first.id), isNotNull);
-      expect((await restartStore(store)).favorites.single.id, second.id);
+      await store.removeFavorites({first.id, external.id, 'hongguo:missing'});
+      expect(store.favoritesAll.map((item) => item.id), [second.id]);
+      expect(store.following(external.id), isNull);
+      expect(store.watched(external.id), isNotNull);
+      expect((await restartStore(store)).favoritesAll.single.id, second.id);
     });
   });
 
@@ -759,19 +772,22 @@ void main() {
     test(
       'removing entries skips switched-off sources and keeps them',
       () async {
-        final store = await _open();
-        final third = drama('3', title: '第三部');
-        for (final item in [first, second, third]) {
+        installSourceFixture();
+        final store = await _open({'transformed': true, 'configLoaded': true});
+        final external = drama('3', source: 'guipian', title: '第三部');
+        for (final item in [first, second, external]) {
           await store.saveWatch(watching(item));
         }
-        await store.setSourceEnabled('hongguo', false);
-        await store.removeHistory({first.id});
-        await store.setSourceEnabled('hongguo', true);
-        expect(store.history, hasLength(3));
+        await store.setSourceEnabled(external.source, false);
+        await store.removeHistory({external.id});
+        expect(store.historyAll, hasLength(2));
+        await store.setSourceEnabled(external.source, true);
+        expect(store.historyAll, hasLength(3));
 
-        await store.removeHistory({first.id, third.id, 'hongguo:missing'});
-        expect(store.history.map((entry) => entry.drama.id), [second.id]);
-        expect((await restartStore(store)).history.single.drama.id, second.id);
+        await store.removeHistory({first.id, external.id, 'hongguo:missing'});
+        expect(store.historyAll.map((entry) => entry.drama.id), [second.id]);
+        final restarted = await restartStore(store);
+        expect(restarted.historyAll.single.drama.id, second.id);
       },
     );
 

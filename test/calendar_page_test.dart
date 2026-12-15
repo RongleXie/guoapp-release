@@ -181,12 +181,15 @@ Widget _app(
   child: MaterialApp(home: CalendarPage(store: store)),
 );
 
-/// 内容左右滑切段：fling 后等分页落定 + 胶囊滚入动画。
-Future<void> _swipePage(WidgetTester tester, double dx) async {
-  await tester.fling(find.byType(PageView), Offset(dx, 0), 1000);
+/// 在页面内横拖超过半屏，每次只切一段，逐帧推进分页与胶囊动画。
+Future<void> _swipePage(WidgetTester tester, {bool right = false}) async {
+  final page = tester.getRect(find.byType(PageView));
+  final dx = page.width * (right ? .7 : -.7);
+  await tester.dragFrom(page.center.translate(-dx / 2, 0), Offset(dx, 0));
   await tester.pump();
-  await tester.pump(const Duration(milliseconds: 650));
-  await tester.pump();
+  for (var frame = 0; frame < 10; frame++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
 }
 
 Future<void> _settle(WidgetTester tester) async {
@@ -195,8 +198,13 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
 }
 
+// IconButton 的选中与未选中图标可能同时在树中，只点击按钮本身。
+Finder get _refreshButton => find.byWidgetPredicate(
+  (widget) => widget is IconButton && widget.tooltip == '刷新',
+);
+
 Future<void> _refresh(WidgetTester tester) async {
-  await tester.tap(find.byIcon(Icons.refresh_rounded));
+  await tester.tap(_refreshButton);
   await _settle(tester);
 }
 
@@ -284,7 +292,7 @@ void main() {
 
     repository.mode = _Mode.empty;
     repository.gate = Completer<void>();
-    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.tap(_refreshButton);
     await tester.pump();
 
     // 刷新中：胶囊和旧列表都在，只多一条刷新指示。
@@ -294,7 +302,7 @@ void main() {
     final callsDuring = repository.catalogCalls;
     expect(callsDuring, greaterThan(callsBefore));
 
-    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.tap(_refreshButton);
     await tester.pump();
     expect(repository.catalogCalls, callsDuring);
 
@@ -418,7 +426,7 @@ void main() {
 
     repository.mode = _Mode.empty;
     repository.gate = Completer<void>();
-    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.tap(_refreshButton);
     await tester.pump();
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
 
@@ -448,7 +456,7 @@ void main() {
     // 旧实现 acquire 无截止、占槽不回收，下一轮刷新在分类
     // 任务处永久排队，_busy 永不复位，本用例会挂满超时。
     repository.gate = Completer<void>();
-    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.tap(_refreshButton);
     await tester.pump();
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     await tester.pump(const Duration(seconds: 21));
@@ -528,7 +536,8 @@ void main() {
     expect(find.text('即将上线 1 部').hitTestable(), findsOneWidget);
 
     // 左右滑切段，胶囊选中态跟随。
-    await _swipePage(tester, 500);
+    await _swipePage(tester, right: true);
+    expect(find.text('近7天上新 3 部').hitTestable(), findsOneWidget);
     expect(find.text('昨日真人甲').hitTestable(), findsOneWidget);
     final weekChip = tester.widget<ChoiceChip>(
       find.ancestor(
@@ -538,10 +547,10 @@ void main() {
     );
     expect(weekChip.selected, isTrue);
 
-    await _swipePage(tester, -500);
+    await _swipePage(tester);
     expect(find.text('未来真人甲').hitTestable(), findsOneWidget);
     // 末段再左滑不越界、不崩。
-    await _swipePage(tester, -500);
+    await _swipePage(tester);
     expect(find.text('未来真人甲').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   },
@@ -578,7 +587,7 @@ void main() {
     expect(tester.takeException(), isNull);
 
     // 同步后仍可滑切到近7天。
-    await _swipePage(tester, -500);
+    await _swipePage(tester);
     expect(find.text('昨日真人甲').hitTestable(), findsOneWidget);
   },
     // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
@@ -605,7 +614,7 @@ void main() {
 
     // 今日 -> 近7天 -> 近14天 -> 即将上线 -> 我的追剧。
     for (var i = 0; i < 4; i++) {
-      await _swipePage(tester, -500);
+      await _swipePage(tester);
     }
     expect(find.text('追剧 1 部').hitTestable(), findsOneWidget);
     final chipCenter = tester.getCenter(find.text('我的追剧 · 1'));

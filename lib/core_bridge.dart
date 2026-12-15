@@ -2129,7 +2129,7 @@ class NativeRepository extends AppRepository {
         // 与 preload 同走 Go 流代理（distance=0 不叠同集预取）：
         // 直链给播放器会绕过模块代理/mihomo 与播放头统一处理，
         // 且触发 Exo 整集预缓存双路拉流闪退，见 _proxySpiderPlan。
-        return _proxySpiderPlan(
+        return await _proxySpiderPlan(
           drama,
           await _androidSpiders.resolve(drama, episode),
         );
@@ -2394,7 +2394,7 @@ class NativeRepository extends AppRepository {
       if (_androidSpiders.isAndroidSource(drama.source)) {
         _authorize(drama.source);
         // 同 resolve：经 Go 流代理，不直链给播放器。
-        return _proxySpiderPlan(
+        return await _proxySpiderPlan(
           drama,
           await _androidSpiders.resolve(drama, episode),
         );
