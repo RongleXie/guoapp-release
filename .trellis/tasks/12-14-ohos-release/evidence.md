@@ -169,5 +169,25 @@ HDC 曾连接 ARM64 手机 SUP-AL90，系统 7.0.0.111，API 26。使用单包�
 
 ## 2026 年 12 月 15 日上游 2.5.54+248 同步
 
-基线层已快进到上游 `ebb81e（2.5.54+248）。鸿蒙分支通过独立同步分支合并，冲突只出现在 lib/local_store.dart 和
-ative/core/module_catvod.go。最近搜索写入保留鸿蒙队列修复，平台判断继续使用 AppPlatform 并删除未用的 untime 导入。go vet -tags=openharmony_compat ./core、Dart 分析（仅信息级提示）和鸿蒙核心初始化及下载测试通过。默认 Go 全量测试与上游在 Windows 上的路径、Python 本地脚本和单飞用例同源失败，已在上游干净副本复现，不是本次合并引入。TestHarmonySourceRoundTrip 因上游禁止模块声明本机地址而失败，保留正式安全规则，待测试服务改用可声明域名后单独适配。云端 HAP 构建和真机验收待合并推送后执行，版本以该次构建的包内清单为准。
+基线为上游 `bebb81e`，鸿蒙合并点为 `4f9dd69`。`lib/local_store.dart` 保留最近搜索队列写入修复，`native/core/module_catvod.go` 继续使用 `AppPlatform` 并删除未使用的 `runtime` 导入。Go 静态检查、Dart 分析、核心初始化及下载测试通过。Windows 路径、CatVod 脚本和 Mihomo 单飞用例在上游复现。`TestHarmonySourceRoundTrip` 因模块声明本机 IP 失败，保留正式校验。云端运行 `49478580680` 成功生成 123994942 字节的未签名 HAP，真机验收待完成。
+
+## 2026 年 12 月 15 日上游 2.5.55+249 同步
+
+本轮锁定 `7b7582b`，私有 `main` 从 `bebb81e` 快进 4 笔。独立工作区合并为 `dab7e97`，鸿蒙分支合并点为 `5217320`。共 46 个文件，涵盖红果 1.0.14 两级榜单、日历刷新、界面调整和 0.01 倍速步进。无冲突，画中画仍传递播放器，两个锁文件均保持不变。验包期间上游已推进至 250，后续提交留给下一轮。
+
+| 检查 | 结果 |
+| --- | --- |
+| Flutter 分析 | 153 条信息提示，无警告和错误 |
+| Flutter 测试 | 7 个文件共 98 项，87 项通过。核心桥接、剧集数据流、剧集合并、榜单和播放偏好五个文件全部通过 |
+| 存储、日历 | 3 项测试尝试关闭内置红果，另有 3 项日历测试各超时 10 分钟，随后停止余下 5 项。干净上游 `7b7582b` 复现 3 项存储失败和首项日历超时，其余两项超时未独立复验 |
+| Go 专项 | `go vet -tags=openharmony_compat ./core` 通过。平台、初始化、MP4/HLS 下载、离线播放、回环重连和预加载等专项通过 |
+| Go 全量 | 默认模式失败 15 项，干净上游复现相同 15 项。鸿蒙兼容模式失败 18 项，多出的两个 Python 站点支持断言及 `TestHarmonySourceRoundTrip` 在 248 鸿蒙分支复现。保留平台限制及模块地址校验 |
+
+云端运行 `49491687088` 由 `5217320` 的推送触发，构建成功。只上传未签名 HAP 和摘要，跳过创建 Release。未执行真机安装、升级或播放验收。
+
+| 下载复核对象 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| Artifact `16855459549` 的 ZIP | 124033940 | `bf1fb0e6a8e8d92a6df41edefc1c2a1c81164245cba26e7c7a84b3716ff34ca0` |
+| `guoapp-release-unsigned.hap` | 124033566 | `6a05605545c699e8ace3e7d92d572013eacbec9ab3e5a32a9fc0b2238ed80f43` |
+
+ZIP 摘要与 GitHub 记录一致，HAP 摘要与 `SHA256SUMS` 及构建日志一致。以本机 SDK 复核 `com.ronglexie.guoapp` 的 `2.5.55+249` Release 包，ZIP 完整性、16 个 ARM64 库及依赖、Go 与 MPV 导出、插件和通道均通过。Go 核心的 `vcs.revision` 为 `5217320e4dc4a5a632072258e4282af31a38caa4`，`vcs.modified=false`，标签为 `netgo,openharmony_compat`。
