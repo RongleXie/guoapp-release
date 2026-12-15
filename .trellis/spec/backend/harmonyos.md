@@ -9,6 +9,7 @@
 ## 2. 接口
 
 - 云端执行 `bash scripts/ci_ohos.sh`，最后调用 `python3 -B scripts/build_ohos.py --release --offline`。按[下载说明](../../../docs/ohos-ci.md)获取产物。默认分支未包含该工作流时，用 `gh run rerun <run-id> -R RongleXie/guoapp` 重跑原提交。
+手动触发 `workflow_dispatch` 并勾选 `publish_release=true` 时，工作流在构建后调用 `scripts/ohos_release.py` 生成候选清单，再用 runner 自带的 `gh release create` 创建正式 Release。标签由根 `pubspec.yaml` 的版本和七位短提交号组成，附件包括未签名 HAP、`SHA256SUMS`、`inventory.json` 和四份许可文件。普通 push 与未勾选的手动构建不会创建 Release。
 
 - `python -B scripts/build_ohos.py [--offline] [--release] [--check] [--keep-stage]` 构建正式入口，`scripts/build_ohos_poc.py [--keep-stage]` 构建 FFI 验证包，`scripts/build_ohos_media_probe.py [--offline] [--check] [--keep-stage]` 构建媒体对照包。
 - 验证包使用 `package_hap(..., product=False, mode='debug')`，保留全量 ARM64 检查，跳过正式应用专属插件、通道与权限检查。
