@@ -162,9 +162,15 @@ class _BackGestureState extends State<_BackGesture>
 
   @override
   void handleUpdateBackGestureProgress(PredictiveBackEvent backEvent) {
-    if (_active && !_committed) {
-      _progress.value = backEvent.progress.clamp(0.0, 1.0);
-    }
+    if (!_active || _committed) return;
+    // 单一重建路径：只写进度控制器，由 build 里的
+    // AnimatedBuilder 监听通知重建转场层。手势回调里再
+    // setState 会让 _BackGesture 整层跟着每帧重建一遍，
+    // 与 AnimatedBuilder 的通知叠加掉帧。AnimatedBuilder
+    // 在 build 中位置/类型恒定，路由转场重建时 State 与
+    // 监听都保留，不存在监听落旧 State 的问题；_active/
+    // _committed/_edge 这类低频状态变化才走 setState。
+    _progress.value = backEvent.progress.clamp(0.0, 1.0);
   }
 
   @override
@@ -218,22 +224,27 @@ class _BackGestureState extends State<_BackGesture>
   Widget build(BuildContext context) => IgnorePointer(
     // 预览/退场期间不接点击，免得另一根手指点中正在退出的页。
     ignoring: _active,
-    child: _BackGestureTransition(
-      progress: _progress,
-      edge: _edge,
-      fadeFrom: _committed ? _commitFrom : null,
+    child: AnimatedBuilder(
+      animation: _progress,
+      builder: (context, child) => _BackGestureTransition(
+        progress: _progress.value,
+        edge: _edge,
+        fadeFrom: _committed ? _commitFrom : null,
+        child: child!,
+      ),
       child: _active ? widget.rawChild : widget.child,
     ),
   );
 }
 
-class _BackGestureTransition extends AnimatedWidget {
+class _BackGestureTransition extends StatelessWidget {
   const _BackGestureTransition({
-    required Animation<double> progress,
+    required this.progress,
     required this.edge,
     this.fadeFrom,
     required this.child,
-  }) : super(listenable: progress);
+  });
+  final double progress;
   final SwipeEdge edge;
 
   /// 提交返回时的起始进度；非空表示正在退场，按剩余行程淡出。
@@ -242,7 +253,7 @@ class _BackGestureTransition extends AnimatedWidget {
 
   @override
   Widget build(BuildContext context) {
-    final progress = (listenable as Animation<double>).value.clamp(0.0, 1.0);
+    final progress = this.progress.clamp(0.0, 1.0);
     final width = MediaQuery.sizeOf(context).width;
     final shift = (width / 20 - 8) * progress;
     Widget page = Transform.translate(

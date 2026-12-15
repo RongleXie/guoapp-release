@@ -475,6 +475,18 @@ void main() {
       expect(store.sourceEnabled('hongguo'), isTrue);
     });
 
+    test('the built-in source switch survives a transformed round trip', () async {
+      installSourceFixture();
+      final store = await _open({'transformed': true});
+      await store.setSourceEnabled('hongguo', false);
+      final backup = jsonDecode(await store.exportBackup()) as Map;
+      expect(backup['sourceSwitches'], {'hongguo': false});
+      await store.setSourceEnabled('hongguo', true);
+      expect(store.sourceEnabled('hongguo'), isTrue);
+      await store.importBackup(jsonEncode(backup));
+      expect((await restartStore(store)).sourceEnabled('hongguo'), isFalse);
+    });
+
     test('external source switches survive a round trip', () async {
       installSourceFixture();
       final store = await _open();
@@ -496,10 +508,12 @@ void main() {
       () async {
         installSourceFixture();
         final store = await _open();
-        final original = [for (final site in SourceSite.values) site.id];
+        // 排序作用于全部站源（含本版本不可用的），用 allValues
+        // 断言，ONLY_HONGGUO 版 values 只剩红果也不能假红。
+        final original = [for (final site in SourceSite.allValues) site.id];
         await store.setSourceOrder(['guipian', 'hongguo']);
         expect(
-          [for (final site in SourceSite.values) site.id],
+          [for (final site in SourceSite.allValues) site.id],
           [
             'guipian',
             'hongguo',
@@ -516,7 +530,7 @@ void main() {
 
         final restarted = await restartStore(store);
         expect(restarted.sourceOrder, ['hongguo', 'guipian']);
-        expect(SourceSite.values.take(2).map((site) => site.id), [
+        expect(SourceSite.allValues.take(2).map((site) => site.id), [
           'hongguo',
           'guipian',
         ]);

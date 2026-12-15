@@ -74,8 +74,12 @@ Future<void> _settle(WidgetTester tester) async {
 /// 内容左右滑切榜：fling 后等分页落定 + 胶囊滚入动画。
 Future<void> _swipePage(WidgetTester tester, double dx) async {
   await tester.fling(find.byType(PageView), Offset(dx, 0), 1000);
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 650));
+  // PageScrollPhysics 弹簧落定是渐近的，单帧跳 650ms 时页码
+  // 可能还没贴齐目标页（邻页文字仍在屏外不可命中）；分帧泵
+  // 足够时长等弹簧真正停稳再断言。
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
   await tester.pump();
 }
 
@@ -237,6 +241,62 @@ void main() {
     expect(find.text('全部收藏榜第1名').hitTestable(), findsOneWidget);
     final chipCenter = tester.getCenter(find.text('收藏榜'));
     expect(chipCenter.dx, inInclusiveRange(0, 360));
+    expect(tester.takeException(), isNull);
+  },
+    // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets('切组跳页与连点胶囊后守卫不残留，手指滑切照常', (tester) async {
+    final repository = _RankingRepository()
+      ..boardList = [
+        _board('all', '全部', '热播'),
+        _board('all', '全部', '新剧'),
+        _board('all', '全部', '热搜'),
+        _board('human', '真人', '热播'),
+        _board('human', '真人', '新剧'),
+        _board('human', '真人', '热搜'),
+      ];
+    final store = await openStore();
+    await tester.pumpWidget(_app(repository, store));
+    await _settle(tester);
+    expect(find.text('全部热播第1名').hitTestable(), findsOneWidget);
+
+    // 连点胶囊：滑向热搜中途改点热播，旧一轮 animate 的
+    // 完成释放不能清掉新一轮守卫，最终停在热播。
+    await tester.tap(find.text('热搜'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('热播'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump();
+    expect(find.text('全部热播第1名').hitTestable(), findsOneWidget);
+    expect(
+      repository.requests.where((r) => r.contains(':新剧|')),
+      isEmpty,
+      reason: '途经榜不应被误拉',
+    );
+
+    // 点到末榜后切组停同名热搜：分页已在目标页，jump
+    // 不触发 onPageChanged，守卫也必须按时释放。
+    await tester.tap(find.text('热搜'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump();
+    expect(find.text('全部热搜第1名').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('真人'));
+    await _settle(tester);
+    expect(find.text('真人热搜第1名').hitTestable(), findsOneWidget);
+
+    // 跳页后手指右滑照常切到新剧，守卫没有卡住滑切。
+    await _swipePage(tester, 500);
+    expect(find.text('真人新剧第1名').hitTestable(), findsOneWidget);
+    // 切回全部组停同名新剧，再左滑到热搜。
+    await tester.tap(find.text('全部'));
+    await _settle(tester);
+    expect(find.text('全部新剧第1名').hitTestable(), findsOneWidget);
+    await _swipePage(tester, -500);
+    expect(find.text('全部热搜第1名').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   },
     // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。

@@ -78,6 +78,7 @@ void main() {
 
     final site = sites.first.toCatvodSite(root.path);
     expect(site.type, 3);
+    // file URI 会对中文路径编码，按完整的本机文件 URI 比对。
     expect(Uri.parse(site.api), File('${root.path}/py/乙站.py').uri);
     expect(
       Uri.parse(site.raw['configUrl'] as String),

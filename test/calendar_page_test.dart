@@ -187,9 +187,10 @@ Future<void> _swipePage(WidgetTester tester, {bool right = false}) async {
   final dx = page.width * (right ? .7 : -.7);
   await tester.dragFrom(page.center.translate(-dx / 2, 0), Offset(dx, 0));
   await tester.pump();
-  for (var frame = 0; frame < 10; frame++) {
+  for (var frame = 0; frame < 20; frame++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
+  await tester.pump();
 }
 
 Future<void> _settle(WidgetTester tester) async {
@@ -199,9 +200,7 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 // IconButton 的选中与未选中图标可能同时在树中，只点击按钮本身。
-Finder get _refreshButton => find.byWidgetPredicate(
-  (widget) => widget is IconButton && widget.tooltip == '刷新',
-);
+Finder get _refreshButton => find.byTooltip('刷新');
 
 Future<void> _refresh(WidgetTester tester) async {
   await tester.tap(_refreshButton);
@@ -463,6 +462,10 @@ void main() {
     await tester.pump();
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.text('今日新剧甲'), findsOneWidget);
+    // 首轮 5 页 + 挂死轮占槽 4 页；排队的第 5 页在截止后
+    // 拿到转交槽位也必须直接放弃、不新发挂死请求（否则它
+    // 的超时定时器悬空到测试结束，timersPending 断言红）。
+    expect(repository.catalogCalls, 9);
 
     // 站源恢复（新请求不再挂死）后 force 刷新必须能拿到槽
     // 并完成，而不是被上一轮泄漏的槽位永久堵住。
@@ -619,6 +622,53 @@ void main() {
     expect(find.text('追剧 1 部').hitTestable(), findsOneWidget);
     final chipCenter = tester.getCenter(find.text('我的追剧 · 1'));
     expect(chipCenter.dx, inInclusiveRange(0, 360));
+    expect(tester.takeException(), isNull);
+  },
+    // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets('连点胶囊后守卫不残留，手指滑切照常', (tester) async {
+    final repository = _CalendarRepository()
+      ..pageOneItems = [
+        _entry('t1', '今日真人甲'),
+        _entry('y1', '昨日真人甲', offset: -1),
+        _entry('d1', '十天前真人甲', offset: -10),
+        _entry('f1', '未来真人甲', offset: 3),
+      ];
+    final store = await openStore();
+    await tester.pumpWidget(_app(repository, store));
+    await _settle(tester);
+    expect(find.text('今日真人甲').hitTestable(), findsOneWidget);
+
+    // 连点胶囊：滑向即将上线中途改点今日上新，旧一轮
+    // animate 的完成释放不能清掉新一轮守卫，最终停在今日。
+    await tester.tap(find.text('即将上线 · 1'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('今日上新 · 1'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump();
+    expect(find.text('今日真人甲').hitTestable(), findsOneWidget);
+
+    // 再点到末段落定后手指右滑照常切到近14天，守卫没有
+    // 卡住滑切（到达回调不清守卫、靠发起方释放也不残留）。
+    await tester.tap(find.text('即将上线 · 1'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump();
+    expect(find.text('未来真人甲').hitTestable(), findsOneWidget);
+    await _swipePage(tester, right: true);
+    expect(find.text('十天前真人甲').hitTestable(), findsOneWidget);
+    final fortnightChip = tester.widget<ChoiceChip>(
+      find.ancestor(
+        of: find.text('近14天 · 3'),
+        matching: find.byType(ChoiceChip),
+      ),
+    );
+    expect(fortnightChip.selected, isTrue);
+    await _swipePage(tester);
+    expect(find.text('未来真人甲').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   },
     // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
