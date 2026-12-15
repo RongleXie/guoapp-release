@@ -53,7 +53,7 @@ jobs:
     if: >-
       github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
       github.ref == 'refs/heads/feat/ohos-poc'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
       should_build: ${{ steps.plan.outputs.should_build }}
@@ -480,7 +480,7 @@ jobs:
   ios:
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.platforms == 'all'
-    runs-on: macos-14
+    runs-on: macos-13
     timeout-minutes: 60
     env:
       PACKAGE_VERSION_SUFFIX: ${{ needs.prepare.outputs.suffix }}
