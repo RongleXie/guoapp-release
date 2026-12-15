@@ -65,7 +65,7 @@ Write-Output $hap
 
 ## 重跑与排错
 
-默认分支 `main` 保留上游版本，尚未包含本工作流。手动重建已有提交请在原运行记录选择 Re-run all jobs，或执行 `gh run rerun $runId -R $repo`。重跑使用原提交。需要打包新代码时，将相关变更推送到鸿蒙分支。
+私有库默认分支已设为 `feat/ohos-poc`，`main` 仍原样保留上游版本。每日定时任务因此运行在鸿蒙分支，并可通过 Actions 页面手动触发。手动重建已有提交请在原运行记录选择 Re-run all jobs，或执行 `gh run rerun $runId -R $repo`。重跑使用原提交。需要打包新代码时，将相关变更推送到鸿蒙分支。
 
 运行失败时执行 `gh run view $runId -R $repo --log-failed`。依次检查工具链下载、Git LFS、Pub 锁文件、Go 交叉编译、Hvigor 与包校验。下载内容校验失败时保留校验条件，核对依赖来源和版本。私有库的构建使用账户 Actions 额度。
 
@@ -75,7 +75,15 @@ Write-Output $hap
 
 ## 手动发布 Release
 
-1. 在支持手动触发的仓库中，选择 `feat/ohos-poc`，勾选 `publish_release`。`release_notes` 填写可选补充文字。默认分支没有该工作流时，界面可能不提供手动入口，重跑 push 也不能切换为手动发布。
+1. 在支持手动触发的仓库中，选择 `feat/ohos-poc`，勾选 `publish_release`。`release_notes` 填写可选补充文字。请确认选择的是默认分支 `feat/ohos-poc`；从 `main` 手动运行时不会找到鸿蒙发布工作流。
 2. 工作流从根 `pubspec.yaml` 读取版本，标签形如 `ohos-v2.5.54+248-4f9dd69`。同名标签指向不同提交、孤立标签或附件不完整时先核实记录，禁止覆盖原有文件。
 3. Release 附件包括未签名 HAP、`SHA256SUMS`、`inventory.json` 和四份许可文件。`inventory.json` 记录 Go 核心提交、ARM64 库摘要、锁文件摘要和未验签状态。
 4. 下载附件核对 `SHA256SUMS` 后在本机签名，再用同一附件验签。不要直接把未签名 HAP 当成可安装的正式包分发。
+
+## 每日巡检与云回归
+
+- `HarmonyOS upstream check` 每天北京时间 09:17 只读核对公开上游、私有 `main`、鸿蒙分支和连续 Release 归档。发现待处理项时只写任务摘要并给出警告，不合并、不推送。
+- `Sync upstream` 与 `Sync hongguo module` 已启用并改为只读核对，分别比较两个公开上游历史和红果模块清单，不写回 `main`，不执行模块代码。
+- `HarmonyOS Flutter checks` 可手动运行。默认运行重点文件，`full=true` 运行全量测试。环境会复制 `scripts/ohos/app` 的独立锁定依赖和鸿蒙专用测试，并追加根工程版本号。
+- 多平台 `Build app packages` 已启用。定时预发布和手动发布均按完整提交生成独立标签，校验完整附件与摘要后才发布，不再覆盖滚动预发布，也不会把鸿蒙 Release 设为 Latest。
+- Apple 与 Linux libmpv 依赖构建保留手动触发。勾选发布时只上传新资产，不覆盖已有附件。
