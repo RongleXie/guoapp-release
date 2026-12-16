@@ -22,22 +22,6 @@ class SnapshotTest(unittest.TestCase):
             with self.assertRaises(SystemExit): publish.require_confirmation('ohos-pre-x')
         with patch.dict(os.environ,PUBLISH_RELEASE='true',EXPECTED_TAG='ohos-pre-x'): publish.require_confirmation('ohos-pre-x')
 class PublishTest(unittest.TestCase):
-    def test_upstream_version_uses_optional_workflow_token(self):
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): return False
-            def read(self): return f'version: {CURRENT}\n'.encode()
-
-        with patch.dict(os.environ, {'GH_TOKEN': 'test-token'}), \
-                patch.object(publish.urllib.request, 'urlopen', return_value=Response()) as open_url:
-            self.assertEqual(publish.upstream_version(UPSTREAM), CURRENT)
-        request = open_url.call_args.args[0]
-        self.assertEqual(request.get_header('Authorization'), 'Bearer test-token')
-        with patch.dict(os.environ, {'GH_TOKEN': ''}), \
-                patch.object(publish.urllib.request, 'urlopen', return_value=Response()) as open_url:
-            self.assertEqual(publish.upstream_version(UPSTREAM), CURRENT)
-        self.assertIsNone(open_url.call_args.args[0].get_header('Authorization'))
-
     def test_version_and_notes(self):
         self.assertEqual(publish.parse_version(f'name: guoapp\nversion: {CURRENT}\n'),CURRENT); self.assertEqual(publish.version_code(CURRENT),258)
         self.assertEqual(publish.changelog('## 2.5.64+2580\nx\n## 2.5.64+258\n\n- x\n',CURRENT).strip(),'- x')

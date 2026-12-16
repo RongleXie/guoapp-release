@@ -186,6 +186,7 @@ abstract final class RemoteSwitch {
   static Future<RemoteSwitchVerdict> check({
     required String currentVersion,
     RemoteSwitchFetcher? fetcher,
+    List<String>? sources,
     SharedPreferences? preferences,
     DateTime? now,
   }) async {
@@ -194,7 +195,7 @@ abstract final class RemoteSwitch {
     final stamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final verdicts = <RemoteSwitchVerdict>[];
     final pending = <Future<void>>[
-      for (final url in urls)
+      for (final url in sources ?? urls)
         () async {
           try {
             // 时间戳查询串绕 CDN 旧缓存，停用/恢复尽快生效。
