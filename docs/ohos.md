@@ -1,6 +1,6 @@
 # 糖果 HarmonyOS 开发与验收
 
-当前同步基线为上游 `7468f00`（2.5.61+255），鸿蒙合并提交 `e03b49c`。私有 `main` 镜像上游原样，鸿蒙代码在默认分支 `feat/ohos-poc`。鸿蒙上暂不显示 WebDAV 配置，因 Stage 锁文件没有 OHOS 安全凭据插件，不能安全保存 WebDAV 密码。独立私有库 `RongleXie/guoapp` 的默认分支为 `feat/ohos-poc`，`main` 保留上游原样。九个工作流已启用，其中同步与巡检任务只读。已归档 240、248、249、250、251、252、253 七个未签名 ARM64 HAP，255 尚未完成鸿蒙构建验收。客户端全平台 Release 仍未创建，iOS 缺少匹配当前提交的 Artifact。详见[历史包下载与复核](ohos-ci.md)和[主机回归与真机进度](../.trellis/tasks/12-14-ohos-release/evidence.md)。
+当前同步基线为上游 `2058bc9`（2.5.63+257），鸿蒙合并提交 `5b39b05`。私有 `main` 镜像上游原样，鸿蒙代码在默认分支 `feat/ohos-poc`。鸿蒙上暂不显示 WebDAV 配置，因 Stage 锁文件没有 OHOS 安全凭据插件，不能安全保存 WebDAV 密码。独立私有库 `RongleXie/guoapp` 的默认分支为 `feat/ohos-poc`，`main` 保留上游原样。九个工作流已启用，其中同步与巡检任务只读。已归档 240、248、249、250、251、252、253 七个未签名 ARM64 HAP，257 尚未完成云端构建验收。客户端全平台 Release 仍未创建，iOS 缺少匹配当前提交的 Artifact。详见[历史包下载与复核](ohos-ci.md)和[主机回归与真机进度](../.trellis/tasks/12-14-ohos-release/evidence.md)。
 
 ## 从哪个目录开发和签名
 

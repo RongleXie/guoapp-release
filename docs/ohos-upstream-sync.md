@@ -1,6 +1,6 @@
 # 鸿蒙分支上游同步方案
 
-当前已同步基线为上游 `7468f00`（2.5.61+255），鸿蒙分支提交 `e03b49c`。私有镜像 `main` 保持上游原样。后续每轮从此基线记录提交号并保留逐版验证。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
+当前已同步基线为上游 `2058bc9`（2.5.63+257），鸿蒙分支提交 `5b39b05`。私有镜像 `main` 保持上游原样。后续每轮从此基线记录提交号并保留逐版验证。同一版本可能有多笔后续修复，每轮同步都要记录选定的提交号。详见[历次验收记录](../.trellis/tasks/12-14-ohos-release/evidence.md)和[构建、发布与历史包下载](ohos-ci.md)。
 
 ## 1. 仓库结构
 
@@ -179,6 +179,9 @@ git push origin feat/ohos-poc
 | 2026-12-16 | 7468f00（2.5.61+255） | e03b49c | [49672614201](https://github.com/RongleXie/guoapp/actions/runs/49672614201) runner 未分配 | 尚无 255 鸿蒙 Release |
 
 255 合入后需要云端重新构建、验包和检查 Release。客户端四个平台 Artifact 仍来自 65c1401，不能代表 255。独立 iOS 工作流和 Ubuntu/macOS 作业当前均在 runner 分配前失败，完整客户端 Release 待 runner 恢复后继续。
+| 2026-12-16 | 2058bc9（2.5.63+257） | 5b39b05 | [49689890399](https://github.com/RongleXie/guoapp/actions/runs/49689890399) runner 未分配 | 尚无 257 鸿蒙 Release |
+
+257 合入后需要云端重新构建、验包和检查 Release。客户端四个平台 Artifact 仍来自 65c1401，不能代表 257。独立 iOS 工作流和 Ubuntu/macOS 作业当前均在 runner 分配前失败，完整客户端 Release 待 Actions 额度或运行器恢复后继续。
 
 后续每轮同步在本表新增一行，并同步更新 `docs/ohos.md` 的基线说明和证据记录。
 
