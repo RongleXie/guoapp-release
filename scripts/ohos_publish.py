@@ -39,9 +39,14 @@ def git(*args):
 
 
 def upstream_version(commit):
-    # Public read, no installation token is forwarded to the source repository.
+    # Use the workflow token for GitHub API rate limits. It is scoped to the
+    # public read needed here and is never forwarded to the source repository.
     url = f'https://api.github.com/repos/{UPSTREAM}/contents/pubspec.yaml?ref={commit}'
-    request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github.raw+json'})
+    headers = {'Accept': 'application/vnd.github.raw+json'}
+    token = os.environ.get('GH_TOKEN', '').strip()
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=45) as response:
         return parse_version(response.read().decode('utf-8'))
 
