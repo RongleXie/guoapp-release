@@ -67,7 +67,7 @@ Write-Output $hap
 
 私有库默认分支已设为 `feat/ohos-poc`，`main` 仍原样保留上游版本。每日定时任务因此运行在鸿蒙分支，并可通过 Actions 页面手动触发。手动重建已有提交请在原运行记录选择 Re-run all jobs，或执行 `gh run rerun $runId -R $repo`。重跑使用原提交。需要打包新代码时，将相关变更推送到鸿蒙分支。
 
-运行失败时执行 `gh run view $runId -R $repo --log-failed`。依次检查工具链下载、Git LFS、Pub 锁文件、Go 交叉编译、Hvigor 与包校验。下载内容校验失败时保留校验条件，核对依赖来源和版本。私有库的构建使用账户 Actions 额度。
+运行失败时执行 `gh run view $runId -R $repo --log-failed`。依次检查工具链下载、Git LFS、Pub 锁文件、Go 交叉编译、Hvigor 与包校验。下载内容校验失败时保留校验条件，核对依赖来源和版本。私有库的构建使用账户 Actions 额度。Actions 月度额度耗尽后，GitHub 会在作业开始前返回 runner_id=0 且无步骤，不能通过重复重跑恢复；应等待计费周期重置或增加额度，并避免继续触发构建。
 
 ## 发布范围
 
