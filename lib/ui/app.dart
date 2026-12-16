@@ -1,0 +1,778 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+import '../app_build.dart';
+import '../app_device.dart';
+import '../app_flavor.dart';
+import '../app_language.dart';
+import '../background_downloads.dart';
+import '../background_playback.dart';
+import '../content_translation.dart';
+import '../core_bridge.dart';
+import '../local_store.dart';
+import '../models.dart';
+import '../remote/remote_server.dart';
+import '../theme_color.dart';
+import '../window_title_bar.dart';
+import 'app_scope.dart';
+import 'cover_blur.dart';
+import 'detail/detail_page.dart';
+import 'device_registration.dart';
+import 'player/player_input.dart';
+import 'shell/app_shell.dart';
+import 'terms_page.dart';
+import 'theme/app_theme.dart';
+import 'theme/motion.dart';
+import 'theme/system_color.dart';
+import 'v3/v3_tokens.dart';
+import 'users/unlock_page.dart';
+import 'widgets/focus_ring.dart';
+
+/// 纯遥控确认键：DPAD_CENTER 映射为 select，手柄 A 为
+/// gameButtonA。键盘/触摸设备产生不了这两个键，任何安卓
+/// 设备上出现都证明是遥控环境。
+@visibleForTesting
+bool remoteConfirmKey(LogicalKeyboardKey key) =>
+    key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.gameButtonA;
+
+final _arrowKeys = {
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+};
+
+/// 部分盒子/蓝牙遥控的 OK 发的是 ENTER（66）或小键盘回车
+/// （160），不是 DPAD_CENTER——电视播放页的确认键集合一直
+/// 含 enter/numpadEnter，自救漏掉它们，这类盒子误判平板后
+/// 按 OK 永远切不回电视形态。但回车也是键盘键，必须加
+/// 环境门槛（见 [remoteRescueKey]），不能无条件算遥控。
+final _enterKeys = {LogicalKeyboardKey.enter, LogicalKeyboardKey.numpadEnter};
+
+/// 无触摸横屏大屏 = 盒子/投影的形态特征：手机/平板都有
+/// 触摸屏，外接键盘按回车/方向键不会满足。尺寸门槛取
+/// 640×360：720p 盒子密度 2 时逻辑尺寸只有 640×360，
+/// 旧门槛 900×500 把这类盒子挡在自救外。
+bool _remoteEnvironment({
+  required bool touchscreen,
+  required Size logicalSize,
+}) =>
+    !touchscreen &&
+    logicalSize.width > logicalSize.height &&
+    logicalSize.width >= 640 &&
+    logicalSize.height >= 360;
+
+/// 是否该键证明当前是遥控环境、需要从误判形态切回电视形态：
+/// 纯遥控确认键在任何安卓设备上都算；回车/方向键只在
+/// 无触摸横屏大屏（盒子）上算，且文本框聚焦时不算——
+/// 正在打字按回车是提交、按方向键是移光标，不能把
+/// 输入中的人切去电视形态。
+@visibleForTesting
+bool remoteRescueKey(
+  LogicalKeyboardKey key, {
+  required bool touchscreen,
+  required Size logicalSize,
+  bool textFieldFocused = false,
+}) {
+  if (remoteConfirmKey(key)) return true;
+  if (textFieldFocused) return false;
+  if (!_arrowKeys.contains(key) && !_enterKeys.contains(key)) return false;
+  return _remoteEnvironment(touchscreen: touchscreen, logicalSize: logicalSize);
+}
+
+final _focusKeys = {
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.enter,
+  LogicalKeyboardKey.numpadEnter,
+  LogicalKeyboardKey.space,
+  LogicalKeyboardKey.select,
+  LogicalKeyboardKey.gameButtonA,
+};
+
+/// 非电视形态是否吞掉焦点键：手机（触摸）与 PC（鼠标键盘）
+/// 吞掉，避免焦点环乱跳、方向键抢滚动；安卓平板形态不吞——
+/// 盒子误判成平板时遥控方向键/确认键至少能走焦点，不至于
+/// 完全触发不了只能插鼠标。无触摸横屏大屏（盒子）即使
+/// 误判成手机形态也不吞，自救切形态前遥控键先能走焦点。
+/// 电视形态永不吞。
+@visibleForTesting
+bool shouldBlockFocusKey({
+  required bool television,
+  required bool desktop,
+  required FormFactor? formFactor,
+  required LogicalKeyboardKey key,
+  required bool textFieldFocused,
+  required bool keyboardControls,
+  Size logicalSize = Size.zero,
+  bool touchscreen = true,
+}) {
+  if (television) return false;
+  if (key == LogicalKeyboardKey.tab) return true;
+  if (!_focusKeys.contains(key)) return false;
+  if (textFieldFocused || keyboardControls) return false;
+  if (!desktop &&
+      _remoteEnvironment(touchscreen: touchscreen, logicalSize: logicalSize)) {
+    return false;
+  }
+  // 自动形态（formFactor 为 null）的大屏安卓实际是平板形态，
+  // 同样放行，否则盒子自动判定下遥控还是被吞。
+  final pad =
+      formFactor == FormFactor.pad ||
+      (formFactor == null && logicalSize.shortestSide >= 600);
+  if (!desktop && pad) return false;
+  return true;
+}
+
+class DuanjuApp extends StatefulWidget {
+  const DuanjuApp({
+    super.key,
+    required this.repository,
+    this.store,
+    this.bootstrapError,
+    this.onRetry,
+    this.television = false,
+    // 与 AppDevice 同口径：默认 false = 未知，不默认有触摸，
+    // 否则探不到设备信息时遥控自救方向键判据被堵死。
+    this.touchscreen = false,
+    this.version = '',
+  });
+  final AppRepository repository;
+  final LocalStore? store;
+  final String? bootstrapError;
+  final VoidCallback? onRetry;
+  final bool television;
+  final bool touchscreen;
+  final String version;
+
+  @override
+  State<DuanjuApp> createState() => _DuanjuAppState();
+}
+
+class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
+  final _navigator = GlobalKey<NavigatorState>();
+  final _traversalPolicy = ReadingOrderTraversalPolicy(
+    requestFocusCallback: revealFocus,
+  );
+  GlobalKey<AppShellState>? _shell;
+  int? _shellEpoch;
+  Color? _systemColor;
+  int? _profileEpoch;
+  var _television = false;
+  var _phone = false;
+
+  /// 遥控自救：盒子被误判成平板/手机形态时，用户按下遥控
+  /// 确认键（或无触摸横屏大屏上按回车/方向键）即证明这是
+  /// 遥控环境，切回电视形态并持久化，不让他对着鼠标界面发呆。
+  var _remoteRescued = false;
+  FormFactor? _formFactor;
+  (Color, bool, bool, bool)? _themeKey;
+  CoverBlur? _coverBlur;
+  (bool, int)? _coverBlurKey;
+  late (ThemeData, ThemeData) _themes;
+  final _backgroundPlayback = BackgroundPlaybackController();
+  String? _syncedLanguage;
+  DateTime? _lastEscapePopAt;
+  (String, int)? _syncedIncognito;
+  bool? _syncedTranslating;
+  bool? _syncedHighlightTelevision;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    FocusManager.instance
+      ..addEarlyKeyEventHandler(_blockKeyboardFocus)
+      ..addEarlyKeyEventHandler(_leaveTextField)
+      ..addEarlyKeyEventHandler(_scrollPage)
+      ..addLateKeyEventHandler(_escape);
+    _loadSystemColor();
+  }
+
+  @override
+  void dispose() {
+    _backgroundPlayback.dispose();
+    FocusManager.instance
+      ..removeEarlyKeyEventHandler(_blockKeyboardFocus)
+      ..removeEarlyKeyEventHandler(_leaveTextField)
+      ..removeEarlyKeyEventHandler(_scrollPage)
+      ..removeLateKeyEventHandler(_escape);
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _backgroundPlayback.syncAppLifecycle(state);
+    if (state == AppLifecycleState.resumed) {
+      _loadSystemColor();
+    }
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) => setState(() {});
+
+  void _rebuildAll() {
+    void rebuild(Element element) {
+      element.markNeedsBuild();
+      element.visitChildren(rebuild);
+    }
+
+    if (mounted) (context as Element).visitChildren(rebuild);
+  }
+
+  Future<void> _loadSystemColor() async {
+    final color = await readSystemColor();
+    if (mounted && color != _systemColor) {
+      setState(() => _systemColor = color);
+    }
+  }
+
+  KeyEventResult _blockKeyboardFocus(KeyEvent event) {
+    if (PlayerKeyClaim.isClaimed(event)) return KeyEventResult.handled;
+    if (_television) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (event is KeyDownEvent && _rescueRemote(key)) {
+      // 自救的这一下只负责切形态，不顺带触发当前焦点，
+      // 切完初始焦点落在顶栏，下一键起遥控全通。
+      return KeyEventResult.handled;
+    }
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    return shouldBlockFocusKey(
+          television: _television,
+          desktop: desktopPlatform,
+          formFactor: _formFactor,
+          key: key,
+          textFieldFocused: focusedTextField() != null,
+          keyboardControls: keyboardControlsFocused(event),
+          logicalSize: view == null
+              ? Size.zero
+              : view.physicalSize / view.devicePixelRatio,
+          touchscreen: widget.touchscreen,
+        )
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  bool _rescueRemote(LogicalKeyboardKey key) {
+    if (desktopPlatform || isTelevisionFlavor || widget.television) {
+      return false;
+    }
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    final size = view == null
+        ? Size.zero
+        : view.physicalSize / view.devicePixelRatio;
+    if (!remoteRescueKey(
+      key,
+      touchscreen: widget.touchscreen,
+      logicalSize: size,
+      textFieldFocused: focusedTextField() != null,
+    )) {
+      return false;
+    }
+    // 内存先行：先置自救标记，形态判据直接读它（见 build 的
+    // displayMode 覆盖），不依赖落盘完成、也不读 store 的
+    // 旧 displayMode 决定要不要持久化——旧值可能是上次
+    // 落盘失败/同步来的 pad，读它会跳过这次持久化，
+    // 下次启动又误判。setDisplayMode 本身同步改内存再
+    // 排队落盘，这里无条件调用保证存档最终一致；
+    // 落盘失败本会话仍靠 _remoteRescued 保持电视形态。
+    _remoteRescued = true;
+    final store = widget.store;
+    if (store != null) {
+      unawaited(store.setDisplayMode('television').catchError((_) {}));
+    }
+    if (mounted) setState(() {});
+    return true;
+  }
+
+  KeyEventResult _leaveTextField(KeyEvent event) {
+    if (!_television || event is KeyUpEvent) return KeyEventResult.ignored;
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null ||
+        focusedTextField() == null ||
+        textFieldKeepsKey(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp => TraversalDirection.up,
+      LogicalKeyboardKey.arrowDown => TraversalDirection.down,
+      LogicalKeyboardKey.arrowLeft => TraversalDirection.left,
+      LogicalKeyboardKey.arrowRight => TraversalDirection.right,
+      _ => null,
+    };
+    return direction != null && focus.focusInDirection(direction)
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  KeyEventResult _scrollPage(KeyEvent event) {
+    final key = event.logicalKey;
+    final keyboard = HardwareKeyboard.instance;
+    if (_television ||
+        PlayerKeyClaim.isClaimed(event) ||
+        event is KeyUpEvent ||
+        (key != LogicalKeyboardKey.pageUp &&
+            key != LogicalKeyboardKey.pageDown) ||
+        keyboard.isShiftPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed ||
+        keyboardControlsFocused(event) ||
+        (focusedTextField()?.widget.maxLines ?? 1) != 1) {
+      return KeyEventResult.ignored;
+    }
+    final position = _centerScrollPosition();
+    if (position == null) return KeyEventResult.ignored;
+    final forward =
+        (key == LogicalKeyboardKey.pageDown) !=
+        (position.axisDirection == AxisDirection.up);
+    final step = 0.8 * position.viewportDimension * (forward ? 1 : -1);
+    position.moveTo(
+      (position.pixels + step).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+      duration: Motion.short,
+      curve: Motion.standard,
+    );
+    return KeyEventResult.handled;
+  }
+
+  static ScrollPosition? _centerScrollPosition() {
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    if (view == null) return null;
+    final result = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(
+      result,
+      view.physicalSize.center(Offset.zero) / view.devicePixelRatio,
+      view.viewId,
+    );
+    for (final entry in result.path) {
+      if (entry.target
+          case RenderViewportBase(offset: final ScrollPosition position)
+          when position.axis == Axis.vertical &&
+              position.hasContentDimensions &&
+              position.maxScrollExtent > position.minScrollExtent) {
+        return position;
+      }
+    }
+    return null;
+  }
+
+  KeyEventResult _escape(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        keyboard.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    // 输入框聚焦时 Esc 先退出编辑，不退页；连按不连退，
+    // 一次 Esc 只退一页（与壳层 EscapePopGate 同口径）。
+    if (focusedTextField() != null) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      return KeyEventResult.handled;
+    }
+    final now = DateTime.now();
+    final last = _lastEscapePopAt;
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 350)) {
+      return KeyEventResult.handled;
+    }
+    if (!_navigateBack()) return KeyEventResult.ignored;
+    _lastEscapePopAt = now;
+    return KeyEventResult.handled;
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    if (!desktopPlatform ||
+        event.buttons != kBackMouseButton ||
+        PlayerPointerClaim.isClaimed(event)) {
+      return;
+    }
+    _navigateBack();
+  }
+
+  bool _navigateBack() {
+    final context =
+        focusedTextField()?.context ??
+        FocusManager.instance.primaryFocus?.context;
+    if (context != null) {
+      const intent = DismissIntent();
+      final action = Actions.maybeFind<DismissIntent>(context, intent: intent);
+      if (action != null &&
+          Actions.of(
+            context,
+          ).invokeActionIfEnabled(action, intent, context).$1) {
+        return true;
+      }
+      final navigator = Navigator.maybeOf(context);
+      if (navigator != null && navigator.canPop()) {
+        unawaited(navigator.maybePop());
+        return true;
+      }
+    }
+    final root = _navigator.currentState;
+    if (root != null && root.canPop()) {
+      unawaited(root.maybePop());
+      return true;
+    }
+    final shell = _shell?.currentState;
+    if (shell != null && shell.canPopCurrentTab) {
+      unawaited(shell.popCurrentTab());
+      return true;
+    }
+    return false;
+  }
+
+  static final _noListenable = Listenable.merge(const []);
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    return ListenableBuilder(
+      listenable: store?.appConfig ?? _noListenable,
+      builder: (_, _) => _application(store),
+    );
+  }
+
+  GlobalKey<AppShellState> _shellKey(int epoch) {
+    if (_shell == null || _shellEpoch != epoch) {
+      _shellEpoch = epoch;
+      _shell = GlobalKey<AppShellState>();
+    }
+    return _shell!;
+  }
+
+  void _resetRoutes(LocalStore? store) {
+    final epoch = store?.profileEpoch;
+    if (epoch == _profileEpoch) return;
+    final previous = _profileEpoch;
+    _profileEpoch = epoch;
+    if (previous == null) return;
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _navigator.currentState?.popUntil((route) => route.isFirst),
+    );
+  }
+
+  Widget _application(LocalStore? store) {
+    final language = store?.language ?? 'zh';
+    if (applyLanguage(language)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _rebuildAll());
+    }
+    if (store != null && language != _syncedLanguage) {
+      _syncedLanguage = language;
+      unawaited(BackgroundDownloads.syncLanguage(language));
+    }
+    if (store != null) {
+      final incognito = (
+        store.locked ? 'off' : store.incognitoBrowse,
+        store.profileEpoch,
+      );
+      if (incognito != _syncedIncognito) {
+        final previous = _syncedIncognito;
+        _syncedIncognito = incognito;
+        final clear =
+            previous != null &&
+            (previous.$2 != incognito.$2 ||
+                (previous.$1 != 'off' && previous.$1 != incognito.$1));
+        unawaited(
+          widget.repository
+              .syncIncognito(incognito.$1, clear: clear)
+              .catchError((Object _) {}),
+        );
+      }
+    }
+    final translating =
+        englishActive &&
+        ContentTranslation.supported &&
+        (store?.translateContent ?? false);
+    if (translating != _syncedTranslating) {
+      _syncedTranslating = translating;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => contentTranslation.sync(
+          translating,
+          onMissingModel: store == null
+              ? null
+              : () {
+                  // 模型被删/同步来的开关无模型：自动关掉要出声，
+                  // 不能让用户对着自己没动过的开关猜。
+                  unawaited(
+                    store.setTranslateContent(false).catchError((_) {}),
+                  );
+                  final context = _navigator.currentContext;
+                  if (context != null) {
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      SnackBar(
+                        content: Text(tr('翻译模型不存在，已关闭「翻译站源内容」，可在设置中重新开启下载')),
+                      ),
+                    );
+                  }
+                },
+        ),
+      );
+    }
+    _resetRoutes(store);
+    final formFactor = resolveFormFactor(
+      televisionFlavor: isTelevisionFlavor,
+      deviceTelevision: widget.television || _remoteRescued,
+      // 自救后内存标记优先于 store 存档值：落盘未完成/失败
+      // 时 store.displayMode 可能仍是 pad，不能把刚切回的
+      // 电视形态又判回去。
+      displayMode: _remoteRescued ? 'television' : store?.displayMode,
+      desktop: desktopPlatform,
+    );
+    _formFactor = formFactor;
+    final television = formFactor == FormFactor.television;
+    if (television != _television) {
+      unawaited(AppDevice.setTelevisionMode(television));
+    }
+    _television = television;
+    // 手机遥控接收：电视模式自动开启（遥控页可关），推剧走详情自动播放。
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(
+        RemoteReceiver.instance.sync(
+          store: store,
+          television: television,
+          openDrama: store == null
+              ? null
+              : (Drama drama) async {
+                  final navigator = _navigator.currentState;
+                  if (navigator == null || store.locked) return;
+                  unawaited(
+                    navigator.push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DetailPage(
+                          store: store,
+                          drama: drama,
+                          autoplay: true,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+        ),
+      ),
+    );
+    if (_backgroundPlayback.active) {
+      final locked =
+          store == null || store.locked || store.acceptedTerms < termsVersion;
+      final profileEpoch = store?.profileEpoch;
+      // 听书模式开关变化时 store 通知触发重建，这里把最新
+      // 开关状态同步给停靠控制器：关掉立即停小条续播。
+      final listenMode = store?.playbackPreferences.listenMode ?? false;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _backgroundPlayback.syncEnvironment(
+          locked: locked,
+          television: television,
+          profileEpoch: profileEpoch,
+          listenMode: listenMode,
+        ),
+      );
+    }
+    if (store != null) {
+      // 关掉「显示模糊按钮」即清掉当前模糊态，重新打开按开屏设置
+      // 起步；否则旧的手动模糊会在重开按钮时无声复活。换用户同理。
+      final key = (store.blurCoversButton, store.profileEpoch);
+      if (key != _coverBlurKey) {
+        _coverBlurKey = key;
+        _coverBlur = store.blurCoversButton
+            ? CoverBlur.values.byName(store.blurCoversLaunch)
+            : CoverBlur.off;
+      }
+    }
+    final coverBlur = _coverBlur ?? CoverBlur.off;
+    final systemColor = (store?.followSystemColor ?? true)
+        ? _systemColor
+        : null;
+    final v3 = store?.v3Ui ?? false;
+    final seed = v3
+        ? V3.accentSolid
+        : systemColor ?? Color((store?.themeColor ?? ThemeColor.orange).seed);
+    final pureBlack = store?.pureBlack ?? false;
+    if ((seed, television, pureBlack, v3) != _themeKey) {
+      _themeKey = (seed, television, pureBlack, v3);
+      _themes = (
+        AppTheme.build(seed, Brightness.light, television: television),
+        v3
+            ? AppTheme.buildV3(television)
+            : AppTheme.build(
+                seed,
+                Brightness.dark,
+                television: television,
+                pureBlack: pureBlack,
+              ),
+      );
+    }
+    if (television != _syncedHighlightTelevision) {
+      _syncedHighlightTelevision = television;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => FocusManager.instance.highlightStrategy = television
+            ? FocusHighlightStrategy.alwaysTraditional
+            : FocusHighlightStrategy.alwaysTouch,
+      );
+    }
+    return MaterialApp(
+      navigatorKey: _navigator,
+      title: appName,
+      debugShowCheckedModeBanner: false,
+      scrollBehavior: const FocusOutlineScrollBehavior(),
+      locale: appLocale,
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: _themes.$1,
+      darkTheme: _themes.$2,
+      themeMode: v3
+          ? ThemeMode.dark
+          : AppTheme.mode(store?.themeMode ?? 'system'),
+      builder: (context, child) {
+        final theme = Theme.of(context);
+        // PC 标题栏跟随应用主题，不再系统浅色一条白压暖黑界面。
+        syncWindowTitleBar(
+          theme.brightness,
+          theme.scaffoldBackgroundColor,
+          theme.colorScheme.onSurface,
+        );
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: AppTheme.systemBars(theme.brightness),
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: _pointerDown,
+            child: Shortcuts(
+              shortcuts: const {
+                SingleActivator(
+                  LogicalKeyboardKey.select,
+                  includeRepeats: false,
+                ): ActivateIntent(),
+                SingleActivator(
+                  LogicalKeyboardKey.gameButtonA,
+                  includeRepeats: false,
+                ): ActivateIntent(),
+              },
+              child: AppScope(
+                repository: widget.repository,
+                backgroundPlayback: _backgroundPlayback,
+                formFactor: formFactor,
+                deviceTelevision: widget.television,
+                systemColorAvailable: _systemColor != null,
+                version: widget.version,
+                child: CoverBlurScope(
+                  mode: coverBlur,
+                  enabled: !television && (store?.blurCoversButton ?? false),
+                  everywhere: store?.blurAllCovers ?? false,
+                  onToggle: () => setState(
+                    () => _coverBlur = coverBlur == CoverBlur.off
+                        ? CoverBlur.all
+                        : CoverBlur.off,
+                  ),
+                  child: WindowBreakpoints(
+                    child: Builder(
+                      builder: (context) {
+                        final phone =
+                            AppScope.formFactorOf(context) == FormFactor.phone;
+                        if (phone != _phone) {
+                          _phone = phone;
+                          unawaited(AppDevice.setPhoneMode(phone));
+                        }
+                        return FocusOutlineMotion(
+                          child: FocusOutlineLayer(
+                            child: FocusTraversalGroup(
+                              policy: _traversalPolicy,
+                              child: child!,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      themeAnimationDuration: Motion.long,
+      themeAnimationCurve: Motion.standard,
+      home: switch (store) {
+        null => _BootScreen(
+          error: widget.bootstrapError,
+          onRetry: widget.onRetry,
+        ),
+        LocalStore(acceptedTerms: < termsVersion) => TermsPage(store: store),
+        LocalStore(locked: true) => UnlockPage(store: store),
+        _ => DeviceRegistrationGate(
+          store: store,
+          child: AppShell(key: _shellKey(store.profileEpoch), store: store),
+        ),
+      },
+    );
+  }
+}
+
+/// 初始化等待占位：底色与原生启动主题 #0E1014 统一，避免闪烁；
+/// 转圈 + 文案让慢启动时不像卡死。仅启动失败时显示错误与重试。
+class _BootScreen extends StatelessWidget {
+  const _BootScreen({this.error, this.onRetry});
+  final String? error;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final error = this.error;
+    return ColoredBox(
+      color: const Color(0xFF0E1014),
+      child: error == null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(color: V3.textSecondary),
+                  const SizedBox(height: 16),
+                  Text(
+                    tr('正在加载'),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: V3.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 48),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      error,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        height: 1.5,
+                        color: V3.textSecondary,
+                      ),
+                    ),
+                    if (onRetry != null) ...[
+                      const SizedBox(height: 16),
+                      TextButton(onPressed: onRetry, child: Text(tr('重新打开'))),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+    );
+  }
+}

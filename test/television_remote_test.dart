@@ -1,0 +1,651 @@
+import 'package:duanju_app/app_device.dart';
+import 'package:duanju_app/models.dart';
+import 'package:duanju_app/ranking_models.dart';
+import 'package:duanju_app/ui/app.dart';
+import 'package:duanju_app/ui/app_scope.dart';
+import 'package:duanju_app/ui/ranking/ranking_page.dart';
+import 'package:duanju_app/ui/search/search_page.dart';
+import 'package:duanju_app/ui/terms_page.dart';
+import 'package:duanju_app/ui/v3/v3_chips.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fakes.dart';
+
+void main() {
+  group('形态判定：TV/PC/手机分开', () {
+    test('电视包固定电视形态，不看存档模式', () {
+      for (final mode in ['auto', 'phone', 'pad', 'window', null]) {
+        expect(
+          resolveFormFactor(
+            televisionFlavor: true,
+            deviceTelevision: false,
+            displayMode: mode,
+            desktop: false,
+          ),
+          FormFactor.television,
+        );
+      }
+    });
+
+    test('设备是电视时，同步来的 pad/window 不得降级成 PC 形态', () {
+      for (final mode in ['auto', 'phone', 'pad', 'window', null]) {
+        expect(
+          resolveFormFactor(
+            televisionFlavor: false,
+            deviceTelevision: true,
+            displayMode: mode,
+            desktop: false,
+          ),
+          FormFactor.television,
+          reason: 'displayMode=$mode',
+        );
+      }
+    });
+
+    test('非电视设备按用户选择，window 在安卓落平板、自动返回 null', () {
+      FormFactor? resolve(String? mode, {bool desktop = false}) =>
+          resolveFormFactor(
+            televisionFlavor: false,
+            deviceTelevision: false,
+            displayMode: mode,
+            desktop: desktop,
+          );
+      expect(resolve('television'), FormFactor.television);
+      expect(resolve('phone'), FormFactor.phone);
+      expect(resolve('pad'), FormFactor.pad);
+      expect(resolve('window'), FormFactor.pad);
+      expect(resolve('window', desktop: true), FormFactor.window);
+      expect(resolve('auto'), isNull);
+      expect(resolve(null), isNull);
+    });
+  });
+
+  group('按键吞没：遥控键不能被当键盘焦点键吞掉', () {
+    bool block({
+      bool television = false,
+      bool desktop = false,
+      FormFactor? formFactor,
+      LogicalKeyboardKey key = LogicalKeyboardKey.arrowDown,
+      bool textField = false,
+      bool controls = false,
+    }) => shouldBlockFocusKey(
+      television: television,
+      desktop: desktop,
+      formFactor: formFactor,
+      key: key,
+      textFieldFocused: textField,
+      keyboardControls: controls,
+    );
+
+    test('电视形态方向键/确认键/Tab 永不吞', () {
+      for (final key in [
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.arrowLeft,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.select,
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.tab,
+      ]) {
+        expect(block(television: true, key: key), isFalse, reason: '$key');
+      }
+    });
+
+    test('盒子误判平板形态时方向键与确认键放行走焦点', () {
+      for (final key in [
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.arrowRight,
+        LogicalKeyboardKey.select,
+        LogicalKeyboardKey.enter,
+      ]) {
+        expect(
+          block(formFactor: FormFactor.pad, key: key),
+          isFalse,
+          reason: '$key',
+        );
+      }
+    });
+
+    test('自动形态大屏安卓（盒子误判）同样放行', () {
+      expect(
+        shouldBlockFocusKey(
+          television: false,
+          desktop: false,
+          formFactor: null,
+          key: LogicalKeyboardKey.arrowDown,
+          textFieldFocused: false,
+          keyboardControls: false,
+          logicalSize: const Size(1280, 720),
+        ),
+        isFalse,
+      );
+      expect(
+        shouldBlockFocusKey(
+          television: false,
+          desktop: false,
+          formFactor: null,
+          key: LogicalKeyboardKey.arrowDown,
+          textFieldFocused: false,
+          keyboardControls: false,
+          logicalSize: const Size(400, 800),
+        ),
+        isTrue,
+      );
+    });
+
+    test('盒子误判手机形态时无触摸横屏大屏不吞遥控键', () {
+      for (final key in [
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.select,
+      ]) {
+        expect(
+          shouldBlockFocusKey(
+            television: false,
+            desktop: false,
+            formFactor: FormFactor.phone,
+            key: key,
+            textFieldFocused: false,
+            keyboardControls: false,
+            logicalSize: const Size(640, 360),
+            touchscreen: false,
+          ),
+          isFalse,
+          reason: '$key',
+        );
+      }
+      // 真手机（有触摸）横屏仍吞，不套用 TV 逻辑。
+      expect(
+        shouldBlockFocusKey(
+          television: false,
+          desktop: false,
+          formFactor: FormFactor.phone,
+          key: LogicalKeyboardKey.arrowDown,
+          textFieldFocused: false,
+          keyboardControls: false,
+          logicalSize: const Size(800, 360),
+          touchscreen: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('手机触摸与 PC 鼠标键盘仍吞焦点键，文本框/播放控件不吞', () {
+      expect(block(formFactor: FormFactor.phone), isTrue);
+      expect(block(desktop: true, formFactor: FormFactor.window), isTrue);
+      expect(block(formFactor: FormFactor.phone, textField: true), isFalse);
+      expect(block(formFactor: FormFactor.phone, controls: true), isFalse);
+      expect(
+        block(formFactor: FormFactor.phone, key: LogicalKeyboardKey.keyA),
+        isFalse,
+      );
+    });
+  });
+
+  group('遥控自救键', () {
+    test('纯遥控确认键无条件算遥控，空格不算', () {
+      expect(remoteConfirmKey(LogicalKeyboardKey.select), isTrue);
+      expect(remoteConfirmKey(LogicalKeyboardKey.gameButtonA), isTrue);
+      expect(remoteConfirmKey(LogicalKeyboardKey.enter), isFalse);
+      expect(remoteConfirmKey(LogicalKeyboardKey.space), isFalse);
+      // 纯遥控键不受尺寸/触摸/文本框门槛限制。
+      for (final key in [
+        LogicalKeyboardKey.select,
+        LogicalKeyboardKey.gameButtonA,
+      ]) {
+        expect(
+          remoteRescueKey(
+            key,
+            touchscreen: true,
+            logicalSize: const Size(400, 800),
+            textFieldFocused: true,
+          ),
+          isTrue,
+          reason: '$key',
+        );
+      }
+    });
+
+    test('回车只在无触摸横屏大屏算遥控 OK，平板键盘不误切', () {
+      bool rescue(
+        LogicalKeyboardKey key, {
+        bool touchscreen = false,
+        Size size = const Size(1280, 720),
+        bool textField = false,
+      }) => remoteRescueKey(
+        key,
+        touchscreen: touchscreen,
+        logicalSize: size,
+        textFieldFocused: textField,
+      );
+      // 部分盒子 OK 发 ENTER/小键盘回车：无触摸横屏必须能自救，
+      // 含 720p 密度 2 的 640×360 逻辑尺寸。
+      for (final key in [
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.numpadEnter,
+      ]) {
+        expect(rescue(key), isTrue, reason: '$key');
+        expect(rescue(key, size: const Size(640, 360)), isTrue);
+        // 平板/手机外接键盘：有触摸屏，不误切。
+        expect(rescue(key, touchscreen: true), isFalse);
+        // 竖屏不是盒子形态。
+        expect(rescue(key, size: const Size(720, 1280)), isFalse);
+        // 正在打字按回车是提交，不切形态。
+        expect(rescue(key, textField: true), isFalse);
+      }
+      // 空格不是遥控 OK，无触摸大屏也不自救。
+      expect(rescue(LogicalKeyboardKey.space), isFalse);
+    });
+
+    test('方向键只在无触摸横屏大屏算遥控，平板/手机键盘不误切', () {
+      bool rescue(bool touchscreen, Size size, {bool textField = false}) =>
+          remoteRescueKey(
+            LogicalKeyboardKey.arrowDown,
+            touchscreen: touchscreen,
+            logicalSize: size,
+            textFieldFocused: textField,
+          );
+      expect(rescue(false, const Size(1280, 720)), isTrue);
+      expect(rescue(false, const Size(960, 540)), isTrue);
+      // 720p 盒子密度 2 逻辑 640×360，旧 900×500 门槛挡掉过。
+      expect(rescue(false, const Size(640, 360)), isTrue);
+      expect(rescue(true, const Size(1280, 720)), isFalse);
+      expect(rescue(false, const Size(720, 1280)), isFalse);
+      expect(rescue(false, const Size(1280, 720), textField: true), isFalse);
+    });
+
+    test('鸿蒙平板外接键盘的方向键不触发电视模式', () async {
+      final device = await AppDevice.detect(
+        operatingSystem: 'ohos',
+        readVersion: () async => '1.2.3',
+      );
+      expect(device.version, '1.2.3');
+      expect(device.touchscreen, isTrue);
+      expect(
+        remoteRescueKey(
+          LogicalKeyboardKey.arrowDown,
+          touchscreen: device.touchscreen,
+          logicalSize: const Size(1280, 720),
+        ),
+        isFalse,
+      );
+    });
+
+    test('鸿蒙读取版本失败时保留触屏标记和已有版本', () async {
+      final device = await AppDevice.detect(
+        operatingSystem: 'ohos',
+        fallback: const AppDevice(version: '1.2.2'),
+        readVersion: () async => throw MissingPluginException(),
+      );
+      expect(device.version, '1.2.2');
+      expect(device.touchscreen, isTrue);
+      expect(device.television, isFalse);
+    });
+
+    test('touchscreen 未知默认 false，不堵死方向键自救', () {
+      // 探不到设备信息时默认有触摸会让盒子方向键永远
+      // 切不回电视形态；未知必须按无触摸处理，尺寸门槛兜底。
+      expect(const AppDevice().touchscreen, isFalse);
+      expect(
+        remoteRescueKey(
+          LogicalKeyboardKey.arrowDown,
+          touchscreen: const AppDevice().touchscreen,
+          logicalSize: const Size(1280, 720),
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  testWidgets(
+    '盒子误判平板：按遥控确认键切回电视形态并持久化，顶栏可达',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      // store 打开/落盘走平台通道（shared_preferences/凭据库），
+      // 在 FakeAsync 区 await 通道回复可能永不达而挂死（CI 实证
+      // 本项挂满 10 分钟）；放真实区执行。
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      await tester.runAsync(() => store.setAcceptedTerms(termsVersion));
+      await tester.runAsync(() => store.setDisplayMode('pad'));
+      await tester.pumpWidget(
+        DuanjuApp(
+          repository: FakeRepository(),
+          store: store,
+          television: false,
+          touchscreen: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      // 平板形态是 PC 式左侧栏，不是 TV 顶胶囊。
+      expect(find.byKey(const ValueKey('side-bar')), findsOneWidget);
+
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.select), isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(store.displayMode, 'television');
+      expect(find.byKey(const ValueKey('side-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('nav-explore')), findsOneWidget);
+      // 自救后初始焦点落在顶栏当前 tab 胶囊，不是只有
+      // 整页 FocusScope 的悬空焦点（画面无可见落点）。
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav-explore');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      // 切 tab 后新 Navigator 的 scope 下一帧抢焦，壳层
+      // 第二帧把焦点落回顶栏，故泵两帧再断言。
+      await tester.pump();
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav-follow');
+      await tester.pump(const Duration(seconds: 3));
+      // 切页或形态切换后新挂的封面加载有 200ms 定时器，再泵一轮收尾，
+      // 免得 pending timer 把本项判失败。
+      await tester.pump(const Duration(seconds: 1));
+    },
+    // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets(
+    'TV 形态启动即顶胶囊导航，方向键移动、确认键切页',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      // store 打开/落盘走平台通道（shared_preferences/凭据库），
+      // 在 FakeAsync 区 await 通道回复可能永不达而挂死（CI 实证
+      // 本项挂满 10 分钟）；放真实区执行。
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      await tester.runAsync(() => store.setAcceptedTerms(termsVersion));
+      // 存档模式是 pad 也不能把电视设备降级。
+      await tester.runAsync(() => store.setDisplayMode('pad'));
+      await tester.pumpWidget(
+        DuanjuApp(
+          repository: FakeRepository(),
+          store: store,
+          television: true,
+          touchscreen: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const ValueKey('side-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('nav-explore')), findsOneWidget);
+      // 启动初始焦点落在顶栏当前 tab 胶囊（可见落点），
+      // 不是整页 FocusScope。
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav-explore');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav-follow');
+      await tester.pump(const Duration(seconds: 3));
+      // 新挂载封面会新建节流定时器，再泵一轮耗尽它。
+      await tester.pump(const Duration(seconds: 1));
+    },
+    // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets(
+    '盒子 OK 发 ENTER：误判平板时按回车也自救切电视形态',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      await tester.runAsync(() => store.setAcceptedTerms(termsVersion));
+      await tester.runAsync(() => store.setDisplayMode('pad'));
+      await tester.pumpWidget(
+        DuanjuApp(
+          repository: FakeRepository(),
+          store: store,
+          television: false,
+          touchscreen: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const ValueKey('side-bar')), findsOneWidget);
+
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.enter), isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(store.displayMode, 'television');
+      expect(find.byKey(const ValueKey('side-bar')), findsNothing);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'nav-explore');
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(seconds: 1));
+    },
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets('V3Chip：TV 遥控可聚焦，确认键触发，外部节点不被架空', (tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+    addTearDown(
+      () => FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.automatic,
+    );
+    var taps = 0;
+    final external = FocusNode(debugLabel: 'chip-external');
+    addTearDown(external.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Row(
+            children: [
+              V3Chip(
+                label: '歌曲',
+                selected: true,
+                television: true,
+                autofocus: true,
+                onTap: () => taps++,
+              ),
+              V3Chip(
+                label: '歌单',
+                selected: false,
+                television: true,
+                focusNode: external,
+                onTap: () => taps += 10,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // autofocus 胶囊拿到真实焦点（不是 scope 悬空）。
+    expect(FocusManager.instance.primaryFocus, isNotNull);
+    expect(FocusManager.instance.primaryFocus, isNot(isA<FocusScopeNode>()));
+    for (final key in [
+      LogicalKeyboardKey.select,
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+      LogicalKeyboardKey.gameButtonA,
+    ]) {
+      expect(await tester.sendKeyEvent(key), isTrue, reason: '$key');
+      await tester.pump();
+    }
+    expect(taps, 4);
+    // 方向键移到外部节点胶囊：焦点落在调用方节点上。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(external.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(taps, 14);
+    // 点按仍可用（手机/PC 鼠标不回归）。
+    await tester.tap(find.text('歌曲'));
+    await tester.pump();
+    expect(taps, 15);
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  for (final (name, keyboard) in [('字母键盘', true), ('输入框', false)]) {
+    testWidgets('TV 搜索初始焦点落$name', (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      if (!keyboard) {
+        await tester.runAsync(() => store.setTelevisionKeyboard(false));
+      }
+      await tester.pumpWidget(
+        AppScope(
+          repository: FakeRepository(),
+          formFactor: FormFactor.television,
+          child: MaterialApp(
+            home: SearchPage(
+              store: store,
+              source: const SourceSite(
+                'hongguo',
+                '红果',
+                '',
+                pagedSearch: true,
+                searchSuggestions: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      final focus = FocusManager.instance.primaryFocus;
+      expect(focus, isNotNull);
+      expect(focus, isNot(isA<FocusScopeNode>()));
+      final box = focus!.context!.findRenderObject()! as RenderBox;
+      final rect = box.localToGlobal(Offset.zero) & box.size;
+      if (keyboard) {
+        // 左栏字母键盘首键 A。
+        expect(rect.left, lessThan(200));
+        expect(find.text('A'), findsOneWidget);
+      } else {
+        // 整宽输入框。
+        expect(rect.width, greaterThan(1000));
+        expect(rect.top, lessThan(100));
+      }
+      await tester.pump(const Duration(seconds: 2));
+    }, timeout: const Timeout(Duration(seconds: 90)));
+  }
+
+  testWidgets(
+    'TV 排行榜：初始焦点在返回键，方向键进胶囊、确认键切榜',
+    (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final repository = _RankingRepository();
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      await tester.pumpWidget(
+        AppScope(
+          repository: repository,
+          formFactor: FormFactor.television,
+          // 与 app.dart 相同的遥控确认键映射：select/gameButtonA 触发激活。
+          child: Shortcuts(
+            shortcuts: const {
+              SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
+            },
+            child: MaterialApp(home: RankingsPage(store: store)),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.text('全部热播第1名'), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus, isNotNull);
+
+      // 方向键能离开初始落点移动焦点。
+      final initial = FocusManager.instance.primaryFocus;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, isNot(same(initial)));
+      // 焦点落到新剧胶囊后，遥控确认键切榜（不用鼠标点）。
+      // Focus 的 State 是私有的（没有公开 FocusState 类型）；
+      // 胶囊文字最近的 Focus 祖先是 InkWell 内部的可聚焦节点
+      // （FocusRing 的 canRequestFocus=false 在更外层），
+      // Focus.of 取到的正是它。
+      final chipFocus = Focus.of(tester.element(find.text('新剧').first));
+      chipFocus.requestFocus();
+      await tester.pump();
+      expect(chipFocus.hasPrimaryFocus, isTrue);
+      expect(await tester.sendKeyEvent(LogicalKeyboardKey.select), isTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      expect(find.text('全部新剧第1名'), findsOneWidget);
+    },
+    // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+}
+
+class _RankingRepository extends FakeRepository {
+  _RankingRepository() {
+    boardList = [
+      const RankingBoard(
+        id: 'hongguo-rank:all:热播',
+        source: 'hongguo',
+        name: '热播',
+        group: 'all',
+        groupName: '全部',
+      ),
+      const RankingBoard(
+        id: 'hongguo-rank:all:新剧',
+        source: 'hongguo',
+        name: '新剧',
+        group: 'all',
+        groupName: '全部',
+      ),
+    ];
+  }
+
+  @override
+  Future<RankingPage> rankings(
+    RankingBoard board, {
+    int page = 1,
+    bool force = false,
+  }) async => RankingPage(
+    items: [
+      RankingItem(
+        1,
+        Drama(
+          id: 'hongguo:${board.id}-1',
+          source: 'hongguo',
+          title: '${board.groupName}${board.name}第1名',
+          category: '真人剧',
+          episodes: 80,
+        ),
+      ),
+    ],
+    page: page,
+    hasMore: false,
+  );
+}
