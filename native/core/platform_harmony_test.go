@@ -11,7 +11,7 @@ func TestHarmonyPlatform(t *testing.T) {
 	if AppPlatform != "ohos" || mihomoSupported() || len(mihomoAssetPrefixes()) != 0 {
 		t.Fatal("unexpected HarmonyOS platform or kernel support")
 	}
-	if len(nativeConfiguredUpdateServers()) != 0 || len(nativeUpdateManifestServers()) != 0 || len(nativeUsageServers()) != 0 || nativeReleaseAssetName("1", AppPlatform, "arm64", false) != "" {
+	if len(nativeConfiguredUpdateServers()) != 0 || len(nativeUpdateManifestServers()) != 0 || nativeReleaseAssetName("1", AppPlatform, "arm64", false) != "" {
 		t.Fatal("unexpected update channel")
 	}
 	site := catvodSite{Type: 3, API: "https://example.org/site.py"}

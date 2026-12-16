@@ -11,7 +11,7 @@ Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 ![Flutter](https://img.shields.io/badge/Flutter-3.47.9-02569B?style=flat-square&logo=flutter&logoColor=white)
 ![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20macOS-8fa3bc?style=flat-square)
 
-[下载](#安装) · [功能](#功能) · [使用说明](#使用说明) · [隐私](#检查更新与使用统计) · [开发](#开发)
+[下载](#安装) · [功能](#功能) · [使用说明](#使用说明) · [隐私](#检查更新与隐私) · [开发](#开发)
 
 </div>
 
@@ -22,7 +22,7 @@ Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 > [!WARNING]
 
 > [!NOTE]
-> 本仓库为独立公开发行库（RongleXie/guoapp-release），源码来自上游 jiaguoliang2022/guoapp 提交 00f2c5d（2.5.64+258）的三方合并快照，见 PUBLIC_SOURCE.json。预发布包为未签名/测试签名，不会自动从上游渠道更新。构建方式见脚本与 .github/workflows，仅 workflow_dispatch 手动触发。
+> 本仓库为独立公开发行库（RongleXie/guoapp-release），源码来自上游 jiaguoliang2022/guoapp 提交 5e2d430（2.5.67+261）的三方合并快照，见 PUBLIC_SOURCE.json。预发布包为未签名/测试签名，不会自动从上游渠道更新。构建方式见脚本与 .github/workflows，仅 workflow_dispatch 手动触发。
 > 项目处于开发阶段，不对用户数据做担保，数据可能在版本更新时丢失。
 
 ## 功能
@@ -156,14 +156,13 @@ AltStore / SideStore 在「Sources」里添加以下地址后，应用内会直�
 - **有声音没画面、卡顿**：**设置 › 播放 › 解码方式** 换成兼容方式；Android 仍无画面再打开同组的「兼容渲染模式」。
 - **反馈问题**：开 Issue 时写明应用版本（**设置 › 关于**）、平台、站源和操作步骤；播放问题附上 **设置 › 诊断 › 播放调试日记** 里复制的日志。
 
-## 检查更新与使用统计
+## 检查更新与隐私
 
 | 请求 | 发送内容 |
 | --- | --- |
 | 检查更新 | 不发送任何数据，只读取最新版本号。启动时检查一次，有新版时每次启动都会提示，可选择忽略此版本或不再提醒 |
-| 匿名使用统计 | 只发送：首次统计时生成的随机编号（与设备、账号无关）、应用版本号、平台（Android / iOS / Windows / macOS）、构建标识（固定为 `guoapp`） |
 
-不发送观看记录、追剧、搜索、站源设置或其他任何个人数据，接收端代码见 [`worker/`](worker)。两项都可以在 **设置 › 关于** 分别关闭，关闭后应用不会再发出对应的请求。
+公开预发布默认不启用崩溃上报、远程停用开关、模块云更新和匿名使用统计。应用不会发送观看记录、追剧、搜索、站源设置或其他个人数据。
 
 ## 免责声明
 

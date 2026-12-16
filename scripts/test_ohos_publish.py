@@ -2,7 +2,7 @@
 import os, subprocess, unittest
 from unittest.mock import patch
 import ohos_publish as publish
-CURRENT='2.5.64+258'; COMMIT='a'*40; UPSTREAM='00f2c5d6651f09ce65471e0720a8d72c92006b80'; DIGEST='c'*64
+CURRENT='2.5.67+261'; COMMIT='a'*40; UPSTREAM='5e2d430f2d23806739fae308854d63b5e40d4451'; DIGEST='c'*64
 ENV={'GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_REF':'refs/heads/main','GITHUB_SHA':COMMIT,'GH_REPO':publish.REPO,'GITHUB_REPOSITORY':publish.REPO}
 class SnapshotTest(unittest.TestCase):
     def setUp(self):
@@ -11,7 +11,7 @@ class SnapshotTest(unittest.TestCase):
         self.up=patch.object(publish,'upstream_version',return_value=CURRENT); self.up.start(); self.addCleanup(self.up.stop)
     def test_snapshot_and_tag(self):
         self.assertEqual(publish.snapshot(ENV),(COMMIT,CURRENT,UPSTREAM))
-        self.assertTrue(publish.snapshot(ENV)[1]=='2.5.64+258')
+        self.assertTrue(publish.snapshot(ENV)[1]=='2.5.67+261')
     def test_guards(self):
         for k,v in [('GITHUB_EVENT_NAME','schedule'),('GITHUB_REF','refs/heads/feat/ohos-poc'),('GH_REPO','another/repo')]:
             with self.subTest(k=k), self.assertRaises(SystemExit): publish.snapshot({**ENV,k:v})
@@ -39,8 +39,8 @@ class PublishTest(unittest.TestCase):
         self.assertIsNone(open_url.call_args.args[0].get_header('Authorization'))
 
     def test_version_and_notes(self):
-        self.assertEqual(publish.parse_version(f'name: guoapp\nversion: {CURRENT}\n'),CURRENT); self.assertEqual(publish.version_code(CURRENT),258)
-        self.assertEqual(publish.changelog('## 2.5.64+2580\nx\n## 2.5.64+258\n\n- x\n',CURRENT).strip(),'- x')
+        self.assertEqual(publish.parse_version(f'name: guoapp\nversion: {CURRENT}\n'),CURRENT); self.assertEqual(publish.version_code(CURRENT),261)
+        self.assertEqual(publish.changelog('## 2.5.67+2610\nx\n## 2.5.67+261\n\n- x\n',CURRENT).strip(),'- x')
         notes=publish.release_notes(CURRENT,UPSTREAM,COMMIT,'123','2026-12-16T00:00:00Z',DIGEST,'- x')
         for v in (CURRENT,UPSTREAM,COMMIT,'未签名'): self.assertIn(v,notes)
     def test_create_draft_retry(self):

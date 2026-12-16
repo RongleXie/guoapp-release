@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -88,24 +87,6 @@ func nativeUpdateManifestServers() []string {
 	return append([]string{}, defaultNativeUpdateManifestServers...)
 }
 
-// nativeUsageServers 是 reportUsage 的统计目标：只认构建注入的
-// 服务器，清单兜底的静态托管不收 POST /v1/ping，绝不误报。
-// 即使把 UPDATE_SERVER_URL 显式配成官方 Pages / docs 静态源
-// （清单本就这样发布），也跳过统计——那里没有统计接口，
-// 发过去只会失败。未配置时返回空，reportUsage 静默跳过。
-func nativeUsageServers() []string {
-	if AppPlatform == "ohos" {
-		return nil
-	}
-	servers := []string{}
-	for _, server := range nativeConfiguredUpdateServers() {
-		if !moduleUpdateServerTrusted(server) {
-			servers = append(servers, server)
-		}
-	}
-	return servers
-}
-
 // Release URLs must refer to the independent project.
 func nativeEffectiveProjectURL() string {
 	if project := strings.TrimRight(strings.TrimSpace(nativeProjectURL), "/"); project != "" {
@@ -147,47 +128,6 @@ func (engine *nativeEngine) installID() (string, error) {
 		return "", err
 	}
 	return id, nil
-}
-
-func (engine *nativeEngine) reportUsage(ctx context.Context, version string) error {
-	if _, valid := nativeAppBuildNumber(version); !valid {
-		return errors.New("应用版本号无效")
-	}
-	servers := nativeUsageServers()
-	if len(servers) == 0 {
-		return nil
-	}
-	id, err := engine.installID()
-	if err != nil {
-		return err
-	}
-	payload, err := json.Marshal(map[string]string{"id": id, "version": version, "platform": AppPlatform, "build": nativeAppBuildSlug()})
-	if err != nil {
-		return err
-	}
-	for _, server := range servers {
-		if err = engine.postUsage(ctx, server, payload); err == nil || ctx.Err() != nil {
-			return err
-		}
-	}
-	return err
-}
-
-func (engine *nativeEngine) postUsage(ctx context.Context, server string, payload []byte) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/v1/ping", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := engine.downloader.client.Do(request)
-	if err != nil {
-		return err
-	}
-	response.Body.Close()
-	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("使用统计失败：HTTP %d", response.StatusCode)
-	}
-	return nil
 }
 
 func (engine *nativeEngine) checkUpdate(ctx context.Context, version string) (nativeUpdate, error) {

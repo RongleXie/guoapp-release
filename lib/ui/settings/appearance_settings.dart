@@ -10,6 +10,7 @@ import '../app_scope.dart';
 import '../theme/motion.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
+import '../widgets/contained_slider.dart';
 import '../widgets/group_card.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'settings_rows.dart';
@@ -291,7 +292,9 @@ class AppearanceSettings extends StatelessWidget {
                     : null,
               ),
             ],
-            if (AppScope.of(context).television)
+            if (AppScope.of(context).television) ...[
+              _TvDetailBlurTile(store: store),
+              const Divider(indent: 64, endIndent: 16),
               SwitchTile(
                 title: tr('搜索用字母键盘'),
                 subtitle: tr('开启后按确认键弹出字母键盘，可按拼音首字母搜；关闭时使用系统输入法'),
@@ -301,6 +304,7 @@ class AppearanceSettings extends StatelessWidget {
                   () => store.setTelevisionKeyboard(value),
                 ),
               ),
+            ],
           ],
         ),
         GroupCard(
@@ -472,6 +476,80 @@ class _Swatch extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// TV 详情背景虚化滑杆：拖动即时显示数值，松手落盘持久化；
+/// 遥控左右键同样可调（Slider 原生焦点行为）。
+class _TvDetailBlurTile extends StatefulWidget {
+  const _TvDetailBlurTile({required this.store});
+  final LocalStore store;
+
+  @override
+  State<_TvDetailBlurTile> createState() => _TvDetailBlurTileState();
+}
+
+class _TvDetailBlurTileState extends State<_TvDetailBlurTile> {
+  double? _dragging;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _dragging ?? widget.store.tvDetailBlur;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  tr('TV 详情背景虚化'),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                value <= 0 ? tr('不虚化') : '${value.round()}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          Text(
+            tr('数值越大背景越糊，0 为不虚化；默认 36'),
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          FocusRing(
+            radius: 12,
+            child: SliderFocusEscape(
+              child: Slider(
+                value: value.clamp(0, 80),
+                min: 0,
+                max: 80,
+                divisions: 16,
+                label: '${value.round()}',
+                onChanged: (next) => setState(() => _dragging = next),
+                onChangeEnd: (next) {
+                  setState(() => _dragging = null);
+                  saveSetting(
+                    context,
+                    () => widget.store.setTvDetailBlur(next),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

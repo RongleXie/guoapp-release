@@ -11,15 +11,12 @@ func TestPublicPreviewUpdateIsolation(t *testing.T) {
 	if got := nativeEffectiveProjectURL(); got != "https://github.com/RongleXie/guoapp-release" {
 		t.Fatalf("unexpected default project %q", got)
 	}
-	if len(nativeUpdateManifestServers()) != 0 || len(nativeUsageServers()) != 0 {
-		t.Fatal("preview must not inherit an upstream app update or usage endpoint")
+	if len(nativeUpdateManifestServers()) != 0 {
+		t.Fatal("preview must not inherit an upstream app update endpoint")
 	}
 	engine := &nativeEngine{}
-	if update, err := engine.checkUpdate(context.Background(), "2.5.64+258"); err == nil || update.Available {
+	if update, err := engine.checkUpdate(context.Background(), "2.5.67+261"); err == nil || update.Available {
 		t.Fatalf("expected disabled update channel, got %+v, %v", update, err)
-	}
-	if err := engine.reportUsage(context.Background(), "2.5.64+258"); err != nil {
-		t.Fatal(err)
 	}
 }
 
