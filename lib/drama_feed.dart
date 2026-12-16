@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'models.dart';
@@ -5,10 +7,24 @@ import 'models.dart';
 typedef PageLoader = Future<CatalogPage> Function(int page, bool force);
 
 class DramaFeed extends ChangeNotifier {
-  DramaFeed({required this.load, this.cached, this.cumulative = false});
+  DramaFeed({
+    required this.load,
+    this.cached,
+    this.cumulative = false,
+    this.autoRetryDelays = const [
+      Duration(milliseconds: 600),
+      Duration(milliseconds: 1500),
+    ],
+  });
   final PageLoader load;
   final Future<CatalogPage> Function()? cached;
   final bool cumulative;
+
+  /// 换站源首拉常因爬虫冷启动/上游瞬时失败而空手而归，
+  /// 以前要用户点重试才出数据。首拉失败且无任何条目时
+  /// 按此间隔自动重试（force 绕过空缓存）；真空站源
+  /// （无错误空页）不重试，避免无谓请求放大。
+  final List<Duration> autoRetryDelays;
 
   List<Drama> _items = const [];
   bool _loading = false;
@@ -49,6 +65,20 @@ class DramaFeed extends ChangeNotifier {
       } catch (_) {}
     }
     await _fetch(generation, page: 1, force: force, more: false);
+    var attempt = 0;
+    for (final delay in autoRetryDelays) {
+      attempt++;
+      if (generation != _generation || _disposed) return;
+      if (_items.isNotEmpty || _error.isEmpty) return;
+      // 被并发取消的请求多等一轮：取消源头常是同批预取，
+      // 前两次重试可能仍撞上，第三次基本已平息。
+      if (attempt > 2 && !_error.contains('中断')) return;
+      _loading = true;
+      _notify();
+      await Future<void>.delayed(delay);
+      if (generation != _generation || _disposed) return;
+      await _fetch(generation, page: 1, force: true, more: false);
+    }
   }
 
   Future<void> loadMore() async {
@@ -80,7 +110,7 @@ class DramaFeed extends ChangeNotifier {
       _accept(result, more: more, requested: page);
     } catch (error) {
       if (generation != _generation) return;
-      _error = error.toString();
+      _error = _friendlyError(error.toString());
     }
     _loading = _loadingMore = false;
     _notify();
@@ -93,7 +123,7 @@ class DramaFeed extends ChangeNotifier {
     final keepOld =
         page.items.isEmpty && _items.isNotEmpty && (cumulative || !more);
     if (keepOld) {
-      _error = page.warning;
+      _error = _friendlyError(page.warning);
       return;
     }
     if (cumulative || !more) {
@@ -109,7 +139,7 @@ class DramaFeed extends ChangeNotifier {
     final failed = page.warning.isNotEmpty;
     _next = failed ? requested : page.page + 1;
     _hasMore = page.hasMore || failed;
-    _error = page.warning;
+    _error = _friendlyError(page.warning);
   }
 
   void _notify() {
@@ -122,4 +152,19 @@ class DramaFeed extends ChangeNotifier {
     _generation++;
     super.dispose();
   }
+}
+
+/// 原生层英文取消/超时错误不直接给用户看。
+String _friendlyError(String raw) {
+  final lower = raw.toLowerCase();
+  if (lower.contains('context canceled') ||
+      lower.contains('context cancelled') ||
+      lower.contains('request canceled') ||
+      lower.contains('request cancelled')) {
+    return '站源响应被中断，请重试';
+  }
+  if (lower.contains('context deadline exceeded')) {
+    return '站源响应超时，请重试';
+  }
+  return raw;
 }

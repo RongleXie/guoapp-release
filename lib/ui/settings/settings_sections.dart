@@ -297,7 +297,6 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
   (title: tr('启动时检查更新'), keywords: '更新 启动 提示 版本', group: SettingsGroup.about),
   (title: tr('忽略此版本'), keywords: '忽略 更新 版本 不再提醒', group: SettingsGroup.about),
   (title: tr('红果模块自动更新'), keywords: '红果 模块 更新 热更新', group: SettingsGroup.about),
-  (title: tr('匿名使用统计'), keywords: '统计 匿名 隐私 使用人数', group: SettingsGroup.about),
   (title: tr('崩溃上报'), keywords: '崩溃 上报 闪退 堆栈', group: SettingsGroup.about),
   (
     title: tr('兼容渲染模式'),
@@ -899,7 +898,7 @@ class SettingsSection extends StatelessWidget {
               icon: Icons.high_quality_rounded,
               color: const Color(0xFFBF5AF2),
               title: tr('默认画质'),
-              subtitle: tr('自动优先选高清；源站无该档位时自动回退至可用清晰度'),
+              subtitle: tr('自动优先选高清；指定档位不可用时换线路重试，不静默降档'),
               value: _qualityLabel(preferences.quality),
             ),
             _PrefChips<int>(
@@ -1009,7 +1008,7 @@ class SettingsSection extends StatelessWidget {
         children: [
           ValueTile<int>(
             title: tr('默认画质'),
-            subtitle: canDownload ? tr('指定画质不可用时，使用源站可用画质') : _noDownload,
+            subtitle: canDownload ? tr('指定画质不可用时换线路重试，不静默降档') : _noDownload,
             options: {
               for (final quality in DownloadPreferences.qualities)
                 quality: quality == 0 ? tr('自动（优先高清）') : '${quality}P',
@@ -1426,6 +1425,16 @@ class SettingsSection extends StatelessWidget {
             onChanged: (value) =>
                 saveSetting(context, () => store.setHongguoAutoUpdate(value)),
           ),
+          if (Platform.isAndroid)
+            SwitchTile(
+              title: tr('Python 爬虫独立进程'),
+              subtitle: tr('实验：py 脚本崩溃只重启爬虫进程不闪退，默认关，开启后首次调用稍慢'),
+              value: store.spiderIsolatedProcess,
+              onChanged: (value) => saveSetting(
+                context,
+                () => store.setSpiderIsolatedProcess(value),
+              ),
+            ),
           const _HongguoUpdateTile(),
         ],
       ),
@@ -1459,13 +1468,6 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
-          SwitchTile(
-            title: tr('匿名使用统计'),
-            subtitle: tr('启动时发送随机编号、版本号、平台和所属版本，用于统计使用人数'),
-            value: store.shareUsage,
-            onChanged: (value) =>
-                saveSetting(context, () => store.setShareUsage(value)),
-          ),
           SwitchTile(
             title: tr('追剧更新提醒'),
             subtitle: tr('追的剧更新新集或上线新季时发系统通知提醒，同一集只提醒一次'),

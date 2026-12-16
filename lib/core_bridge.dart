@@ -408,6 +408,7 @@ abstract class AppRepository {
     String id,
     String result, {
     int durationMs = 0,
+    int quality = 0,
   }) async {}
   Future<int> cacheDownloadDanmaku(String id, {int durationMs = 0}) async =>
       throw AppFailure(tr('当前环境不支持缓存弹幕'));
@@ -441,7 +442,6 @@ abstract class AppRepository {
   }) => resolve(drama, episode, quality: quality);
   Future<AppUpdate?> checkUpdate(String version) async => null;
   Future<String> resolveUpdateDownload(String url) async => url;
-  Future<void> reportUsage(String version) async {}
   Future<bool> sourceDevices(String source, {bool register = false}) async =>
       true;
   Future<SourceAccount> sourceAccount(String source) async =>
@@ -511,6 +511,8 @@ class NativeRepository extends AppRepository {
   static final _coverInflight = <String, Future<CoverAsset>>{};
   NativeRepository({this.background = false, this.nativeRequest}) {
     _androidSpiders.proxyUrlResolver = _sniffProxyUrl;
+    _androidSpiders.isolatedProcessProvider = () =>
+        access?.spiderIsolatedProcess ?? false;
   }
   final bool background;
   @visibleForTesting
@@ -525,6 +527,8 @@ class NativeRepository extends AppRepository {
   final _readOwner = DateTime.now().microsecondsSinceEpoch.toString();
   int _readSequence = 0;
   final _activeReads = <String, int>{};
+  final _inflightReads =
+      <String, ({String input, Future<Map<String, dynamic>> future})>{};
   bool _initialized = false;
 
   void _adminPermission() {
@@ -599,21 +603,33 @@ class NativeRepository extends AppRepository {
     return '${value.length}-${hash.toRadixString(16).padLeft(8, '0')}';
   }
 
-  Future<Map<String, dynamic>> _read(
-    String scope,
-    Map<String, dynamic> input,
-  ) async {
+  Future<Map<String, dynamic>> _read(String scope, Map<String, dynamic> input) {
+    // 换站源时首页/预取/板块常并发发完全相同的目录请求：
+    // 以前同 scope 后发在原生层取消先发，先发拿到
+    // context canceled 显示空态要点重试。相同请求改为
+    // 共享同一在途结果；参数不同的同 scope 仍后发超车。
+    final key = jsonEncode(input);
+    final inflight = _inflightReads[scope];
+    if (inflight != null && inflight.input == key) return inflight.future;
     final sequence = ++_readSequence;
     _activeReads[scope] = sequence;
-    try {
-      return await _call({
-        ...input,
-        'session': '$_readOwner:$scope',
-        'sequence': sequence,
-      });
-    } finally {
-      if (_activeReads[scope] == sequence) _activeReads.remove(scope);
-    }
+    late final Future<Map<String, dynamic>> future;
+    future = () async {
+      try {
+        return await _call({
+          ...input,
+          'session': '$_readOwner:$scope',
+          'sequence': sequence,
+        });
+      } finally {
+        if (_activeReads[scope] == sequence) _activeReads.remove(scope);
+        if (_inflightReads[scope]?.future == future) {
+          _inflightReads.remove(scope);
+        }
+      }
+    }();
+    _inflightReads[scope] = (input: key, future: future);
+    return future;
   }
 
   Future<void> _cancelReads(String prefix) async {
@@ -1038,10 +1054,6 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<void> reportUsage(String version) async {
-    await _call({'action': 'reportUsage', 'version': version});
-  }
-
   @override
   Future<bool> sourceDevices(String source, {bool register = false}) async =>
       (await _call({
@@ -2426,12 +2438,14 @@ class NativeRepository extends AppRepository {
     String id,
     String result, {
     int durationMs = 0,
+    int quality = 0,
   }) async {
     await _call({
       'action': 'finishConversion',
       'jobId': id,
       'command': result,
       if (durationMs > 0) 'durationMs': durationMs,
+      if (quality > 0) 'quality': quality,
     });
     notifyDownloadsChanged();
   }

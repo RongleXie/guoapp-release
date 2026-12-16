@@ -51,7 +51,6 @@ Map<String, String> get incognitoBrowseModes => {
 const _movedFlags = {
   'followSystemColor': 'followSystemColor',
   'checkUpdates': 'checkUpdates',
-  'shareUsage': 'shareUsage',
   'autoExport': 'exportAfterDownload',
   'deleteAfterAutoExport': 'deleteAfterAutoExport',
   'deleteAfterManualExport': 'deleteAfterManualExport',
@@ -71,10 +70,10 @@ const _backupFlagDefaults = {
   'exportAfterDownload': false,
   'deleteAfterAutoExport': false,
   'deleteAfterManualExport': false,
-  'shareUsage': true,
   'crashReports': true,
   'followNotifications': true,
   'hongguoAutoUpdate': true,
+  'spiderIsolatedProcess': false,
   'v3Ui': true,
 };
 String get _blocked => tr('本地用户配置损坏，已锁定访问。原始记录已保留，请重新读取或从备份恢复。');
@@ -1050,10 +1049,10 @@ class LocalStore extends ChangeNotifier {
   bool get autoExport => _backupFlag('exportAfterDownload');
   bool get deleteAfterAutoExport => _backupFlag('deleteAfterAutoExport');
   bool get deleteAfterManualExport => _backupFlag('deleteAfterManualExport');
-  bool get shareUsage => _backupFlag('shareUsage');
   bool get crashReports => _backupFlag('crashReports');
   bool get followNotifications => _backupFlag('followNotifications');
   bool get hongguoAutoUpdate => _backupFlag('hongguoAutoUpdate');
+  bool get spiderIsolatedProcess => _backupFlag('spiderIsolatedProcess');
 
   /// TMDB API key（当前用户；不进备份，空=首页不显示 TMDB 趋势）。
   String get tmdbApiKey => locked
@@ -1403,12 +1402,13 @@ class LocalStore extends ChangeNotifier {
       _setting('deleteAfterAutoExport', value);
   Future<void> setDeleteAfterManualExport(bool value) =>
       _setting('deleteAfterManualExport', value);
-  Future<void> setShareUsage(bool value) => _setting('shareUsage', value);
   Future<void> setCrashReports(bool value) => _setting('crashReports', value);
   Future<void> setFollowNotifications(bool value) =>
       _setting('followNotifications', value);
   Future<void> setHongguoAutoUpdate(bool value) =>
       _setting('hongguoAutoUpdate', value);
+  Future<void> setSpiderIsolatedProcess(bool value) =>
+      _setting('spiderIsolatedProcess', value);
   Future<void> setTmdbApiKey(String value) =>
       _userSetting('tmdbApiKey', value.trim());
   Future<void> setAcceptedTerms(int version) =>

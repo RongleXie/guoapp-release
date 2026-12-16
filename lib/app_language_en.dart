@@ -1390,8 +1390,8 @@ const englishTexts = <String, String>{
   '小窗贴边收起时暂停播放，展开后继续':
       'Pauses while the mini player is tucked at the edge and resumes when expanded',
   '默认画质': 'Default quality',
-  '指定画质不可用时，使用源站可用画质':
-      'If the chosen quality isn\'t available, the source\'s available quality is used',
+  '指定画质不可用时换线路重试，不静默降档':
+      'Retries other routes if the chosen quality is unavailable, never silently downgrades',
   '默认包含 VIP 集': 'Include VIP episodes by default',
   'VIP 集可能仅提供试看内容，下载前仍可调整选择':
       'VIP episodes may only provide a preview; you can still adjust the selection before downloading',
@@ -1425,9 +1425,6 @@ const englishTexts = <String, String>{
   '启动时检查更新': 'Check for updates on launch',
   '应用或已安装站源有新版本时启动提示，可忽略指定版本':
       'Notifies on launch when the app or installed sources have updates; specific versions can be ignored',
-  '匿名使用统计': 'Anonymous usage stats',
-  '启动时发送随机编号、版本号、平台和所属版本，用于统计使用人数':
-      'Sends a random ID, version, platform and build on launch to count users',
   '无法打开浏览器，链接已复制': 'Can\'t open the browser; link copied',
   '播放调试日记': 'Playback debug logs',
   '查看并复制应用运行与播放器的详细事件日志': 'View and copy detailed app and player event logs',
@@ -1513,8 +1510,8 @@ const englishTexts = <String, String>{
       '**Do not promote or share this app, its installers, download links, or content obtained through it on any public platform (such as social media, short-video platforms, forums or public groups).**',
   '站源内容（包括其中的广告、链接、二维码、联系方式等）均由第三方提供，**请自行鉴别真伪，切勿轻信其中的充值、投资、博彩、兼职等信息**；**由此造成的任何财产损失，作者不承担任何责任**。':
       'Source content (including ads, links, QR codes and contact details) is provided by third parties. **Judge its authenticity yourself and never trust top-up, investment, gambling or side-job offers in it.** **The author is not responsible for any financial loss this causes.**',
-  '观看记录、追剧和下载等数据只保存在本设备。开启「匿名使用统计」时，启动时发送随机编号、版本号和平台用于统计使用人数，可在设置 › 关于中关闭。':
-      'Watch history, follows, downloads and other data are stored only on this device. With "Anonymous usage stats" on, a random ID, version and platform are sent on launch to count users; you can turn this off in Settings › About.',
+  '观看记录、追剧和下载等数据只保存在本设备，不做使用统计上报。':
+      'Watch history, follows, downloads and other data are stored only on this device; no usage statistics are reported.',
   '你应遵守所在地法律法规及各站点的服务条款，**不得将本应用用于违法或商业用途**；**因使用本应用产生的一切后果由你自行承担**。':
       'You must comply with local laws and each site\'s terms of service. **Do not use this app for illegal or commercial purposes.** **You bear all consequences of using this app.**',
   '本应用按「现状」提供，不对可用性、稳定性或适用性作任何保证，**作者不承担由此造成的任何直接或间接损失**。':
@@ -1664,6 +1661,8 @@ const englishTexts = <String, String>{
   '未配置': 'Not configured',
   '选填': 'Optional',
   '统一音频': 'Normalizing audio',
+  '统一格式强制合并': 'Normalizing format for merge',
+  '强制转码合并': 'Force transcoding to merge',
   '第 {0} 集的画面格式和其余集不同，无法无损合并。请分开选择格式相同的集，或删除后重新下载这些集。':
       'Episode {0} has a different video format from the others and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
   '第 {0} 集的音轨有无状态和其余集不同，无法无损合并。请分开选择格式相同的集，或删除后重新下载这些集。':
@@ -1757,8 +1756,8 @@ const englishTexts = <String, String>{
   '加入下载 · {0} 集': 'Add to downloads · {0} episodes',
   '选集 · 共 {0} 集': 'Episodes · {0} total',
   '画质': 'Quality',
-  '保存源站原始视频；指定画质不可用时使用可用版本。下载时请保持应用运行。':
-      'Saves the original source video; if the chosen quality is unavailable, an available version is used. Keep the app running while downloading.',
+  '保存源站原始视频；指定画质不可用时自动换线路，仍不符会明确提示不静默降档。下载时请保持应用运行。':
+      'Saves the original source video; if the chosen quality is unavailable it retries other routes and warns instead of silently downgrading. Keep the app running while downloading.',
   '包含 VIP 集': 'Include VIP episodes',
   '下载弹幕': 'Download danmaku',
   '清空选择': 'Clear selection',
@@ -1880,6 +1879,11 @@ const englishTexts = <String, String>{
   '看全集': 'Watch full series',
   '下一条': 'Next',
   '暂时没有可刷的剧': 'Nothing to swipe yet',
+  '当前站源暂时没有真人剧可刷': 'No live-action dramas on this source yet',
+  '当前站源暂时没有漫剧可刷': 'No animated dramas on this source yet',
+  '当前站源暂时没有AI剧可刷': 'No AI dramas on this source yet',
+  '此安装包签名与官方不一致，请从官方下载页重新下载。':
+      'This package is not signed by the official key. Please re-download from the official page.',
   '这部剧暂时没有可播放的集数': 'No playable episodes for this title yet',
   '全 {0} 集': '{0} episodes',
   '{0} · {1}': '{0} · {1}',
@@ -2365,8 +2369,8 @@ const englishTexts = <String, String>{
   '已开启听书模式': 'Listen mode on',
   '已关闭听书模式': 'Listen mode off',
   '自动画质': 'Auto quality',
-  '自动优先选高清；源站无该档位时自动回退至可用清晰度':
-      'Automatically prefers HD; falls back to an available quality if the source has no such tier',
+  '自动优先选高清；指定档位不可用时换线路重试，不静默降档':
+      'Automatically prefers HD; retries other routes if the chosen tier is unavailable, never silently downgrades',
   '全部请求走 mihomo 内核；内核未开启时请求会失败':
       'All requests go through the mihomo core; requests fail while the core is off',
   '下载内核、订阅、选节点、测速；开启后选了「mihomo 内核」的站源与模块走内核':
