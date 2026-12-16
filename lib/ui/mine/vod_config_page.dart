@@ -15,6 +15,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../smart_load.dart';
 import '../../source_modules.dart';
+import '../../remote/remote_page.dart';
 import '../app_scope.dart';
 import '../modules/module_install.dart';
 import '../settings/settings_rows.dart';
@@ -951,6 +952,20 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
+                          onPressed: _canManage
+                              ? () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => RemotePage(store: _store),
+                                  ),
+                                )
+                              : null,
+                          icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                          label: Text(tr('扫码推送')),
+                        ),
+                      ),
+                      FocusRing(
+                        radius: 20,
+                        child: OutlinedButton.icon(
                           onPressed: _canManage ? _loadLocalResources : null,
                           icon: const Icon(Icons.folder_open_rounded, size: 18),
                           label: Text(tr('本地资源')),
@@ -1439,7 +1454,7 @@ class _SubscriptionPickerDialogState extends State<_SubscriptionPickerDialog> {
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
-            TextField(
+            FormTextField(
               controller: _search,
               decoration: InputDecoration(
                 hintText: tr('搜索名称'),
