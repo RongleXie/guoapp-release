@@ -26,6 +26,7 @@ dependencies:
   package_info_plus: ^10.2.1
   dynamic_color: ^1.9.0
   url_launcher: ^6.3.3
+  qr_flutter: ^4.1.0
   lpinyin: ^2.0.3
   google_mlkit_translation: 0.15.1
   flutter_secure_storage: 10.3.4
