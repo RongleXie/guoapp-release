@@ -160,7 +160,7 @@ class DuanjuApp extends StatefulWidget {
 
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
-  final _traversalPolicy = ReadingOrderTraversalPolicy(
+  final _traversalPolicy = NearestTraversalPolicy(
     requestFocusCallback: revealFocus,
   );
   GlobalKey<AppShellState>? _shell;
@@ -237,15 +237,64 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     }
   }
 
+  /// 焦点丢失自救：primaryFocus 只剩 scope（切页/删项/弹窗关闭/
+  /// 列表刷新后常见）时，方向/确认键第一下先把焦点落到当前页
+  /// 第一个可见可聚焦控件并吞掉这一下，画面上立刻有落点；
+  /// 不然遥控按多少下都像没反应、找不见焦点。手机触摸形态不
+  /// 介入（方向键先走遥控自救切形态）。
+  bool _rescueLostFocus(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (!_television && _formFactor == FormFactor.phone) return false;
+    if (!_focusKeys.contains(event.logicalKey) &&
+        event.logicalKey != LogicalKeyboardKey.tab) {
+      return false;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && primary is! FocusScopeNode) return false;
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    if (view == null) return false;
+    final screen = Offset.zero & (view.physicalSize / view.devicePixelRatio);
+    for (final node in FocusManager.instance.rootScope.descendants) {
+      if (!node.canRequestFocus || node.skipTraversal) continue;
+      final context = node.context;
+      if (context == null || !context.mounted) continue;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) continue;
+      var hidden = false;
+      context.visitAncestorElements((element) {
+        final widget = element.widget;
+        if ((widget is ExcludeFocus && widget.excluding) ||
+            (widget is Offstage && widget.offstage) ||
+            (widget is Visibility && !widget.visible)) {
+          hidden = true;
+          return false;
+        }
+        return true;
+      });
+      if (hidden) continue;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      if (box.size.isEmpty) continue;
+      final rect = box.localToGlobal(Offset.zero) & box.size;
+      if (!rect.overlaps(screen)) continue;
+      node.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
   KeyEventResult _blockKeyboardFocus(KeyEvent event) {
     if (PlayerKeyClaim.isClaimed(event)) return KeyEventResult.handled;
-    if (_television) return KeyEventResult.ignored;
     final key = event.logicalKey;
-    if (event is KeyDownEvent && _rescueRemote(key)) {
+    // 遥控自救切形态优先于焦点丢失自救：盒子误判平板时确认键
+    // 先切电视形态，不能被焦点落点吞掉留在平板形态。
+    if (!_television && event is KeyDownEvent && _rescueRemote(key)) {
       // 自救的这一下只负责切形态，不顺带触发当前焦点，
       // 切完初始焦点落在顶栏，下一键起遥控全通。
       return KeyEventResult.handled;
     }
+    if (_rescueLostFocus(event)) return KeyEventResult.handled;
+    if (_television) return KeyEventResult.ignored;
     final view = WidgetsBinding.instance.platformDispatcher.implicitView;
     return shouldBlockFocusKey(
           television: _television,
@@ -571,7 +620,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
               ? null
               : (String url) async {
                   if (store.locked || !store.profile.admin) {
-                    throw AppFailure(tr('电视当前不能载入接口'));
+                    throw AppFailure(tr('本机当前不能载入接口（需管理员未锁定）'));
                   }
                   final message = await loadVodConfigUrl(
                     widget.repository,
@@ -592,15 +641,14 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
               ? null
               : ({String? vodConfig, String? backup}) async {
                   if (store.locked || !store.profile.admin) {
-                    throw AppFailure(tr('电视当前不能同步'));
+                    throw AppFailure(tr('本机当前不能同步（需管理员未锁定）'));
                   }
+                  // 先校验备份、再载接口、最后导入记录：接口载入
+                  // 失败（最常见）时电视原记录原样不动，不半套；
+                  // 备份导入自带快照回滚。反序会先覆盖记录再报
+                  // 接口失败，手机以为没同步、电视却已换了记录。
+                  if (backup != null) store.validateBackup(backup);
                   final parts = <String>[];
-                  if (backup != null) {
-                    await store.importBackup(
-                      preserveDisplayModeInBackup(backup, store.displayMode),
-                    );
-                    parts.add(tr('播放记录与设置已同步'));
-                  }
                   if (vodConfig != null) {
                     parts.add(
                       await loadVodConfigUrl(
@@ -609,6 +657,25 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                         vodConfig,
                       ),
                     );
+                  }
+                  if (backup != null) {
+                    try {
+                      await store.importBackup(
+                        preserveDisplayModeInBackup(
+                          backup,
+                          // 用当前有效形态：设备是电视/遥控自救
+                          // 后即使存档 displayMode 还是 pad/phone
+                          // 也写 television，不把错误形态写回
+                          // 备份导入结果；非电视保留存档值（含
+                          // auto，不把自动钉死成 phone/pad）。
+                          television ? 'television' : store.displayMode,
+                        ),
+                      );
+                    } catch (failure) {
+                      if (parts.isEmpty) rethrow;
+                      throw AppFailure(tr('接口已载入，但播放记录与设置同步失败：{0}', [failure]));
+                    }
+                    parts.add(tr('播放记录与设置已同步'));
                   }
                   final message = parts.join(tr('；'));
                   final context = _navigator.currentContext;
@@ -653,7 +720,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final systemColor = (store?.followSystemColor ?? true)
         ? _systemColor
         : null;
-    final v3 = store?.v3Ui ?? false;
+    final v3 = store?.v3Ui ?? true;
     final seed = v3
         ? V3.accentSolid
         : systemColor ?? Color((store?.themeColor ?? ThemeColor.orange).seed);
@@ -677,7 +744,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => FocusManager.instance.highlightStrategy = television
             ? FocusHighlightStrategy.alwaysTraditional
-            : FocusHighlightStrategy.alwaysTouch,
+            : FocusHighlightStrategy.automatic,
       );
     }
     return MaterialApp(

@@ -142,6 +142,10 @@ abstract final class AppTheme {
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       brightness: brightness,
       colorScheme: scheme,
+      // 裸 Material 控件聚焦洗色统一白/黑，不冒种子紫。
+      focusColor: brightness == Brightness.dark
+          ? Colors.white.withValues(alpha: 0.18)
+          : Colors.black.withValues(alpha: 0.12),
       fontFamilyFallback: cjkFontFallback,
       scaffoldBackgroundColor: skin.background,
       canvasColor: skin.background,
@@ -213,7 +217,7 @@ abstract final class AppTheme {
       ),
       sliderTheme: SliderThemeData(
         trackHeight: 4,
-        activeTrackColor: scheme.primary,
+        activeTrackColor: skin.primaryText,
         inactiveTrackColor: skin.primaryText.withValues(alpha: 0.16),
         thumbColor: Colors.white,
         overlayColor: Colors.transparent,
@@ -230,6 +234,46 @@ abstract final class AppTheme {
               : skin.chipFill,
         ),
         trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      ),
+      // 裸 Material 控件统一白/黑，不吃种子紫。
+      checkboxTheme: CheckboxThemeData(
+        fillColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? skin.primaryText
+              : Colors.transparent,
+        ),
+        checkColor: WidgetStatePropertyAll(skin.background),
+        side: BorderSide(color: skin.secondaryText),
+      ),
+      radioTheme: RadioThemeData(
+        fillColor: WidgetStatePropertyAll(skin.primaryText),
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: skin.primaryText,
+        linearTrackColor: skin.primaryText.withValues(alpha: 0.16),
+        circularTrackColor: skin.primaryText.withValues(alpha: 0.16),
+      ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: skin.primaryText,
+        unselectedLabelColor: skin.secondaryText,
+        indicatorColor: skin.primaryText,
+        dividerColor: skin.divider,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: skin.cardStrong,
+        surfaceTintColor: Colors.transparent,
+        textStyle: TextStyle(color: skin.primaryText),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppSkin.radiusControl),
+          borderSide: BorderSide(color: skin.primaryText, width: 1.5),
+        ),
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: skin.primaryText,
+        selectionColor: skin.primaryText.withValues(alpha: 0.24),
+        selectionHandleColor: skin.primaryText,
       ),
       // 按钮毛玻璃（写死）：主要/胶囊/图标按钮统一半透明填充+细描边，
       // 形状与尺寸保留 Material 现有形态；列表小按钮不挂实时模糊，
@@ -355,6 +399,7 @@ abstract final class AppTheme {
       ),
       iconTheme: IconThemeData(color: skin.primaryText, size: 22),
       listTileTheme: ListTileThemeData(
+        selectedColor: skin.primaryText,
         iconColor: skin.secondaryText,
         textColor: skin.primaryText,
         titleTextStyle: TextStyle(
@@ -542,7 +587,7 @@ abstract final class AppTheme {
         ),
       ),
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      focusColor: colors.primary.withValues(alpha: 0.16),
+      focusColor: Colors.white.withValues(alpha: 0.12),
       iconButtonTheme: IconButtonThemeData(
         style: merged(theme.iconButtonTheme.style, sized: false),
       ),

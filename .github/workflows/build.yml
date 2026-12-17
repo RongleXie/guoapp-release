@@ -1,8 +1,6 @@
-name: Build app packages
+name: Legacy private app validation (opt-in)
 
 on:
-  schedule:
-    - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       plan_only:
@@ -51,6 +49,7 @@ env:
 jobs:
   prepare:
     if: >-
+      vars.ENABLE_PRIVATE_BUILDS == 'true' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
       github.ref == 'refs/heads/feat/ohos-poc'
     runs-on: ubuntu-latest
@@ -66,12 +65,10 @@ jobs:
       ios_build_number: ${{ steps.plan.outputs.ios_build_number }}
       platforms: ${{ steps.plan.outputs.platforms }}
     steps:
-      - &archive-checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - &archive-deps
-        name: Prepare archive checks
+      - name: Prepare archive checks
         run: |
           python3 -m venv "$RUNNER_TEMP/archive"
           "$RUNNER_TEMP/archive/bin/python" -m pip install --no-cache-dir PyYAML==6.0.2
@@ -480,7 +477,7 @@ jobs:
   ios:
     needs: [prepare, macos]
     if: needs.prepare.outputs.should_build == 'true' && needs.prepare.outputs.platforms == 'all'
-    runs-on: macos-13
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       PACKAGE_VERSION_SUFFIX: ${{ needs.prepare.outputs.suffix }}
@@ -672,42 +669,3 @@ jobs:
             smoke-logcat.txt
           if-no-files-found: ignore
           retention-days: 1
-
-  release:
-    # checks/checks-go 阻塞出包（测试红不发版）：与五平台并行跑，
-    # 平台构建通常更慢，release 等测试一般不额外拉长总时长。
-    needs: [prepare, checks, checks-go, analyze, android, windows, ios, macos, linux]
-    # !cancelled() 保证整轮被手动/并发取消时不误发布；其余 needs
-    # 逐个要求 success，测试/分析/任一平台失败或取消都拦发版。
-    # macos 尽力而为（Jordan 2026-12-15 22:17 拍板）：仍在
-    # needs 里等它出结果（成功带 dmg），但取消/失败不拦发版，
-    # 缺 dmg 时其余平台照常发、下载页与说明标注待补。
-    if: >-
-      ${{ !cancelled()
-      && needs.prepare.outputs.should_build == 'true'
-      && needs.checks.result == 'success'
-      && needs.checks-go.result == 'success'
-      && needs.analyze.result == 'success'
-      && needs.android.result == 'success'
-      && (needs.prepare.outputs.platforms == 'android-mobile'
-        || (needs.windows.result == 'success'
-          && needs.ios.result == 'success'
-          && needs.linux.result == 'success')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    steps:
-      - *archive-checkout
-      - *archive-deps
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: '{android,windows,ios-unsigned,macos,linux}'
-          path: release
-          merge-multiple: true
-      - name: Verify packages and archive only a new tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_TAG: ${{ needs.prepare.outputs.tag }}
-          ANDROID_CERT: ${{ needs.android.outputs.cert }}
-        run: '"$RUNNER_TEMP/archive/bin/python" -B scripts/app_archive.py publish'

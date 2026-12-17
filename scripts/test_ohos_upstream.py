@@ -1,5 +1,7 @@
 """Offline checks for the read-only HarmonyOS upstream monitor."""
 import base64
+import copy
+import hashlib
 import io
 import subprocess
 import tempfile
@@ -61,10 +63,11 @@ class MonitorTest(unittest.TestCase):
             return [{'sha': identity(code)} for code in self.history]
         if path.startswith('releases?'):
             return self.releases
-        if path == 'git/matching-refs/tags/ohos-v':
+        if path in ('git/matching-refs/tags/ohos-v', 'git/matching-refs/tags/v'):
+            prefix = path.split('/')[-1]
             return [{'ref': 'refs/tags/' + r['tag_name'],
                      'object': {'type': 'commit', 'sha': r['target_commitish']}}
-                    for r in self.releases]
+                    for r in self.releases if r['tag_name'].startswith(prefix)]
         raise AssertionError(path)
 
     def check(self, status, *args):
@@ -120,6 +123,47 @@ class MonitorTest(unittest.TestCase):
         self.codes[identity(1249)] = 248
         self.assertIn('与实际构建提交的版本不符', self.check(2))
 
+    def unified_release(self, code=250):
+        item = dict(tag_name='v' + version(code).replace('+', '-'),
+                    target_commitish=identity(code + 1000), draft=False, prerelease=False)
+        digests = {name: hashlib.sha256(name.encode()).hexdigest()
+                   for name in monitor.unified.asset_names(version(code)) - {'SHA256SUMS'}}
+        digests['SHA256SUMS'] = hashlib.sha256(monitor.unified.checksum_bytes(digests)).hexdigest()
+        item['assets'] = [dict(name=name, digest='sha256:' + value, size=1,
+                               state='uploaded', id=index)
+                          for index, (name, value) in enumerate(digests.items())]
+        return item
+
+    def test_unified_release_covers_current_version_with_legacy_history(self):
+        self.releases[0] = self.unified_release()
+        output = self.check(0)
+        self.assertIn('248、249、250', output)
+        self.assertNotIn('缺少正式 Release', output)
+
+    def test_unified_release_rejects_missing_duplicate_or_invalid_assets(self):
+        item = self.unified_release()
+        for assets in (item['assets'][:-1], item['assets'] + [item['assets'][0]]):
+            self.releases[0] = dict(item, assets=assets)
+            self.assertIn('18 份附件或摘要异常', self.check(2))
+        self.releases[0] = copy.deepcopy(item)
+        self.releases[0]['assets'][0]['digest'] = 'sha256:' + '0' * 64
+        with patch.object(monitor.unified, 'api', return_value=b'invalid sums'):
+            self.assertIn('18 份附件或摘要异常', self.check(2))
+
+    def test_unrelated_formal_v_tags_are_ignored_and_do_not_cover_missing_versions(self):
+        for tag in ('vendor-library', 'v2.5.56', 'v2.5.56-invalid'):
+            self.releases.append(dict(self.unified_release(), tag_name=tag, target_commitish='main'))
+        self.check(0)
+        self.releases[0] = dict(self.unified_release(), tag_name='v2.5.56-invalid')
+        self.assertIn('缺少正式 Release 2.5.56+250', self.check(1))
+
+    def test_unified_release_rejects_wrong_source_version(self):
+        self.releases[0] = self.unified_release()
+        self.ohos = identity(2250)
+        self.codes[self.ohos] = 250
+        self.codes[identity(1250)] = 249
+        self.assertIn('与实际构建提交的版本不符', self.check(2))
+
     def test_diverged_upstream(self):
         self.upstream = identity(251)
         self.bases[(self.mirror, self.upstream)] = identity(249)
@@ -167,7 +211,10 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(workflow['on']['schedule'], [{'cron': '17 1 * * *'}])
         job = workflow['jobs']['check']
         build = load('ohos.yml')['jobs']['build']
-        self.assertEqual(job['if'], build['if'])
+        self.assertIn("github.repository == 'RongleXie/guoapp'", job['if'])
+        self.assertIn("github.ref == 'refs/heads/feat/ohos-poc'", job['if'])
+        self.assertNotIn('ENABLE_PRIVATE_BUILDS', job['if'])
+        self.assertIn('ENABLE_PRIVATE_BUILDS', build['if'])
         checkout = next(step['uses'] for step in build['steps']
                         if step.get('uses', '').startswith('actions/checkout@'))
         self.assertEqual(job['steps'][0]['uses'], checkout)

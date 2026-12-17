@@ -174,7 +174,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         if (playing) {
           _scheduleHide();
         } else if (_session.paused) {
-          // 暂停呼出菜单且不自动藏（单击/中心/底栏/空格同路）。
+          // 暂停呼出菜单且不自动藏（中心/底栏/空格/双击中间同路）。
           _visible = true;
         }
         _refresh();
@@ -315,12 +315,24 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     }
   }
 
-  /// 单击/鼠标单击暂停/继续并呼出菜单：暂停后菜单常显，
-  /// 继续后按计时自动藏。选集/弹窗开时点外由遮罩关，不走这里。
+  /// PC 鼠标单击/平板触摸单击只显/隐菜单，画面不暂停
+  /// （Jordan 2026-12-17 纠正定版）：第一下呼出菜单、再点
+  /// 藏起，暂停/继续走中心按钮、底栏或空格。暂停/卡住/
+  /// 未就绪/选集开着时菜单常显，单击不藏（恢复播放入口
+  /// 不能消失）。选集/弹窗开时点外由遮罩关，不走这里。
   void _singleTap() {
     widget.onSurface();
-    _show();
-    _session.togglePlayback();
+    if (_visible &&
+        !_session.paused &&
+        !_session.stalled &&
+        _session.ready &&
+        !_episodesOpen &&
+        _popup == null) {
+      _hideTimer?.cancel();
+      setState(() => _visible = false);
+    } else {
+      _show();
+    }
   }
 
   void _wheel(PointerSignalEvent event) {
@@ -362,7 +374,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   void _desktopPointerUp(PointerUpEvent event) {
     if (event.pointer == _primaryPointer) {
       // 倍速等弹窗开着时点面板外只关弹窗，不暂停、不翻转显隐
-      // （触摸面已有遮罩拦截，桌面此前会穿透到单击暂停）。
+      // （触摸面已有遮罩拦截，桌面此前会穿透到单击显/隐）。
       if (_popup != null) {
         _primaryPointer = null;
         _primaryDown = null;
@@ -387,8 +399,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       }
       _lastDesktopTap = event.position;
       _tapTimer?.cancel();
-      // PC 鼠标单击暂停/继续+呼出菜单，双击进/出全屏不变；
-      // 等双击窗口过完才触发，双击不先暂停再翻回来。
+      // PC 鼠标单击只显/隐菜单不暂停，双击进/出全屏不变；
+      // 等双击窗口过完才触发，双击不先翻转菜单再翻回来。
       _tapTimer = Timer(kDoubleTapTimeout, () {
         _lastDesktopTap = null;
         if (!mounted) return;
@@ -982,7 +994,9 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   Widget _toolbar(BuildContext context, double width, bool visible) {
     final colors = Theme.of(context).colorScheme;
     final state = _session.player.state;
-    final playing = state.playing;
+    // 图标以播放意图为准：缓冲时内核 playing=false，
+    // 不能把暂停键画成播放键。
+    final playing = !_session.paused;
     final ready = _session.ready;
     final sleeping = _session.sleepAt != null || _session.sleepAtEpisodeEnd;
     final clockSample = state.duration.inSeconds >= 3600
@@ -1831,11 +1845,32 @@ class _SwitchLineButton extends StatefulWidget {
 
 class _SwitchLineButtonState extends State<_SwitchLineButton> {
   final _focus = FocusNode(debugLabel: switchLineFocusLabel);
+  FocusNode? _previous;
+
+  @override
+  void initState() {
+    super.initState();
+    _previous = FocusManager.instance.primaryFocus;
+  }
 
   @override
   void dispose() {
+    final previous = _previous;
+    final hadFocus = _focus.hasPrimaryFocus;
     _focus.dispose();
     super.dispose();
+    // 浮钮消失后还焦原控件，不掉 scope 吞第一键。
+    if (hadFocus && previous != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final primary = FocusManager.instance.primaryFocus;
+        if ((primary == null || primary is FocusScopeNode) &&
+            previous.context?.mounted == true &&
+            previous.canRequestFocus &&
+            !previous.skipTraversal) {
+          previous.requestFocus();
+        }
+      });
+    }
   }
 
   @override

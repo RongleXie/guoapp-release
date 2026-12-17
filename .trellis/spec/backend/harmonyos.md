@@ -1,5 +1,7 @@
 # HarmonyOS 核心、打包与安装
 
+当前应用发行遵循[私有统一发行](private-release.md)。下面的独立鸿蒙发布命令和 `ohos-v...` 记录仅用于理解旧版本。新版本由公开库统一构建、校验并发布到私有库，不再自动创建独立鸿蒙 Release。设备签名与真机验收契约继续适用。
+
 ## 1. 适用范围
 
 同步内置红果模块或榜单时，一并检查模块声明、Go 序列化和 Dart 旧缓存兼容性。
@@ -11,7 +13,7 @@
 ## 2. 接口
 
 - `python -B -X utf8 scripts/ohos_upstream.py [--output 文件.md]` 只读检查分支、版本与归档元数据。
-- `python -B -X utf8 scripts/ohos_verify_archive.py --run ID --commit 完整SHA --upstream 上游SHA` 在 Artifact 有效期内复核自动发布的原包。
+- `python -B -X utf8 scripts/ohos_verify_archive.py --run ID --commit 完整SHA --upstream 上游SHA` 仅用于旧独立鸿蒙发行，在 Artifact 有效期内复核原包。统一发行改用私有统一脚本的 18 附件校验与原公开运行来源。
 
 - 榜单经 `native/core/provider_rankings.go` 传到 `lib/ranking_models.dart`，分别调用 `RankingBoard.fromJson`、`RankingItem.fromJson` 与 `groupRankingBoards`。
 

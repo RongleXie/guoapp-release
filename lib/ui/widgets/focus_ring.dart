@@ -88,6 +88,139 @@ void revealFocus(
   }
 }
 
+/// 方向键最近邻遍历：上下左右落到几何上最近的控件。
+///
+/// Flutter 默认方向算法按「带」分组打分，宽控件（顶栏搜索框）
+/// 会抢走同行相邻胶囊的右键——分类行焦点在「推荐」按右跳到
+/// 上方搜索框，而不是右边的「全部」。遥控口径就是最近一个：
+/// 主轴间隙 + 横轴错位加权，同行相邻必然胜过跨行远控件，
+/// 网格里同列正下方胜过斜下方。Tab 顺序仍走父类
+/// （ReadingOrder / Ordered），只换方向键落点。
+bool focusNearestInDirection(
+  FocusNode current,
+  TraversalDirection direction,
+  TraversalRequestFocusCallback? requestFocusCallback,
+) {
+  final currentContext = current.context;
+  if (currentContext == null) return false;
+  final currentBox = currentContext.findRenderObject();
+  if (currentBox is! RenderBox || !currentBox.attached || !currentBox.hasSize) {
+    return false;
+  }
+  final from = currentBox.localToGlobal(Offset.zero) & currentBox.size;
+  final scope = current.nearestScope;
+  if (scope == null) return false;
+  FocusNode? best;
+  var bestScore = double.infinity;
+  for (final node in scope.traversalDescendants) {
+    if (node == current || !node.canRequestFocus || node.skipTraversal) {
+      continue;
+    }
+    final context = node.context;
+    if (context == null || !context.mounted) continue;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) continue;
+    var hidden = false;
+    context.visitAncestorElements((element) {
+      final widget = element.widget;
+      if ((widget is ExcludeFocus && widget.excluding) ||
+          (widget is Offstage && widget.offstage) ||
+          (widget is Visibility && !widget.visible)) {
+        hidden = true;
+        return false;
+      }
+      return true;
+    });
+    if (hidden) continue;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+    if (box.size.isEmpty) continue;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    // 主轴间隙：候选在方向一侧的边与当前边距离；负值是
+    // 主轴投影重叠（错行排布），重叠过半的容器类候选排除，
+    // 免得包住当前控件的大卡抢走相邻小控件。
+    // 横轴错位：两矩形横轴投影的间隙，同行/同列为 0。
+    final (primaryGap, crossGap, crossCenter) = switch (direction) {
+      TraversalDirection.right => (
+        rect.left - from.right,
+        _axisGap(from.top, from.bottom, rect.top, rect.bottom),
+        (rect.center.dy - from.center.dy).abs(),
+      ),
+      TraversalDirection.left => (
+        from.left - rect.right,
+        _axisGap(from.top, from.bottom, rect.top, rect.bottom),
+        (rect.center.dy - from.center.dy).abs(),
+      ),
+      TraversalDirection.down => (
+        rect.top - from.bottom,
+        _axisGap(from.left, from.right, rect.left, rect.right),
+        (rect.center.dx - from.center.dx).abs(),
+      ),
+      TraversalDirection.up => (
+        from.top - rect.bottom,
+        _axisGap(from.left, from.right, rect.left, rect.right),
+        (rect.center.dx - from.center.dx).abs(),
+      ),
+    };
+    final primarySize = switch (direction) {
+      TraversalDirection.right ||
+      TraversalDirection.left => math.min(from.width, rect.width),
+      TraversalDirection.down ||
+      TraversalDirection.up => math.min(from.height, rect.height),
+    };
+    if (primaryGap < -primarySize / 2) continue;
+    // 中心必须在方向一侧，避免同行左侧宽控件被右键选中。
+    final centerDelta = switch (direction) {
+      TraversalDirection.right => rect.center.dx - from.center.dx,
+      TraversalDirection.left => from.center.dx - rect.center.dx,
+      TraversalDirection.down => rect.center.dy - from.center.dy,
+      TraversalDirection.up => from.center.dy - rect.center.dy,
+    };
+    if (centerDelta <= 1) continue;
+    final score =
+        math.max(primaryGap, 0) +
+        math.max(-primaryGap, 0) * 0.5 +
+        crossGap * 2 +
+        crossCenter * 0.05;
+    if (score < bestScore) {
+      bestScore = score;
+      best = node;
+    }
+  }
+  if (best == null) return false;
+  if (requestFocusCallback != null) {
+    requestFocusCallback(best);
+  } else {
+    best.requestFocus();
+  }
+  return true;
+}
+
+double _axisGap(double aStart, double aEnd, double bStart, double bEnd) {
+  if (bStart > aEnd) return bStart - aEnd;
+  if (aStart > bEnd) return aStart - bEnd;
+  return 0;
+}
+
+/// 全局方向遍历：Tab 走阅读序，方向键走最近邻。
+class NearestTraversalPolicy extends ReadingOrderTraversalPolicy {
+  NearestTraversalPolicy({super.requestFocusCallback});
+
+  @override
+  bool inDirection(FocusNode currentNode, TraversalDirection direction) =>
+      focusNearestInDirection(currentNode, direction, requestFocusCallback);
+}
+
+/// 侧栏等显式顺序组：Tab 走 NumericFocusOrder，方向键走最近邻，
+/// 与全局口径一致，不再由默认算法跨行乱跳。
+class OrderedNearestTraversalPolicy extends OrderedTraversalPolicy {
+  OrderedNearestTraversalPolicy({super.requestFocusCallback});
+
+  @override
+  bool inDirection(FocusNode currentNode, TraversalDirection direction) =>
+      focusNearestInDirection(currentNode, direction, requestFocusCallback);
+}
+
 class FocusOutlineScrollBehavior extends MaterialScrollBehavior {
   const FocusOutlineScrollBehavior();
 
@@ -179,16 +312,24 @@ class _OutlinePainter extends CustomPainter {
     final leader = outline.link.leaderSize;
     if (leader == null || _outlineMoving.value) return;
     final inset = outline.spread - 1.5;
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        (Offset.zero & leader).inflate(inset),
-        Radius.circular(outline.radius + inset),
-      ),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..color = outline.color,
-    );
+    final rect = (Offset.zero & leader).inflate(inset);
+    final radius = Radius.circular(outline.radius + inset);
+    // 白色细边 2dp + 1dp 黑色伴随边，浅色海报上也看得见。
+    canvas
+      ..drawRRect(
+        RRect.fromRectAndRadius(rect.inflate(1.5), radius),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3
+          ..color = const Color(0x99000000),
+      )
+      ..drawRRect(
+        RRect.fromRectAndRadius(rect, radius),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = outline.color,
+      );
   }
 
   @override
@@ -270,6 +411,11 @@ class _FocusOutlineMotionState extends State<FocusOutlineMotion>
     _from = from;
     _outlineMoving.value = true;
     _motion.forward(from: 0);
+    // Ticker 被关（后台路由/offstage）时动画永不完成，静态描边
+    // 会被永久抑制；超时强制复位，焦点环必须回来。
+    Timer(const Duration(milliseconds: 300), () {
+      if (!_motion.isAnimating) _outlineMoving.value = false;
+    });
   }
 
   void _track() {
@@ -319,6 +465,16 @@ class _MotionPainter extends CustomPainter {
     canvas
       ..save()
       ..clipRect(ring.clip)
+      ..drawRRect(
+        RRect.fromRectAndRadius(
+          ring.rect.inflate(1.5),
+          Radius.circular(ring.radius + 1.5),
+        ),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ring.stroke + 1
+          ..color = const Color(0x99000000),
+      )
       ..drawRRect(
         RRect.fromRectAndRadius(ring.rect, Radius.circular(ring.radius)),
         Paint()
@@ -442,7 +598,7 @@ class _FocusOutlineState extends State<FocusOutline> {
     return (
       rect: rect,
       radius: math.min((widget.radius + inset) * scale, rect.shortestSide / 2),
-      stroke: 3 * scale,
+      stroke: 2 * scale,
       clip: MatrixUtils.transformRect(
         area.getTransformTo(root),
         Offset.zero & area.size,
@@ -458,8 +614,7 @@ class _FocusOutlineState extends State<FocusOutline> {
       return widget.child;
     }
     _ensureTracking(context);
-    final colors = Theme.of(context).colorScheme;
-    _color = colors.onSurface;
+    _color = Colors.white;
     final _Outline? outline = widget.visible
         ? (
             link: _link!,
@@ -488,7 +643,7 @@ class FocusRing extends StatefulWidget {
     required this.radius,
     required this.child,
     this.offset = 3,
-    this.scale = 1.06,
+    this.scale = 1.05,
   });
   final double radius;
   final Widget child;
@@ -503,6 +658,24 @@ class _FocusRingState extends State<FocusRing> {
   bool _focused = false;
 
   @override
+  void initState() {
+    super.initState();
+    // highlightMode 翻转（切电视形态/首帧 strategy 落地）不触发
+    // 焦点变化，不监听的话初始焦点要等按一次方向键才显形。
+    FocusManager.instance.addListener(_highlightChanged);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_highlightChanged);
+    super.dispose();
+  }
+
+  void _highlightChanged() {
+    if (_focused && mounted) setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) {
     final television = AppScope.televisionOf(context);
     final visible = focusVisible(_focused);
@@ -512,7 +685,7 @@ class _FocusRingState extends State<FocusRing> {
       offset: widget.offset,
       child: widget.child,
     );
-    if (television) {
+    if (television || visible) {
       child = AnimatedScale(
         scale: visible ? widget.scale : 1,
         duration: const Duration(milliseconds: 120),
@@ -548,21 +721,21 @@ class FocusPill extends StatelessWidget {
     const duration = Duration(milliseconds: 120);
     final colors = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final television = AppScope.televisionOf(context);
     return ListenableBuilder(
-      listenable: focusNode,
+      listenable: Listenable.merge([focusNode, FocusManager.instance]),
       builder: (context, child) {
-        final focused =
-            television && selected && focusVisible(focusNode.hasPrimaryFocus);
+        final focused = focusVisible(focusNode.hasPrimaryFocus);
         final style = DefaultTextStyle.of(context).style.merge(textStyle);
         return AnimatedScale(
-          scale: focused ? 1.06 : 1,
+          scale: focused ? 1.05 : 1,
           duration: duration,
           child: AnimatedContainer(
             duration: duration,
             decoration: ShapeDecoration(
               shape: StadiumBorder(
-                side: selected && !focused
+                side: focused
+                    ? BorderSide(color: dark ? Colors.black : Colors.white, width: 2)
+                    : selected
                     ? BorderSide(
                         color: dark
                             ? V3.glassCardBorder
@@ -616,26 +789,33 @@ class _TileFocusState extends State<TileFocus> {
   void initState() {
     super.initState();
     _focusNode.addListener(_changed);
+    FocusManager.instance.addListener(_changed);
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_changed);
     _focusNode.dispose();
     super.dispose();
   }
 
-  void _changed() => setState(() {});
+  void _changed() {
+    if (mounted) setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
     final tile = widget.builder(_focusNode);
-    if (!AppScope.televisionOf(context)) return tile;
+    if (!AppScope.televisionOf(context) &&
+        !focusVisible(_focusNode.hasPrimaryFocus)) {
+      return tile;
+    }
     return Theme(
       data: Theme.of(context).copyWith(focusColor: Colors.transparent),
       child: FocusOutline(
         visible: focusVisible(_focusNode.hasPrimaryFocus),
         radius: 20,
-        offset: -3,
+        offset: 3,
         child: tile,
       ),
     );

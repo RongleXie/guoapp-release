@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
+import private_release as unified
 
 from ohos_publish import REPO, VERSION, check_existing, parse_version, version_code
 
@@ -112,24 +113,42 @@ def versions(upstream):
 
 
 def archives():
-    refs = api(REPO, 'git/matching-refs/tags/ohos-v')
-    tags = {ref['ref']: ref['object']['sha'] for ref in refs if ref['object']['type'] == 'commit'}
+    refs = (api(REPO, 'git/matching-refs/tags/ohos-v')
+            + api(REPO, 'git/matching-refs/tags/v'))
+    tags = {}
+    for ref in refs:
+        target = ref['object']
+        if target['type'] == 'tag':
+            target = api(REPO, 'git/tags/' + target['sha'])['object']
+        if target['type'] == 'commit':
+            tags[ref['ref']] = target['sha']
     result = {}
     for release in pages(REPO, 'releases'):
         tag = release['tag_name']
-        if release['draft'] or release['prerelease'] or not tag.startswith('ohos-v'):
+        unified_tag = re.fullmatch(r'v([0-9]+[.][0-9]+[.][0-9]+)-([1-9][0-9]*)', tag)
+        if (release['draft'] or release['prerelease']
+                or not (tag.startswith('ohos-v') or unified_tag)):
             continue
-        match = re.fullmatch(rf'ohos-v({VERSION})-([0-9a-f]{{7}})', tag)
         commit = sha(release['target_commitish'])
-        if not match or commit[:7] != match[2]:
-            raise Incomplete('鸿蒙 Release 标签与构建提交不匹配。')
-        try:
-            check_existing(release, tags.get('refs/tags/' + tag), commit)
-        except SystemExit:
-            raise Incomplete(f'{tag} 的标签、目标提交或七份附件异常。') from None
-        if version(REPO, commit) != match[1]:
+        if tag.startswith('ohos-v'):
+            match = re.fullmatch(rf'ohos-v({VERSION})-([0-9a-f]{{7}})', tag)
+            if not match or commit[:7] != match[2]:
+                raise Incomplete('鸿蒙 Release 标签与构建提交不匹配。')
+            release_version = match[1]
+            try:
+                check_existing(release, tags.get('refs/tags/' + tag), commit)
+            except SystemExit:
+                raise Incomplete(f'{tag} 的标签、目标提交或七份附件异常。') from None
+        else:
+            release_version = unified_tag[1] + '+' + unified_tag[2]
+            info = dict(version=release_version, tag=tag, private_sha=commit)
+            try:
+                unified.archived(info, release, tags.get('refs/tags/' + tag))
+            except (SystemExit, subprocess.SubprocessError):
+                raise Incomplete(f'{tag} 的标签、目标提交、18 份附件或摘要异常。') from None
+        if version(REPO, commit) != release_version:
             raise Incomplete(f'{tag} 与实际构建提交的版本不符。')
-        result.setdefault(match[1], []).append(commit)
+        result.setdefault(release_version, []).append(commit)
     return result
 
 
@@ -179,7 +198,7 @@ def inspect_upstream():
         f'- 私有镜像 main　{mirrored}（{mirror[:7]}）',
         f'- 鸿蒙 {BRANCH}　{current}（{ohos[:7]}），合入上游至 {common[:7]}',
         '- 已归档构建号　' + ('、'.join(str(n) for n in sorted(map(version_code, releases))) or '无'),
-        f'- 从 +{FIRST_CODE} 起检查连续归档，仅核对标签、提交与附件元数据。',
+        f'- 从 +{FIRST_CODE} 起检查连续归档，兼容历史鸿蒙及统一版本标签，核对提交、附件与统一摘要。',
     ]
     if todo:
         lines.extend(['', '## 待处理', '', *('- ' + item for item in todo)])

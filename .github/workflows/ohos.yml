@@ -1,42 +1,10 @@
-name: HarmonyOS ARM64 Release
+name: Legacy private HarmonyOS validation (opt-in)
 
 on:
-  push:
-    branches: [feat/ohos-poc]
-    paths:
-      - '.github/workflows/ohos.yml'
-      - 'scripts/ci_ohos.sh'
-      - 'scripts/app_build.py'
-      - 'scripts/build_ohos.py'
-      - 'scripts/ohos_native.py'
-      - 'scripts/ohos_device.py'
-      - 'scripts/ohos_release.py'
-      - 'scripts/ohos_publish.py'
-      - 'scripts/ohos/app/**'
-      - 'scripts/ohos/gcc_android_ohos.c'
-      - 'lib/**'
-      - 'native/**'
-      - 'assets/**'
-      - 'bundled-modules/hongguo/**'
-      - 'packages/shared_preferences_windows/**'
-      - 'packages/media_kit_libs_windows_video/**'
-      - 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png'
-      - 'pubspec.yaml'
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: '构建成功后创建正式 Release'
-        required: true
-        type: boolean
-        default: false
-      release_notes:
-        description: '可选的鸿蒙补充说明（纯文本）'
-        required: false
-        type: string
-        default: ''
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 concurrency:
@@ -46,13 +14,11 @@ concurrency:
 jobs:
   build:
     if: >-
+      vars.ENABLE_PRIVATE_BUILDS == 'true' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
       github.ref == 'refs/heads/feat/ohos-poc'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    outputs:
-      release_tag: ${{ steps.release.outputs.tag }}
-      release_version: ${{ steps.release.outputs.version }}
     steps:
       - name: Free space for the HarmonyOS SDK on the hosted VM
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
@@ -82,21 +48,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-      - name: Decide whether to archive this version
-        id: release
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          PUBLISH_RELEASE: ${{ inputs.publish_release }}
-        run: python3 -B scripts/ohos_publish.py plan
-      - name: Verify all seven Release assets
-        if: steps.release.outputs.publish == 'true'
-        run: python3 -B scripts/ohos_release.py --output "$RUNNER_TEMP/guoapp-release-candidate"
-      - name: Archive verified unsigned HAP on GitHub Releases
-        if: steps.release.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
-          BEFORE_SHA: ${{ github.event.before }}
-          PUBLISH_RELEASE: ${{ inputs.publish_release }}
-        run: python3 -B scripts/ohos_publish.py publish

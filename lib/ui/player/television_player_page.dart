@@ -13,6 +13,7 @@ import '../../playback_session.dart';
 import '../app_scope.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
+import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'chip_reveal.dart';
 import 'danmaku_overlay.dart';
@@ -26,6 +27,22 @@ import 'player_status.dart';
 import 'player_surface.dart';
 import 'player_video.dart';
 import 'skip_settings.dart';
+
+/// 菜单初始焦点：当前值不在档位表（自定义倍速/音量）时
+/// 落数值最近的档位下标。
+int nearestMenuIndex(List<Object> values, num selected) {
+  var best = 0;
+  var bestDiff = double.infinity;
+  for (final (index, value) in values.indexed) {
+    if (value is! num) continue;
+    final diff = (value - selected).abs().toDouble();
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = index;
+    }
+  }
+  return best;
+}
 
 enum _Menu { speed, quality, fit, skip, sleep, volume }
 
@@ -72,6 +89,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _panelFocus = FocusNode(debugLabel: 'tv-player-episodes');
   final _retry = FocusNode();
   final _options = <FocusNode>[];
+  final _menuScroll = ScrollController();
   final _links = {for (final menu in _Menu.values) menu: LayerLink()};
   StreamSubscription<bool>? _playing;
   Player? _bound;
@@ -155,6 +173,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _seekCommit?.cancel();
     _seekDisplay?.cancel();
     _seekTarget.dispose();
+    _menuScroll.dispose();
     _noticeTimer?.cancel();
     for (final node in [
       _surface,
@@ -250,6 +269,19 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _scheduleHide();
   }
 
+  /// TV 暂停/继续统一入口（OK/媒体键/播放钮/双击）：暂停时
+  /// 呼出菜单且不自动藏（缓冲中 playing 流不发事件，不能只靠
+  /// 监听呼出）；继续时菜单已显则按计时自动藏，菜单藏着则
+  /// 保持藏着不打扰画面。
+  void _togglePause() {
+    _session.togglePlayback();
+    if (_session.paused) {
+      _reveal();
+    } else if (_visible) {
+      _scheduleHide();
+    }
+  }
+
   void _back() {
     if (_menu != null) {
       _closeMenu();
@@ -260,12 +292,18 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
+  /// TV 点按画面与各播放面同口径：只显/隐菜单不暂停；
+  /// 暂停/报错/未就绪/卡住时菜单常显，点按不藏（与横屏/
+  /// 竖屏/PC 一致，恢复播放入口不能消失）。
   void _tapSurface() {
     if (_menu != null) {
       _closeMenu();
     } else if (_panel) {
       _closePanel();
-    } else if (_visible) {
+    } else if (_visible &&
+        !_session.paused &&
+        !_session.stalled &&
+        _session.ready) {
       _hide();
     } else {
       _reveal();
@@ -277,7 +315,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     // 无面板时双击暂停/继续（TV 面单击只显隐菜单，遥控 OK 暂停不走这里）。
     if (_menu != null) return _closeMenu();
     if (_panel) return _closePanel();
-    _session.togglePlayback();
+    _togglePause();
   }
 
   Duration? _seekFraction(double dx, double width) {
@@ -427,7 +465,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (_session.skipRange.enabled) _SkipItem.clear,
     ],
     _Menu.sleep => const [0, -1, 15, 30, 60, 90],
-    _Menu.volume => const [0, 30, 50, 80, 100, 150, 200],
+    // 未开音量增强时不摆 150/200 假档（选了会被钳回 100）。
+    _Menu.volume => [
+      for (final value in const [0, 30, 50, 80, 100, 150, 200])
+        if (value <= _session.volumeMax) value,
+    ],
   };
 
   Object? _selected(_Menu menu) => switch (menu) {
@@ -463,10 +505,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           ),
         ),
         actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(tr('关闭')),
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(tr('关闭')),
+            ),
           ),
         ],
       ),
@@ -490,9 +535,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _panel = false;
     });
     final selected = _selected(menu);
-    final index = selected == null ? 0 : values.indexOf(selected);
+    var index = selected == null ? 0 : values.indexOf(selected);
+    if (index < 0 && selected is num) {
+      // 自定义倍速 1.03 / 音量 65 不在档位表：焦点落最近档，
+      // 不能落第一档（倍速第一档 3×，误按确认直接跳 3 倍）。
+      index = nearestMenuIndex(values, selected);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _menu == menu) {
+        // 上个菜单的滚动位置不带过来；落焦后 onFocusChange
+        // 会把选中档滚入可见区。
+        if (_menuScroll.hasClients) _menuScroll.jumpTo(0);
         _options[index < 0 ? 0 : index].requestFocus();
       }
     });
@@ -657,7 +710,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (down) {
         switch (_panelZone) {
           case 2:
-            EpisodeOrder.toggle();
+            // 单集没有正倒序切换钮（不渲染）：绝不能盲切顺序，
+            // 焦点回选集网格。
+            if (_session.detail.episodes.length > 1) {
+              EpisodeOrder.toggle();
+            } else {
+              setState(() => _panelZone = 0);
+            }
           case 3:
             setState(() => _panelZone = 0);
           case 1:
@@ -671,6 +730,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (!_arrows.contains(key)) return KeyEventResult.ignored;
     final count = _session.detail.episodes.length;
     setState(() {
+      // 不存在的区（单集的正倒序、未分组的分组行）不许停留：
+      // 焦点会落在没渲染的控件上看不见。先归位到选集网格，
+      // 再按本次方向键正常移动。
+      if ((_panelZone == 2 && count <= 1) ||
+          (_panelZone == 3 && !_grouped)) {
+        _panelZone = 0;
+      }
       if (_panelZone == 2) {
         if (key == LogicalKeyboardKey.arrowDown) {
           _panelZone = _grouped ? 3 : 0;
@@ -726,9 +792,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             _panelIndex = _indexAt(offset - 2);
           } else if (_grouped) {
             _panelZone = 3;
-          } else {
+          } else if (count > 1) {
             _panelZone = 2;
           }
+          // 单集：上方没有正倒序区，焦点原地留在这一集上可见。
         case LogicalKeyboardKey.arrowDown:
           if (offset + 2 < size) {
             _panelIndex = _indexAt(offset + 2);
@@ -844,13 +911,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     switch (key) {
       case LogicalKeyboardKey.mediaPlayPause || LogicalKeyboardKey.space:
-        if (down) _session.togglePlayback();
+        if (down) _togglePause();
         return KeyEventResult.handled;
       case LogicalKeyboardKey.mediaPlay || LogicalKeyboardKey.mediaPause:
         if (down &&
-            _session.player.state.playing !=
-                (key == LogicalKeyboardKey.mediaPlay)) {
-          _session.togglePlayback();
+            !_session.paused != (key == LogicalKeyboardKey.mediaPlay)) {
+          _togglePause();
         }
         return KeyEventResult.handled;
       case LogicalKeyboardKey.mediaTrackNext:
@@ -866,12 +932,16 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         _step(-10);
         return KeyEventResult.handled;
     }
+    // 菜单键呼出播控菜单（Jordan 2026-12-17 定版），不暂停；
+    // 选集走底栏「选集」钮。子菜单/选集面板开着时菜单键先关它。
     if (key == LogicalKeyboardKey.contextMenu) {
-      if (down && _menu == null) {
-        if (_panel) {
+      if (down) {
+        if (_menu != null) {
+          _closeMenu();
+        } else if (_panel) {
           _closePanel();
         } else {
-          _openPanel();
+          _reveal();
         }
       }
       return KeyEventResult.handled;
@@ -888,7 +958,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         _step(horizontal * 10);
         return KeyEventResult.handled;
       }
-      if (_arrows.contains(key) || _confirms.contains(key)) {
+      // 菜单藏着时 OK 暂停/继续（暂停同时呼出菜单）；
+      // 下键/上键/菜单键只呼出菜单，画面不暂停。
+      if (_confirms.contains(key)) {
+        if (down) _togglePause();
+        return KeyEventResult.handled;
+      }
+      if (_arrows.contains(key)) {
         if (down) _reveal();
         return KeyEventResult.handled;
       }
@@ -902,11 +978,20 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       } else if (key == LogicalKeyboardKey.arrowDown) {
         _play.requestFocus();
       } else if (_confirms.contains(key)) {
-        if (down) _session.togglePlayback();
+        if (down) _togglePause();
       } else if (key != LogicalKeyboardKey.arrowUp) {
         return KeyEventResult.ignored;
       }
       return KeyEventResult.handled;
+    }
+    if (_confirms.contains(key)) {
+      // 焦点在播控行上 OK 激活聚焦项（放行给按钮）；焦点丢在
+      // 画面上时 OK 暂停/继续，不能是死键。
+      if (node == null || !_row.contains(node)) {
+        if (down) _togglePause();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
     }
     if (!_arrows.contains(key)) return KeyEventResult.ignored;
     if (node != null && _row.contains(node)) {
@@ -930,7 +1015,14 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       final delta = key == LogicalKeyboardKey.arrowRight
           ? customSpeedStep
           : -customSpeedStep;
-      unawaited(_change(() => _session.setSpeed(_session.speed + delta)));
+      final next = clampCustomSpeed(_session.speed + delta);
+      unawaited(_change(() => _session.setSpeed(next)));
+      // 焦点跟随到与新倍速最近的档位：微调跨过档位中点后
+      // 焦点还停在旧档，误按确认会跳回旧档倍速。
+      final values = _values(menu);
+      if (values.isNotEmpty && _options.length >= values.length) {
+        _options[nearestMenuIndex(values, next)].requestFocus();
+      }
       return KeyEventResult.handled;
     }
     final values = _values(menu);
@@ -1064,7 +1156,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   Widget _controls(BuildContext context) {
-    final playing = _session.player.state.playing;
+    // 图标以播放意图为准，缓冲时内核 playing=false 不误画播放键。
+    final playing = !_session.paused;
     final menu = _menu;
     final preferences = _session.preferences;
     return Stack(
@@ -1127,7 +1220,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   _play,
                   playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   playing ? tr('暂停') : tr('播放'),
-                  _session.togglePlayback,
+                  _togglePause,
                   strong: true,
                 ),
                 _round(
@@ -1717,12 +1810,24 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           ),
         ],
       ),
-      child: IntrinsicWidth(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 2,
-          children: [
+      // 档位多（清晰度/倍速）或矮屏时菜单限高滚动：原来整列
+      // 向上溢出屏幕，焦点档在屏外看不见。限高留出底胶囊与
+      // 顶边距，落焦项由 onFocusChange 滚入可见区。
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: math.max(
+            160.0,
+            MediaQuery.sizeOf(context).height - 140,
+          ),
+        ),
+        child: IntrinsicWidth(
+          child: SingleChildScrollView(
+            controller: _menuScroll,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 2,
+              children: [
             for (final (index, value) in values.indexed)
               ListenableBuilder(
                 listenable: _options[index],
@@ -1753,6 +1858,20 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     child: InkWell(
                       focusNode: _options[index],
                       onTap: () => _pick(menu, value),
+                      onFocusChange: (focused) {
+                        if (!focused) return;
+                        // 档位多时焦点档必须滚入菜单可见区，
+                        // 最小滚动不居中，上下移动不整列跳。
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          final target = _options[index].context;
+                          final box = target?.findRenderObject();
+                          if (box is RenderBox && box.hasSize) {
+                            box.showOnScreen(
+                              rect: (Offset.zero & box.size).inflate(8),
+                            );
+                          }
+                        });
+                      },
                       borderRadius: BorderRadius.circular(10),
                       focusColor: Colors.transparent,
                       hoverColor: Colors.transparent,
@@ -1800,18 +1919,20 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   );
                 },
               ),
-            if (menu == _Menu.speed)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-                child: Text(
-                  tr('自定义 {0} · ←→ 调节', [speedLabel(_session.speed)]),
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: .72),
-                    fontSize: 14,
+                if (menu == _Menu.speed)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                    child: Text(
+                      tr('自定义 {0} · ←→ 调节', [speedLabel(_session.speed)]),
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: .72),
+                        fontSize: 14,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -2130,7 +2251,14 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }) {
     final episode = _session.detail.episodes[index];
     final current = index == _session.index;
-    final focused = _panelZone == 0 && _panelIndex == index;
+    // 区失效时（单集停在正倒序区等）按网格显示焦点，
+    // 不能出现面板开着却哪儿都没焦点的状态。
+    final zone =
+        (_panelZone == 2 && _session.detail.episodes.length <= 1) ||
+            (_panelZone == 3 && !_grouped)
+        ? 0
+        : _panelZone;
+    final focused = zone == 0 && _panelIndex == index;
     final watched = index < _session.index;
     return Semantics(
       label: episode.label,
@@ -2289,10 +2417,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   builder: (context, _) {
                     final focused = _options[index].hasPrimaryFocus;
                     final ink = focused
-                        ? colors.onPrimary
+                        ? Colors.black
                         : Colors.white.withValues(alpha: .92);
                     final subInk = focused
-                        ? colors.onPrimary.withValues(alpha: .82)
+                        ? Colors.black.withValues(alpha: .7)
                         : Colors.white.withValues(alpha: .56);
                     if (item == _SkipItem.clear) {
                       return Semantics(
@@ -2312,7 +2440,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
                               color: focused
-                                  ? colors.primary
+                                  ? Colors.white
                                   : Colors.white.withValues(alpha: .06),
                               borderRadius: BorderRadius.circular(10),
                             ),
@@ -2359,7 +2487,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                           ]);
                     final accent = isIntro ? colors.primary : colors.tertiary;
                     final valueColor = focused
-                        ? colors.onPrimary
+                        ? Colors.black
                         : active
                         ? accent
                         : Colors.white.withValues(alpha: .56);
@@ -2383,7 +2511,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                           ),
                           decoration: BoxDecoration(
                             color: focused
-                                ? colors.primary
+                                ? Colors.white
                                 : Colors.white.withValues(alpha: .06),
                             borderRadius: BorderRadius.circular(10),
                           ),
@@ -2396,7 +2524,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                                     : Icons.last_page_rounded,
                                 size: 22,
                                 color: focused
-                                    ? colors.onPrimary
+                                    ? Colors.black
                                     : active
                                     ? accent
                                     : Colors.white.withValues(alpha: .6),

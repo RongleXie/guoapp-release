@@ -1,3 +1,4 @@
 {"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Go 与 ELF 验收"}
 {"file": ".trellis/spec/frontend/type-safety.md", "reason": "Dart FFI 所有权"}
 {"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "跨层协议"}
+{"file": ".trellis/spec/backend/private-release.md", "reason": "检查全平台门禁、来源绑定与不可覆盖归档"}

@@ -962,7 +962,7 @@ class _JobRow extends StatelessWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
             side: selected == true
-                ? BorderSide(color: colors.primary, width: 2)
+                ? BorderSide(color: colors.onSurface, width: 2)
                 : BorderSide.none,
           ),
           clipBehavior: Clip.antiAlias,
@@ -975,7 +975,7 @@ class _JobRow extends StatelessWidget {
                 spacing: 16,
                 children: [
                   if (selected case final selected?)
-                    Checkbox(value: selected, onChanged: (_) => onToggle()),
+                    ExcludeFocus(child: Checkbox(value: selected, onChanged: (_) => onToggle())),
                   SizedBox(
                     width: 48,
                     height: 72,

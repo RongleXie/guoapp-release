@@ -126,7 +126,9 @@ class AppArchiveTest(unittest.TestCase):
     def test_no_external_notifications_or_rolling_release(self):
         raw = (app.gh.ROOT / '.github/workflows/build.yml').read_text('utf-8')
         jobs = yaml.safe_load(raw)['jobs']
-        self.assertEqual(jobs['release']['permissions'], {'contents': 'write'})
+        self.assertNotIn('release', jobs)
+        self.assertIn("vars.ENABLE_PRIVATE_BUILDS == 'true'", jobs['prepare']['if'])
+        self.assertIn("github.event_name == 'workflow_dispatch'", jobs['prepare']['if'])
         for forbidden in ('--clobber', 'delete-asset', 'git push', 'TELEGRAM_BOT_TOKEN',
                           'SYNC_TOKEN', 'app-pre-release', '--force'):
             self.assertNotIn(forbidden, raw)
