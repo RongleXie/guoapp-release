@@ -133,7 +133,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30af803
+      - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.verified_public_sha }}
           persist-credentials: false
