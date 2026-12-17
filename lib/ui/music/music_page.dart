@@ -80,7 +80,10 @@ class _MusicPageState extends State<MusicPage>
     });
     try {
       if (_playlistMode) {
-        _remotePlaylists = await PlatformSearch.searchWyPlaylists(keyword);
+        _remotePlaylists = await PlatformSearch.searchPlaylists(
+          keyword,
+          platform: _platform,
+        );
         _results = [];
       } else {
         _results = await PlatformSearch.search(keyword, platform: _platform);
@@ -278,20 +281,18 @@ class _MusicPageState extends State<MusicPage>
               onTap: () => setState(() => _playlistMode = true),
             ),
             const SizedBox(width: 8),
-            if (!_playlistMode) ...[
-              V3Chip(
-                label: tr('全部'),
-                selected: _platform.isEmpty,
-                onTap: () => setState(() => _platform = ''),
-              ),
-              for (final entry in musicPlatforms.entries)
-                if (entry.key != 'mg')
-                  V3Chip(
-                    label: entry.value,
-                    selected: _platform == entry.key,
-                    onTap: () => setState(() => _platform = entry.key),
-                  ),
-            ],
+            V3Chip(
+              label: tr('全部'),
+              selected: _platform.isEmpty,
+              onTap: () => setState(() => _platform = ''),
+            ),
+            for (final entry in musicPlatforms.entries)
+              if (entry.key != 'mg')
+                V3Chip(
+                  label: entry.value,
+                  selected: _platform == entry.key,
+                  onTap: () => setState(() => _platform = entry.key),
+                ),
           ],
         ),
       ),
@@ -325,7 +326,11 @@ class _MusicPageState extends State<MusicPage>
               style: const TextStyle(color: V3.textPrimary),
             ),
             subtitle: Text(
-              tr('{0} 首 · {1}', [playlist.count, playlist.author]),
+              tr('{0} 首 · {1} · {2}', [
+                playlist.count,
+                musicPlatforms[playlist.source] ?? playlist.source,
+                playlist.author,
+              ]),
               style: const TextStyle(color: V3.textTertiary, fontSize: 12),
             ),
             onTap: () => unawaited(_openRemotePlaylist(playlist)),
@@ -350,8 +355,12 @@ class _MusicPageState extends State<MusicPage>
 
   Future<void> _openRemotePlaylist(RemotePlaylist playlist) async {
     try {
-      final songs = await PlatformSearch.wyPlaylistSongs(playlist.id);
+      final songs = await PlatformSearch.playlistSongs(playlist);
       if (!mounted) return;
+      if (songs.isEmpty) {
+        _toast(tr('歌单加载失败'));
+        return;
+      }
       await openPage<void>(
         context,
         (_) => _PlaylistSongsPage(
@@ -462,16 +471,34 @@ class _MusicPageState extends State<MusicPage>
     );
   }
 
-  Future<String?> _promptText(String title, String hint) {
-    final controller = TextEditingController();
-    return showDialog<String>(
+  Future<String?> _promptText(
+    String title,
+    String hint, {
+    String initial = '',
+    ValueChanged<String>? onChanged,
+  }) async {
+    final controller = TextEditingController(text: initial);
+    // 输入即自动保存（防抖落盘）：取消/导入失败也不用重打地址。
+    Timer? debounce;
+    void changed(String value) {
+      if (onChanged == null) return;
+      debounce?.cancel();
+      debounce = Timer(
+        const Duration(milliseconds: 500),
+        () => onChanged(value),
+      );
+    }
+
+    final result = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: FormTextField(
           controller: controller,
           autofocus: true,
+          url: onChanged != null,
           decoration: InputDecoration(hintText: hint),
+          onChanged: changed,
           onSubmitted: (value) => Navigator.pop(context, value),
         ),
         actions: [
@@ -486,6 +513,10 @@ class _MusicPageState extends State<MusicPage>
         ],
       ),
     );
+    debounce?.cancel();
+    // 关弹窗时把最后输入 flush 落盘，不等防抖。
+    if (controller.text.trim().isNotEmpty) onChanged?.call(controller.text);
+    return result;
   }
 
   // ---- 歌单 ----
@@ -637,6 +668,7 @@ class _MusicPageState extends State<MusicPage>
                   if (script.version.isNotEmpty) 'v${script.version}',
                   if (script.author.isNotEmpty) script.author,
                   script.platformSummary,
+                  if (script.sourceUrl.isNotEmpty) script.sourceUrl,
                 ].join(' · '),
                 style: const TextStyle(color: V3.textTertiary, fontSize: 12),
               ),
@@ -665,7 +697,7 @@ class _MusicPageState extends State<MusicPage>
     );
   }
 
-  Future<void> _importScript(String script) async {
+  Future<void> _importScript(String script, {String sourceUrl = ''}) async {
     if (script.trim().isEmpty) return;
     try {
       final result = await _repository.lxInit(script);
@@ -680,6 +712,7 @@ class _MusicPageState extends State<MusicPage>
           author: '${info['author'] ?? ''}',
           description: '${info['description'] ?? ''}',
           script: script,
+          sourceUrl: sourceUrl,
           sources: result['sources'] is Map
               ? {
                   for (final entry in (result['sources'] as Map).entries)
@@ -726,8 +759,15 @@ class _MusicPageState extends State<MusicPage>
   }
 
   Future<void> _importUrl() async {
-    final url = await _promptText(tr('链接导入'), tr('音源脚本链接'));
+    final url = await _promptText(
+      tr('链接导入'),
+      tr('音源脚本链接'),
+      initial: _music.lastSourceUrl,
+      onChanged: _music.setLastSourceUrl,
+    );
     if (url == null || url.trim().isEmpty) return;
+    // 确认即先保存地址，下载/导入失败下次打开还在。
+    _music.setLastSourceUrl(url);
     try {
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 10);
@@ -737,7 +777,7 @@ class _MusicPageState extends State<MusicPage>
           const Duration(seconds: 20),
         );
         final script = await response.transform(utf8.decoder).join();
-        await _importScript(script);
+        await _importScript(script, sourceUrl: url.trim());
       } finally {
         client.close(force: true);
       }
