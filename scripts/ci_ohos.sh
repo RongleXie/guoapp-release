@@ -10,8 +10,9 @@ export DEVECO_SDK_HOME="$HOS_SDK_HOME"
 export OHOS_NDK_HOME="$HOS_SDK_HOME/default/openharmony"
 export PATH="$FLUTTER_ROOT/bin:$work/command-line-tools/bin:$work/command-line-tools/tool/node/bin:$PATH"
 export GIT_TERMINAL_PROMPT=0
-# GitCode can truncate large pack streams. Force a serialized HTTP/1.1
-# transfer so retries can reuse the same PUB_CACHE.
+# GitCode occasionally truncates the end of a large pack stream. Keep the
+# transport on HTTP/1.1 and serialize requests so a retry can reuse the same
+# PUB_CACHE instead of starting another parallel transfer.
 export GIT_CONFIG_COUNT=2
 export GIT_CONFIG_KEY_0=http.version
 export GIT_CONFIG_VALUE_0=HTTP/1.1

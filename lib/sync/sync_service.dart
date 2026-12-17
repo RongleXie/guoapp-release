@@ -462,9 +462,12 @@ class SyncService extends ChangeNotifier {
   Future<List<String>> _modules() async {
     try {
       return await _moduleIds?.call() ?? const [];
-    } catch (_) {
-      // 读不到模块清单不挡同步记录本身，清单留空下次补。
-      return const [];
+    } catch (error) {
+      // 模块清单读不到就明确报错停同步：静默空清单会让其他
+      // 设备恢复后以为没有模块要补装，清单被空覆盖丢失。
+      throw StateError(
+        tr('无法读取已安装模块清单，已停止同步（避免空清单覆盖云端）：{0}', [error]),
+      );
     }
   }
 
@@ -535,7 +538,8 @@ class SyncService extends ChangeNotifier {
   Future<void> _applyRemote(LocalStore store, SyncEnvelope remote) async {
     // validateBackup 在 importBackup 内先行，安装失败自动回滚。
     store.validateBackup(remote.payload);
-    await store.importBackup(remote.payload);
+    // 云同步跨设备：保留本机显示形态，手机备份不能把电视切成手机版。
+    await store.importBackup(remote.payload, preserveDisplayMode: true);
     // 恢复后本机导出指纹可能与云端载荷不完全一致（归一化、
     // 本机专有键保留）：本机基准记实际导出，云端基准记
     // 信封指纹，两个分开，下次才不会误判改过/冲突。

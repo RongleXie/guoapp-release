@@ -1213,7 +1213,7 @@ class _EpisodeCard extends StatelessWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
             side: selected == true
-                ? BorderSide(color: colors.primary, width: 2)
+                ? BorderSide(color: colors.onSurface, width: 2)
                 : BorderSide.none,
           ),
           clipBehavior: Clip.antiAlias,
@@ -1226,7 +1226,7 @@ class _EpisodeCard extends StatelessWidget {
                 spacing: 8,
                 children: [
                   if (selected case final selected?)
-                    Checkbox(value: selected, onChanged: (_) => onTap()),
+                    ExcludeFocus(child: Checkbox(value: selected, onChanged: (_) => onTap())),
                   Expanded(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,

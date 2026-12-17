@@ -1,13 +1,8 @@
-name: Build app previews
+name: Build verified app packages
 
 on:
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: '核验整套附件后创建独立预发布，默认仅构建并检查'
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -19,7 +14,6 @@ concurrency:
 env:
   GH_REPO: RongleXie/guoapp-release
   PROJECT_URL: https://github.com/RongleXie/guoapp-release
-  PUBLISH_RELEASE: ${{ inputs.publish_release }}
   GOPROXY: https://proxy.golang.org,direct
   GOSUMDB: sum.golang.org
   BUNDLED_MODULES: 'bundled-modules/hongguo'
@@ -28,7 +22,7 @@ env:
 jobs:
   prepare:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
       github.repository == 'RongleXie/guoapp-release' &&
       github.event.repository.visibility == 'public' &&
       github.ref == 'refs/heads/main'
@@ -607,37 +601,31 @@ jobs:
           script: bash scripts/smoke_android.sh
 
   verify:
-    needs: &required [prepare, checks, checks-go, analyze, android, smoke-android, windows, ios, macos, linux]
-    if: success() && needs.prepare.outputs.should_build == 'true' && !inputs.publish_release
+    needs: [prepare, checks, checks-go, analyze, android, smoke-android, windows, ios, macos, linux]
+    if: success() && needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - *archive-checkout
       - *archive-deps
-      - &packages
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           pattern: '{android,windows,ios-unsigned,macos,linux}'
           path: release
           merge-multiple: true
       - name: Verify all app packages and checksums
-        env: &verification
+        env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_TAG: ${{ needs.prepare.outputs.tag }}
           ANDROID_CERT: ${{ needs.android.outputs.cert }}
         run: '"$RUNNER_TEMP/archive/bin/python" -B scripts/app_archive.py verify'
-
-  release:
-    needs: *required
-    if: success() && needs.prepare.outputs.should_build == 'true' && inputs.publish_release
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    steps:
-      - *archive-checkout
-      - *archive-deps
-      - *packages
-      - name: Verify all app packages and publish a new prerelease
-        env: *verification
-        run: '"$RUNNER_TEMP/archive/bin/python" -B scripts/app_archive.py publish'
+      - name: Record verified build provenance
+        env:
+          ANDROID_CERT: ${{ needs.android.outputs.cert }}
+        run: '"$RUNNER_TEMP/archive/bin/python" -B scripts/private_release.py app-metadata'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-app-${{ github.sha }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 1

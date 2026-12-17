@@ -906,6 +906,27 @@ void main() {
   );
 
   test(
+    'toggle while buffering pauses by intent, not kernel playing flag',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store);
+      expect(session.paused, isFalse);
+      // ExoPlayer 缓冲时 isPlaying=false，但播放意图仍为真：
+      // 中心钮/TV OK 必须暂停，不能误判成继续播放。
+      player.state = player.state.copyWith(playing: false, buffering: true);
+      session.togglePlayback();
+      expect(session.paused, isTrue, reason: '缓冲中暂停');
+      await pumpEventQueue();
+      expect(player.state.playing, isFalse);
+      session.togglePlayback();
+      expect(session.paused, isFalse, reason: '再按恢复播放');
+      await pumpEventQueue();
+      expect(player.state.playing, isTrue);
+    },
+  );
+
+  test(
     'seamless queue player uses decrypted url and auto-transitions without reopen',
     () async {
       final repository = _PlaybackRepository();

@@ -1,13 +1,8 @@
-name: HarmonyOS ARM64 preview
+name: Build verified HarmonyOS package
 
 on:
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: '核验整套附件后创建独立预发布，默认仅构建并检查'
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -19,12 +14,11 @@ concurrency:
 env:
   GH_REPO: RongleXie/guoapp-release
   PROJECT_URL: https://github.com/RongleXie/guoapp-release
-  PUBLISH_RELEASE: ${{ inputs.publish_release }}
 
 jobs:
   build:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
       github.repository == 'RongleXie/guoapp-release' &&
       github.event.repository.visibility == 'public' &&
       github.ref == 'refs/heads/main'
@@ -39,12 +33,10 @@ jobs:
           df -h /
           sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
-      - &checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - &archive-deps
-        name: Prepare archive checks
+      - name: Prepare archive checks
         run: |
           python3 -m venv "$RUNNER_TEMP/archive"
           "$RUNNER_TEMP/archive/bin/python" -m pip install --no-cache-dir PyYAML==6.0.2
@@ -69,23 +61,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-
-  release:
-    needs: build
-    if: success() && inputs.publish_release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - *checkout
-      - *archive-deps
-      - uses: actions/download-artifact@v4
-        with:
-          name: guoapp-ohos-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/guoapp-release-candidate
-      - name: Verify candidate and publish a new prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_TAG: ${{ needs.build.outputs.tag }}
-        run: '"$RUNNER_TEMP/archive/bin/python" -B scripts/ohos_publish.py publish'

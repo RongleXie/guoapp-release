@@ -19,9 +19,9 @@ def plan(env):
     build_number = gh.version_code(version) * 1000 + now.timetuple().tm_yday
     return {
         'tag': tag, 'version': version, 'sha': sha, 'upstream': upstream,
-        'suffix': f'-pre.{sha[:12]}',
+        'suffix': '',
         'channel': f'pre-release · {now:%Y%m%d} · {sha[:12]}',
-        'ios_build_number': str(build_number),
+        'ios_build_number': '',
     }
 
 
@@ -105,32 +105,14 @@ def verify(info):
 
 
 def publish(info):
-    tag, sha = info['tag'], info['sha']
-    gh.require_confirmation(tag)
-    files, digests, changes = verify(info)
-    title = f"糖果 {info['version']} · 预发布 · {sha[:12]}"
-    run = os.environ['GITHUB_RUN_ID']
-    notes = (f"{changes}\n\n## 独立预发布\n\n"
-             "Android 使用一次性测试签名，无法直接覆盖其他签名的安装包。"
-             "iOS 包未签名。安装前请核对各平台附件和 SHA256SUMS。\n\n"
-             f"Android 证书 SHA-256 `{os.environ['ANDROID_CERT']}`\n\n"
-             f"上游 `{info['upstream']}` · 提交 `{sha}` · "
-             f"[运行 {run}](https://github.com/{gh.REPO}/actions/runs/{run})")
-    gh.create_draft(tag, sha, title, notes, files)
-    drafts = [r for r in gh.releases() if r['tag_name'] == tag]
-    if (len(drafts) != 1 or validate(info, drafts[0], gh.tag_target(tag), draft=True) != digests):
-        raise SystemExit('Uploaded draft differs from the candidate')
-    published = gh.publish_draft(drafts[0]['id'])
-    if validate(info, published, gh.tag_target(tag)) != digests:
-        raise SystemExit('Published digests differ from the draft')
-
+    raise SystemExit('Public publication is disabled. Use private-release.yml.')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('plan', 'verify', 'publish'))
     args = parser.parse_args()
     info = plan(os.environ)
-    exists = archived(info)
+    exists = False
     if args.command == 'plan':
         action = '归档已核验，跳过' if exists else '开始构建'
         summary = f"多平台构建 · {action}\n\n目标标签 `{info['tag']}`\n\n提交 `{info['sha']}`"

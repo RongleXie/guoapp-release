@@ -53,7 +53,7 @@ def upstream_version(commit):
 
 def snapshot(env):
     commit = env['GITHUB_SHA']
-    if (env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+    if (env.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'push')
             or env.get('GITHUB_REF') != 'refs/heads/main'
             or env.get('GITHUB_REPOSITORY') != REPO or env.get('GH_REPO') != REPO
             or not re.fullmatch('[a-f0-9]{40}', commit) or git('rev-parse', 'HEAD') != commit):
@@ -191,55 +191,7 @@ def create_draft(tag, commit, title, notes, files):
 
 
 def publish(info):
-    tag, version, commit = info['tag'], info['version'], info['commit']
-    require_confirmation(tag)
-    matches = [r for r in releases() if r['tag_name'] == tag]
-    if len(matches) > 1:
-        raise SystemExit('Multiple archives match the requested tag')
-    existing = matches[0] if matches else None
-    if check_existing(existing, tag_target(tag), commit):
-        assert existing is not None
-        verify_archive({a['name']: a for a in existing['assets']}, commit, version)
-        print(f'{tag} already archived and verified. Skipping publication.')
-        return
-
-    candidate = Path(os.environ['RUNNER_TEMP']) / 'guoapp-release-candidate'
-    files = [candidate / n for n in sorted(ASSETS)]
-    if ({p.name for p in candidate.iterdir()} != ASSETS
-            or any(f.is_symlink() or not f.is_file() or not f.stat().st_size for f in files)):
-        raise SystemExit('Incomplete or unexpected HarmonyOS assets')
-    digests = {f.name: 'sha256:' + sha256(f) for f in files}
-    sums = (candidate / 'SHA256SUMS').read_text('utf-8').splitlines()
-    if sorted(sums) != sorted(f"{digests[n][7:]}  {n}" for n in ASSETS - {'SHA256SUMS'}):
-        raise SystemExit('Candidate checksum mismatch')
-    report = json.loads((candidate / 'inventory.json').read_text('utf-8'))
-    if (report['gitCommit'] != commit or report['sha256'] != digests[HAP][7:]
-            or report.get('goVcsModified') is not False or report.get('signatureVerified') is not False
-            or report.get('mode') != 'release' or report.get('hap') != HAP
-            or report['identity'] != [BUNDLE, version.split('+')[0], version_code(version)]):
-        raise SystemExit('Candidate metadata differs from this build')
-    notes = release_notes(version, info['upstream'], commit, os.environ['GITHUB_RUN_ID'],
-                          datetime.now(timezone.utc).isoformat(timespec='seconds'), report['sha256'],
-                          changelog((ROOT / 'CHANGELOG.md').read_text('utf-8'), version),
-                          os.environ.get('RELEASE_NOTES', ''))
-    create_draft(tag, commit, f'HarmonyOS {version} 预发布 ({commit[:7]})', notes, files)
-    drafts = [r for r in releases() if r['tag_name'] == tag]
-    if len(drafts) != 1:
-        raise SystemExit('Expected one fresh draft')
-    draft = drafts[0]
-    if (draft['draft'] is not True or draft['prerelease'] is not True
-            or draft['target_commitish'] != commit or tag_target(tag) is not None
-            or len(draft['assets']) != len(ASSETS)
-            or any(a['state'] != 'uploaded' or a['size'] <= 0 for a in draft['assets'])
-            or {a['name']: a['digest'] for a in draft['assets']} != digests):
-        raise SystemExit('Draft target or uploaded assets differ. Inspect manually.')
-    published = publish_draft(draft['id'])
-    check_existing(published, tag_target(tag), commit)
-    if (published['tag_name'] != tag
-            or {a['name']: a['digest'] for a in published['assets']} != digests):
-        raise SystemExit('Published assets differ from the draft')
-    print(f'::warning::{tag} archived. HAP is unsigned. Sign locally before installation.')
-
+    raise SystemExit('Public publication is disabled. Use private-release.yml.')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

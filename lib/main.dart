@@ -261,6 +261,7 @@ class _AppBootstrapState extends State<AppBootstrap>
         ),
         actions: [
           TextButton(
+            autofocus: true,
             onPressed: () => Navigator.pop(context, false),
             child: Text(tr('取消')),
           ),

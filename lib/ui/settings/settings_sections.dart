@@ -43,7 +43,7 @@ import 'sync_settings.dart';
 
 /// 分组按使用频率排：播放/外观/弹幕/下载在前，备份与站源相关居中，
 /// 低频与危险项（代理、控制、用户、重置）收进后面与「高级」。
-/// 双主题共用同一套设置，界面风格在外观里切换，两主题不各设一份。
+/// 只留新版界面，设置只有一套。
 enum SettingsGroup {
   playback('播放', Icons.play_arrow_rounded, Color(0xFFFF375F)),
   appearance('外观', Icons.palette_rounded, Color(0xFFFF9500)),
@@ -117,12 +117,6 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
     keywords: '详情页 全季 相关季 直接播放 跳过详情 directPlay',
     group: SettingsGroup.playback,
   ),
-  (
-    title: tr('界面风格'),
-    keywords: '主题 短剧之家 原版 风格 双主题',
-    group: SettingsGroup.appearance,
-  ),
-  (title: tr('主题模式'), keywords: '深色 浅色 夜间 黑暗', group: SettingsGroup.appearance),
   (
     title: tr('语言'),
     keywords: '语言 中文 英文 language',
@@ -505,21 +499,31 @@ class SettingsSection extends StatelessWidget {
       PlaybackPreferences Function(PlaybackPreferences current) update,
     ) => saveSetting(context, () => store.updatePlaybackPreferences(update));
     return [
-      // 默认倍速+默认画质小横排：宽屏并排省竖向空间，窄屏自动竖排。
+      // 默认倍速+默认画质小横排：手机窄屏也并排（紧凑卡头/
+      // 小按钮），不竖排占版面；宽屏同横排。
       LayoutBuilder(
         builder: (context, constraints) {
-          final speed = _speedCard(preferences, savePreferences);
-          final quality = _qualityCard(preferences, savePreferences);
-          if (constraints.maxWidth < 560) {
-            return Column(spacing: 12, children: [speed, quality]);
-          }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 12,
-            children: [
-              Expanded(child: speed),
-              Expanded(child: quality),
-            ],
+          final compact = constraints.maxWidth < 560;
+          final speed = _speedCard(
+            preferences,
+            savePreferences,
+            compact: compact,
+          );
+          final quality = _qualityCard(
+            preferences,
+            savePreferences,
+            compact: compact,
+          );
+          // 等高对齐：倍速卡带自定义滑杆更高，画质卡底边不悬空。
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: compact ? 8 : 12,
+              children: [
+                Expanded(child: speed),
+                Expanded(child: quality),
+              ],
+            ),
           );
         },
       ),
@@ -740,7 +744,7 @@ class SettingsSection extends StatelessWidget {
             ),
             SwitchTile(
               title: tr('竖屏自动隐藏播控'),
-              subtitle: tr('竖屏播放几秒后隐藏标题、进度条和选集，单击暂停时重新显示'),
+              subtitle: tr('竖屏播放几秒后隐藏标题、进度条和选集，单击画面重新显示（不暂停）'),
               value: preferences.autoHideControls,
               onChanged: (value) =>
                   savePreferences((p) => p.copyWith(autoHideControls: value)),
@@ -864,9 +868,10 @@ class SettingsSection extends StatelessWidget {
 
   Widget _speedCard(
     PlaybackPreferences preferences,
-    void Function(PlaybackPreferences Function(PlaybackPreferences)) save,
-  ) => GroupCard(
-    padding: const EdgeInsets.all(10),
+    void Function(PlaybackPreferences Function(PlaybackPreferences)) save, {
+    bool compact = false,
+  }) => GroupCard(
+    padding: EdgeInsets.all(compact ? 8 : 10),
     children: [
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -876,10 +881,12 @@ class SettingsSection extends StatelessWidget {
             icon: Icons.speed_rounded,
             color: const Color(0xFF0A84FF),
             title: tr('默认倍速'),
-            subtitle: tr('新打开的视频按这个倍速起播；播放页修改后成为新的默认倍速'),
+            subtitle: tr('新打开的视频按此起播，播放页改后同步'),
             value: _speedLabel(preferences.speed),
+            compact: compact,
           ),
           _PrefChips<double>(
+            compact: compact,
             options: {
               for (final speed in playbackSpeeds) speed: _speedLabel(speed),
             },
@@ -887,6 +894,7 @@ class SettingsSection extends StatelessWidget {
             onChanged: (speed) => save((p) => p.copyWith(speed: speed)),
           ),
           CustomSpeedSlider(
+            compact: compact,
             speed: preferences.speed,
             onSelected: (speed) async => save((p) => p.copyWith(speed: speed)),
           ),
@@ -897,8 +905,9 @@ class SettingsSection extends StatelessWidget {
 
   Widget _qualityCard(
     PlaybackPreferences preferences,
-    void Function(PlaybackPreferences Function(PlaybackPreferences)) save,
-  ) {
+    void Function(PlaybackPreferences Function(PlaybackPreferences)) save, {
+    bool compact = false,
+  }) {
     final qualities = <int>{
       0,
       480,
@@ -909,20 +918,22 @@ class SettingsSection extends StatelessWidget {
       preferences.quality,
     }.toList()..sort();
     return GroupCard(
-      padding: const EdgeInsets.all(10),
+      padding: EdgeInsets.all(compact ? 8 : 10),
       children: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,
           children: [
             _PrefHeader(
+              compact: compact,
               icon: Icons.high_quality_rounded,
               color: const Color(0xFFBF5AF2),
               title: tr('默认画质'),
-              subtitle: tr('自动优先选高清；指定档位不可用时换线路重试，不静默降档'),
+              subtitle: tr('指定档位不可用时换线路重试，不静默降档'),
               value: _qualityLabel(preferences.quality),
             ),
             _PrefChips<int>(
+              compact: compact,
               options: {
                 for (final quality in qualities)
                   quality: quality == 0 ? tr('自动') : '${quality}P',
@@ -1985,6 +1996,7 @@ class _PrefHeader extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.value,
+    this.compact = false,
   });
   final IconData icon;
   final Color color;
@@ -1992,9 +2004,62 @@ class _PrefHeader extends StatelessWidget {
   final String subtitle;
   final String? value;
 
+  /// 手机窄屏横排：去图标、标题与值同行，说明小字在下。
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     final dark = glassDarkOf(context);
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 3,
+        children: [
+          Row(
+            spacing: 6,
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (value case final value?)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: dark ? V3.glassCard : null,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    value,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Text(
+            subtitle,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.3,
+              color: dark ? V3.textTertiary : null,
+            ),
+          ),
+        ],
+      );
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 12,
@@ -2054,17 +2119,21 @@ class _PrefChips<T> extends StatelessWidget {
     required this.options,
     required this.value,
     required this.onChanged,
+    this.compact = false,
   });
   final Map<T, String> options;
   final T value;
   final ValueChanged<T> onChanged;
 
+  /// 手机窄屏横排小按钮。
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     final dark = glassDarkOf(context);
     return Wrap(
-      spacing: V3.chipGap,
-      runSpacing: V3.chipGap,
+      spacing: compact ? 6 : V3.chipGap,
+      runSpacing: compact ? 6 : V3.chipGap,
       children: [
         for (final option in options.entries)
           FocusRing(
@@ -2089,9 +2158,9 @@ class _PrefChips<T> extends StatelessWidget {
               child: InkWell(
                 onTap: () => onChanged(option.key),
                 child: Container(
-                  height: V3.chipHeight,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: V3.chipPaddingH,
+                  height: compact ? 28 : V3.chipHeight,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 8 : V3.chipPaddingH,
                   ),
                   alignment: Alignment.center,
                   child: Text(
