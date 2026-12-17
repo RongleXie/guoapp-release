@@ -27,3 +27,4 @@
 Android 使用每次构建的临时测试证书，不能直接覆盖其他证书签名的安装包。iOS IPA 与鸿蒙 HAP 未签名。正式 Release 状态不代表完成商店签名或鸿蒙真机验收。私有附件需要有权限的账号，AltStore 或 SideStore 还需支持私有附件认证，不能承诺匿名订阅更新。
 
 运行 `python -B -m unittest discover -s scripts -p test_private_release.py -v` 验证发行逻辑。公开库另运行原有 app_archive 和 ohos_publish 测试，并用 actionlint 检查三个工作流。
+如果某次 `publish_release=false` 已经完整通过，可以在不重新构建的情况下复用候选。手动运行时填写 `publish_release=true`、`private_source_sha`、`verified_run_id`、`verified_public_sha` 和 `verified_artifact`。复用作业会在公开 Actions 内下载并重新校验候选，再发布到私有库。
