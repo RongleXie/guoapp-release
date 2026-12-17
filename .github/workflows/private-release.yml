@@ -16,9 +16,22 @@ on:
         description: '已审查私有源码完整 SHA，留空时使用仓库变量 PRIVATE_SOURCE_SHA'
         type: string
         default: ''
+      verified_run_id:
+        description: '复用已成功验证的公开运行号，填写后不重新构建'
+        type: string
+        default: ''
+      verified_public_sha:
+        description: '复用候选对应的公开提交完整 SHA'
+        type: string
+        default: ''
+      verified_artifact:
+        description: '复用候选 Artifact 名称，例如 private-candidate-<公开SHA>'
+        type: string
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: private-release-${{ github.sha }}
@@ -56,17 +69,17 @@ jobs:
 
   clients:
     needs: plan
-    if: needs.plan.outputs.should_build == 'true'
+    if: needs.plan.outputs.should_build == 'true' && inputs.verified_run_id == ''
     uses: ./.github/workflows/build.yml
 
   harmonyos:
     needs: plan
-    if: needs.plan.outputs.should_build == 'true'
+    if: needs.plan.outputs.should_build == 'true' && inputs.verified_run_id == ''
     uses: ./.github/workflows/ohos.yml
 
   assemble:
     needs: [plan, clients, harmonyos]
-    if: success() && needs.plan.outputs.should_build == 'true'
+    if: success() && needs.plan.outputs.should_build == 'true' && inputs.verified_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -96,6 +109,7 @@ jobs:
     if: >-
       success() && needs.plan.outputs.should_build == 'true' &&
       inputs.publish_release == true
+      inputs.verified_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -110,3 +124,37 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PRIVATE_RELEASE_TOKEN }}
         run: python -B scripts/private_release.py publish
+
+  reuse_publish:
+    needs: plan
+    if: >-
+      success() && inputs.publish_release == true &&
+      inputs.verified_run_id != '' && inputs.verified_public_sha != '' &&
+      inputs.verified_artifact != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30af803
+        with:
+          ref: ${{ inputs.verified_public_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.verified_artifact }}
+          path: private-candidate
+          run-id: ${{ inputs.verified_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish verified candidate without rebuilding
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_RELEASE_TOKEN }}
+          GITHUB_SHA: ${{ inputs.verified_public_sha }}
+          GITHUB_REPOSITORY: RongleXie/guoapp-release
+          GITHUB_EVENT_NAME: workflow_dispatch
+          GITHUB_REF: refs/heads/main
+          PRIVATE_SOURCE_SHA: ${{ inputs.private_source_sha || vars.PRIVATE_SOURCE_SHA }}
+        run: python -B scripts/private_release.py publish --directory private-candidate

@@ -16,6 +16,8 @@
 
 手动选择该工作流时，默认关闭 `publish_release`。此模式不需要跨库凭据，会构建和汇总全部平台，仅上传一天有效的 `private-candidate-<提交SHA>` Artifact。勾选 `publish_release` 才会发布到私有库，`private_source_sha` 可在本次运行覆盖仓库变量。
 
+如果某次 `publish_release=false` 已经完整通过，可直接复用该次运行的候选，不必重新构建。手动运行时同时填写 `publish_release=true`、`private_source_sha`、`verified_run_id`、`verified_public_sha` 和 `verified_artifact`。例如运行号为 `50049268751`、公开提交为 `7f9ed4af500106d5afd83206e18e100e429da8cb` 时，Artifact 名称为 `private-candidate-7f9ed4af500106d5afd83206e18e100e429da8cb`。复用作业会在公开 Actions 中下载并重新校验候选，然后发布到私有库，不会把文件下载到维护者电脑，也不会重新运行客户端和鸿蒙构建。
+
 每个正式标签使用 `v<版本>-<构建号>`，例如 `v2.5.67-261`。每个版本包含 18 个附件，包括 Android 手机与 TV 的五个 APK，Windows ZIP 与 EXE，iOS IPA，macOS DMG，Linux AppImage，鸿蒙 HAP，AltStore，鸿蒙清单与四个许可文件，以及统一的 SHA256SUMS。历史版本保留，重复运行只核验已有归档，不覆盖附件。
 
 ## 校验与故障处理
