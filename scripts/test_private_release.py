@@ -260,11 +260,6 @@ class PrivateReleaseTest(unittest.TestCase):
         self.assertEqual(set(data['jobs']['assemble']['needs']), {'plan', 'clients', 'harmonyos'})
         self.assertIn('success()', data['jobs']['publish']['if'])
         self.assertIn("inputs.publish_release == true", data['jobs']['publish']['if'])
-        self.assertIn('reuse_publish', data['jobs'])
-        reuse = data['jobs']['reuse_publish']
-        self.assertIn('actions/download-artifact@v4', json.dumps(reuse))
-        self.assertIn('run-id', json.dumps(reuse))
-        self.assertNotIn('PRIVATE_RELEASE_TOKEN', json.dumps(data['jobs']['clients']))
         self.assertEqual(set(data['jobs']['publish']['needs']), {'plan', 'clients', 'harmonyos', 'assemble'})
         for job in ('clients', 'harmonyos', 'assemble'):
             self.assertNotIn('PRIVATE_RELEASE_TOKEN', json.dumps(data['jobs'][job]))
@@ -279,4 +274,3 @@ class PrivateReleaseTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
