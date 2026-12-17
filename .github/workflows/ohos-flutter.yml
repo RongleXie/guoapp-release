@@ -25,6 +25,11 @@ jobs:
       - name: Prepare the pinned Flutter OHOS host SDK
         id: sdk
         run: |
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=http.version
+          export GIT_CONFIG_VALUE_0=HTTP/1.1
+          export GIT_CONFIG_KEY_1=http.maxRequests
+          export GIT_CONFIG_VALUE_1=1
           export FLUTTER_ROOT="$RUNNER_TEMP/flutter"
           export PATH="$FLUTTER_ROOT/bin:$PATH"
           echo "$FLUTTER_ROOT/bin" >> "$GITHUB_PATH"
@@ -45,7 +50,17 @@ jobs:
           cp -R scripts/ohos/app/test/. "$target/test/"
           grep '^version: ' pubspec.yaml >> "$target/pubspec.yaml"
           cd "$target"
-          GIT_LFS_SKIP_SMUDGE=1 flutter pub get --enforce-lockfile
+          for attempt in 1 2 3; do
+            echo "Resolving OHOS Git dependencies (attempt $attempt/3)"
+            if GIT_LFS_SKIP_SMUDGE=1 flutter pub get --enforce-lockfile; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
+            fi
+            echo 'Pub dependency resolution failed; retrying after 15 seconds' >&2
+            sleep 15
+          done
       - name: Analyze application and tests
         working-directory: ${{ runner.temp }}/app
         run: flutter analyze --no-pub --no-fatal-infos lib test

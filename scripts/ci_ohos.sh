@@ -10,6 +10,14 @@ export DEVECO_SDK_HOME="$HOS_SDK_HOME"
 export OHOS_NDK_HOME="$HOS_SDK_HOME/default/openharmony"
 export PATH="$FLUTTER_ROOT/bin:$work/command-line-tools/bin:$work/command-line-tools/tool/node/bin:$PATH"
 export GIT_TERMINAL_PROMPT=0
+# GitCode occasionally truncates the end of a large pack stream. Keep the
+# transport on HTTP/1.1 and serialize requests so a retry can reuse the same
+# PUB_CACHE instead of starting another parallel transfer.
+export GIT_CONFIG_COUNT=2
+export GIT_CONFIG_KEY_0=http.version
+export GIT_CONFIG_VALUE_0=HTTP/1.1
+export GIT_CONFIG_KEY_1=http.maxRequests
+export GIT_CONFIG_VALUE_1=1
 
 download() {
   curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 \
@@ -52,7 +60,21 @@ deps="$work/deps"
 mkdir -p "$deps/packages"
 cp -R scripts/ohos/app/{pubspec.yaml,pubspec.lock,file_picker,ffmpeg} "$deps/"
 cp -R packages/{shared_preferences_windows,media_kit_libs_windows_video} "$deps/packages/"
-(cd "$deps" && GIT_LFS_SKIP_SMUDGE=1 flutter pub get --enforce-lockfile)
+pub_get_with_retry() {
+  local attempt
+  for attempt in 1 2 3; do
+    echo "Resolving OHOS Git dependencies (attempt $attempt/3)"
+    if (cd "$deps" && GIT_LFS_SKIP_SMUDGE=1 flutter pub get --enforce-lockfile); then
+      return 0
+    fi
+    if [[ "$attempt" != 3 ]]; then
+      echo "Pub dependency resolution failed; retrying after 15 seconds" >&2
+      sleep 15
+    fi
+  done
+  return 1
+}
+pub_get_with_retry
 ffmpeg="$PUB_CACHE/git/ohos_ffmpeg_kit-74c2fda161913d1161771a0fbc8cf51ba6bcdd16"
 git -C "$ffmpeg" -c lfs.url=https://gitcode.com/CPF-ApplicationTPC/ohos_ffmpeg_kit.git/info/lfs \
   lfs pull --include=flutter/flutter/ohos/har/ohos_ffmpeg_kit.har
