@@ -156,4 +156,6 @@ jobs:
           GITHUB_EVENT_NAME: workflow_dispatch
           GITHUB_REF: refs/heads/main
           PRIVATE_SOURCE_SHA: ${{ inputs.private_source_sha || vars.PRIVATE_SOURCE_SHA }}
-        run: python -B scripts/private_release.py publish --directory private-candidate
+        run: |
+          git reset --hard "$GITHUB_SHA"
+          python -B scripts/private_release.py publish --directory private-candidate
