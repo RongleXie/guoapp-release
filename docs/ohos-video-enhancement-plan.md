@@ -70,3 +70,33 @@ P3：单独评估 GPU Shader、Vulkan compute、NPU 模型和运动估计管线�
 ## 9. 最终建议
 
 鸿蒙端当前应优先交付硬件解码、原生 Surface 和稳定播放。60 帧补帧和高成本画质增强继续作为实验能力，默认关闭并按设备能力开放。基础链路稳定后，再建设鸿蒙 GPU 和 NPU 后处理方案。
+# 鸿蒙端 60 帧补帧与画质增强可行方案
+
+## 0. GitHub 参考仓库审查
+
+### 0.1 XHXYT/guoapp_ohos
+
+仓库地址：https://github.com/XHXYT/guoapp_ohos
+
+这是当前检索到的最接近本项目路线的公开仓库。它包含 Flutter 鸿蒙工程、Stage Ability、XComponent、媒体控制、PiP 和播放器 Surface 相关代码。可以参考其鸿蒙工程组织、Flutter Engine 注册、ArkTS 与 Dart 通道、Surface 生命周期和 HAP 构建方式。
+
+该仓库没有发现完整的 RIFE、DAIN、FILM、光流估计、NPU 插帧、Vulkan compute 插帧或 AI 超分管线，不能直接解决 60 帧补帧和画质增强问题。
+
+### 0.2 media_kit、MPV 与 OpenHarmony 示例
+
+当前项目和参考仓库都可以借鉴 media_kit、MPV、OpenHarmony AVPlayer 和 XComponent 的基础播放链路。公开示例主要覆盖基础解码、播放控制和 Surface 展示，没有形成通用的鸿蒙 MPV GPU Render Context、DMA-BUF 零拷贝、原生视频纹理共享或真正运动补偿插帧方案。
+
+### 0.3 GitHub 检索结论
+
+目前没有发现同时具备 HarmonyOS 真机、硬件视频解码、原生 Surface 直出、GPU 后处理、60fps 运动补偿和 AI 超分的成熟公开仓库。商业播放器的 MEMC、AI 插帧和超分多为厂商或闭源实现。
+
+因此本项目应参考 XHXYT/guoapp_ohos 的鸿蒙桥接方式，参考当前项目的 MPV 参数和掉帧降级逻辑，使用 OpenHarmony 原生媒体示例验证硬解和 Surface，不能直接复制某个现成开源仓库获得完整增强能力。
+
+## 0.4 参考价值对照
+
+| 参考对象 | 可以复用 | 不能直接解决 |
+| --- | --- | --- |
+| XHXYT/guoapp_ohos | Stage、XComponent、Surface、PiP、Flutter 桥接、HAP 结构 | GPU 插帧、AI 超分、NPU 推理、MPV 高级后处理 |
+| media_kit/MPV | 播放器 API、MPV 属性、状态回读、滤镜参数 | 鸿蒙设备驱动、原生 Surface 共享和零拷贝 |
+| OpenHarmony AVPlayer 示例 | 硬解、原生播放 Surface、生命周期和系统媒体能力 | MPV 插帧算法、跨设备 GPU 后处理 |
+| 当前项目 | 播放偏好、MPV 参数、掉帧保护、自动降级 | 鸿蒙完整 GPU/NPU 后处理链路 |
