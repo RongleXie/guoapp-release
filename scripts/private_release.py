@@ -52,7 +52,7 @@ def version_from(text):
 
 
 def context(env):
-    sha = env.get('GITHUB_SHA', '')
+    sha = env.get('REUSED_PUBLIC_SHA') or env.get('GITHUB_SHA', '')
     if (env.get('GITHUB_REPOSITORY') != PUBLIC
             or env.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch')
             or env.get('GITHUB_REF') != 'refs/heads/main'

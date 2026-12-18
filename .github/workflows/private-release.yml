@@ -155,7 +155,7 @@ jobs:
           GITHUB_REPOSITORY: RongleXie/guoapp-release
           GITHUB_EVENT_NAME: workflow_dispatch
           GITHUB_REF: refs/heads/main
+          REUSED_PUBLIC_SHA: ${{ inputs.verified_public_sha }}
           PRIVATE_SOURCE_SHA: ${{ inputs.private_source_sha || vars.PRIVATE_SOURCE_SHA }}
         run: |
-          git reset --hard "$GITHUB_SHA"
           python -B scripts/private_release.py publish --directory private-candidate
