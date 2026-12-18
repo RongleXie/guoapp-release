@@ -158,4 +158,5 @@ jobs:
           REUSED_PUBLIC_SHA: ${{ inputs.verified_public_sha }}
           PRIVATE_SOURCE_SHA: ${{ inputs.private_source_sha || vars.PRIVATE_SOURCE_SHA }}
         run: |
+          git fetch --no-tags --depth=1 origin "$REUSED_PUBLIC_SHA"
           python -B scripts/private_release.py publish --directory private-candidate
