@@ -53,10 +53,18 @@ def version_from(text):
 
 def context(env):
     sha = env.get('REUSED_PUBLIC_SHA') or env.get('GITHUB_SHA', '')
+    reused = bool(env.get('REUSED_PUBLIC_SHA'))
     if (env.get('GITHUB_REPOSITORY') != PUBLIC
             or env.get('GITHUB_EVENT_NAME') not in ('push', 'workflow_dispatch')
             or env.get('GITHUB_REF') != 'refs/heads/main'
-            or not re.fullmatch(SHA, sha) or git('rev-parse', 'HEAD') != sha):
+            or not re.fullmatch(SHA, sha)):
+        fail('Expected the public main workflow at its event commit')
+    if reused:
+        try:
+            git('cat-file', '-e', sha + '^{commit}')
+        except subprocess.CalledProcessError:
+            fail('Reused public commit is not available in the checkout')
+    elif git('rev-parse', 'HEAD') != sha:
         fail('Expected the public main workflow at its event commit')
     version = version_from(git('show', 'HEAD:pubspec.yaml'))
     source = json.loads(git('show', 'HEAD:PUBLIC_SOURCE.json'))
