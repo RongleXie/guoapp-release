@@ -1,5 +1,11 @@
 {
-  "upstream": "jiaguoliang2022/guoapp",
   "commit": "972eea6d138c6f7490986d48347c7770c0fc0c83",
+  "upstream": "jiaguoliang2022/guoapp",
+  "private": {
+    "branch": "feat/ohos-texture-resize",
+    "commit": "290dec9d5a3a3cf978a24f6a805846fd80023c5a",
+    "patch": "scripts/ohos_patches/media-kit-video-ohos-resize-handshake.patch",
+    "repository": "RongleXie/guoapp"
+  },
   "version": "2.5.84+278"
 }
