@@ -60,7 +60,7 @@ class CollectTest(unittest.TestCase):
             fake_time.sleep.return_value = None
             command.side_effect = ['123\n', before, after]
             output = Path(tmp)
-            report = sampler.collect('device', output, 60)
+            report = sampler.collect('device', output, 60, hdc='hdc-tool')
             self.assertEqual(command.call_args_list[0].args,
                              ('device', 'shell', 'pidof', sampler.BUNDLE))
             self.assertEqual(report['before']['textureTotal'], 1)
@@ -75,9 +75,4 @@ class CollectTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-
-
-
 

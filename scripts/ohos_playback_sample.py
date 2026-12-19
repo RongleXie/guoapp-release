@@ -64,8 +64,8 @@ def parse_pid(text: str) -> int | None:
     return values.pop()
 
 
-def hdc_command(target: str | None, *args: str) -> str:
-    command = ['hdc']
+def hdc_command(target: str | None, *args: str, hdc: str = 'hdc') -> str:
+    command = [hdc]
     if target:
         command += ['-t', target]
     command += list(args)
@@ -76,17 +76,17 @@ def hdc_command(target: str | None, *args: str) -> str:
     return result.stdout
 
 
-def collect(target: str | None, output: Path, seconds: int) -> dict[str, object]:
+def collect(target: str | None, output: Path, seconds: int, hdc: str = 'hdc') -> dict[str, object]:
     started = time.time()
-    pid_text = hdc_command(target, 'shell', 'pidof', BUNDLE)
+    pid_text = hdc_command(target, 'shell', 'pidof', BUNDLE, hdc=hdc)
     pid = parse_pid(pid_text)
     if pid is None:
         raise SystemExit('Cannot identify exactly one application process')
 
-    before = hdc_command(target, 'shell', 'hilog', '-x', '-P', str(pid), '-L', 'E')
+    before = hdc_command(target, 'shell', 'hilog', '-x', '-P', str(pid), '-L', 'E', hdc=hdc)
     before_stats = parse_errors(before)
     time.sleep(seconds)
-    after = hdc_command(target, 'shell', 'hilog', '-x', '-P', str(pid), '-L', 'E')
+    after = hdc_command(target, 'shell', 'hilog', '-x', '-P', str(pid), '-L', 'E', hdc=hdc)
     after_stats = parse_errors(after)
 
     # hilog does not expose a safe device-side cursor here. The fixed-wall-clock
@@ -116,13 +116,15 @@ def collect(target: str | None, output: Path, seconds: int) -> dict[str, object]
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', help='HDC target key')
+    parser.add_argument('--hdc', default='hdc', help='Path to hdc executable')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=60)
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error('--seconds must be positive')
     args.output.mkdir(parents=True, exist_ok=True)
-    print(json.dumps(collect(args.target, args.output, args.seconds), ensure_ascii=False))
+    print(json.dumps(collect(args.target, args.output, args.seconds, hdc=args.hdc),
+                     ensure_ascii=False))
 
 
 if __name__ == '__main__':
