@@ -76,7 +76,26 @@ def hdc_command(target: str | None, *args: str, hdc: str = 'hdc') -> str:
     return result.stdout
 
 
-def collect(target: str | None, output: Path, seconds: int, hdc: str = 'hdc') -> dict[str, object]:
+def run_action(target: str | None, action: str, hdc: str = 'hdc') -> str:
+    """Run one explicit transition action between log watermarks."""
+    if action == 'enter-playback':
+        # Detail page shows a large clickable episode card above metadata.
+        steps = [('uitest', 'uiInput', 'click', '660', '520', '0')]
+    elif action == 'switch-episode':
+        # Show player controls, then use the centered next-episode hotspot.
+        steps = [
+            ('uitest', 'uiInput', 'click', '1380', '660', '0'),
+            ('uitest', 'uiInput', 'click', '2100', '900', '0'),
+        ]
+    else:
+        raise ValueError(f'unknown action: {action}')
+    for step in steps:
+        hdc_command(target, 'shell', *step, hdc=hdc)
+    return ' + '.join(' '.join(step) for step in steps)
+
+
+def collect(target: str | None, output: Path, seconds: int, hdc: str = 'hdc',
+            action: str | None = None) -> dict[str, object]:
     started = time.time()
     pid_text = hdc_command(target, 'shell', 'pidof', BUNDLE, hdc=hdc)
     pid = parse_pid(pid_text)
@@ -85,6 +104,9 @@ def collect(target: str | None, output: Path, seconds: int, hdc: str = 'hdc') ->
 
     before = hdc_command(target, 'shell', 'hilog', '-x', '-P', str(pid), '-L', 'E', hdc=hdc)
     before_stats = parse_errors(before)
+    action_log = None
+    if action:
+        action_log = run_action(target, action, hdc=hdc)
     time.sleep(seconds)
     after = hdc_command(target, 'shell', 'hilog', '-x', '-P', str(pid), '-L', 'E', hdc=hdc)
     after_stats = parse_errors(after)
@@ -100,6 +122,8 @@ def collect(target: str | None, output: Path, seconds: int, hdc: str = 'hdc') ->
         'pid': pid,
         'seconds': seconds,
         'startedAt': started,
+        'action': action,
+        'actionLog': action_log,
         'before': before_stats,
         'after': after_stats,
         'delta': {
@@ -119,11 +143,13 @@ def main() -> None:
     parser.add_argument('--hdc', default='hdc', help='Path to hdc executable')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=60)
+    parser.add_argument('--action', choices=('enter-playback', 'switch-episode'))
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error('--seconds must be positive')
     args.output.mkdir(parents=True, exist_ok=True)
-    print(json.dumps(collect(args.target, args.output, args.seconds, hdc=args.hdc),
+    print(json.dumps(collect(args.target, args.output, args.seconds, hdc=args.hdc,
+                             action=args.action),
                      ensure_ascii=False))
 
 
