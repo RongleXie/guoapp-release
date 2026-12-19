@@ -850,7 +850,6 @@ class _SearchPageState extends State<SearchPage> {
   /// 热搜区：真有热搜词才渲染，点击直接搜索。
   Widget _hotSection(BuildContext context) {
     final theme = Theme.of(context);
-    final television = AppScope.of(context).television;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
