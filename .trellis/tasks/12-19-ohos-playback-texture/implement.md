@@ -5,8 +5,8 @@
 - [ ] 生成最小复现或日志打点 HAP。
 - [x] Mate 70 Air 复现 `ret=40601000` 并记录触发窗口。
 - [ ] 实现最小 OHOS-only 修复。
-- [ ] 新增或更新鸿蒙脚本测试。
-- [ ] 运行 Flutter analyze、Flutter 分片测试、Go core 与 openharmony_compat。
+- [x] 新增或更新鸿蒙脚本测试（固定窗口采样器）。
+- [ ] 运行 Flutter analyze、Flutter 分片测试、Go core 与 openharmony_compat（Go 已过，Flutter 待环境）。
 - [ ] 构建真机 HAP。
 - [ ] 安装后完成基线播放。
 - [x] 完成四组增强首轮对照；待严格固定窗口复测。

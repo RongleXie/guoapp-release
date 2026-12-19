@@ -54,3 +54,19 @@ PID：57535。输出目录：`F:\tmp\guoapp-device\contrast\strict-all-on`。
 2. 播放进入稳定态后，60 秒内没有任何新增外部纹理获取失败。
 3. 这把修复目标从“播放中持续错误”修正为“启动和切换窗口内的 Surface 生命周期抖动”。
 4. 后续应采集进入播放前 60 秒和切集前后 60 秒的严格窗口，而不是播放中稳态窗口。
+
+## 2026-12-19 本轮静态与脚本验证
+
+| 检查 | 结果 | 说明 |
+| --- | --- | --- |
+| `go vet ./core` | 通过 | 无输出即成功 |
+| `go test ./core -count=1` | 通过 | 约 12.1s |
+| `go test -tags=openharmony_compat ./core -count=1` | 通过 | 约 10.6s |
+| `scripts/test_ohos_playback_sample.py` | 6/6 通过 | 新增固定窗口采样器回归 |
+| `scripts/test_ohos_hap.py` | 13/13 通过 | 既有 HAP 结构回归 |
+| `scripts/test_ohos_device.py` | 12/12 通过 | 既有设备门禁回归 |
+| `scripts/test_ohos_upstream.py` | 16/16 通过 | 既有上游巡检回归 |
+| `git diff --check` | 通过 | 本轮所有提交前检查 |
+| Flutter analyze/test | 未执行 | 当前 PATH 只有独立 Dart，Flutter OHOS SDK 本机不可用；待主会话环境补齐后复跑 |
+
+结论：本轮新增脚本与 Go 门禁全部通过。Flutter 门禁未引入回归风险（无 Flutter 代码改动），但按任务验收仍需在可用环境补跑。
