@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
@@ -209,6 +211,111 @@ class BusyButton extends StatelessWidget {
       child: busy && enabled ? Opacity(opacity: 0.55, child: button) : button,
     );
   }
+}
+
+/// 删项还焦（296 P1）：删掉正聚焦项后，焦点要落相邻存活
+/// 项（行本身，不是它的删除钮——落删除钮连按 OK 会误删
+/// 下一项），无存活项落空态/固定落点。列表项必须带稳定
+/// key，否则 element 位置复用、焦点静默串到下一项的删除
+/// 钮上。调用方给每行一个 [nodeFor] 节点挂在行控件上，
+/// 删除前记下 id 顺序，删除后调 [refocusAfterRemoval]。
+/// 只在焦点已掉回 scope 时还焦：异步删除完成时用户已移
+/// 到别的真实节点就不抢。
+class RemovalFocus {
+  final _nodes = <String, FocusNode>{};
+
+  FocusNode nodeFor(String id) =>
+      _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'removal-$id'));
+
+  void refocusAfterRemoval({
+    required List<String> idsBefore,
+    required String removedId,
+    FocusNode? fallback,
+
+    /// 删除发生在子页/弹窗里、还焦目标要等关页后才露面
+    /// 时（如删用户）：焦点还在子页真实节点上先等，关页
+    /// 后焦点悬空再落相邻项；等太久（用户已自行落焦且
+    /// 稳定）放弃不抢。
+    bool watchLost = false,
+  }) {
+    final index = idsBefore.indexOf(removedId);
+    final survivors = [
+      for (final id in idsBefore)
+        if (id != removedId) id,
+    ];
+    // 相邻存活项：优先原位置的下一项，删的是末项则上一项。
+    final neighbor = survivors.isEmpty
+        ? null
+        : survivors[index.clamp(0, survivors.length - 1)];
+    final maxAttempt = watchLost ? 38 : 8;
+    void land(int attempt) {
+      void retry() {
+        if (attempt >= maxAttempt) {
+          if (fallback != null && focusNodeAttached(fallback)) {
+            fallback.requestFocus();
+          }
+          return;
+        }
+        // 前几帧逐帧等列表重建；watchLost 后段改定时等
+        // 关页动画，不空转帧。
+        if (attempt < 8) {
+          land(attempt + 1);
+        } else {
+          Timer(const Duration(milliseconds: 100), () => land(attempt + 1));
+        }
+      }
+
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final primary = FocusManager.instance.primaryFocus;
+        if (primary != null && primary is! FocusScopeNode) {
+          if (watchLost) retry();
+          return;
+        }
+        final target = neighbor == null ? fallback : _nodes[neighbor];
+        if (target != null &&
+            focusNodeAttached(target) &&
+            target.canRequestFocus) {
+          target.requestFocus();
+          return;
+        }
+        // 列表异步重建（store 通知/刷新）时目标可能下一帧
+        // 才挂上或才解除 busy 禁用：有界重试，不永久悬空。
+        retry();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+
+    land(0);
+  }
+
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    _nodes.clear();
+  }
+}
+
+/// 焦点是否悬空（只剩 scope）：删项/空态还焦的共同判据，
+/// 用户已落在真实节点时不抢焦。
+bool focusIsLost() {
+  final primary = FocusManager.instance.primaryFocus;
+  return primary == null || primary is FocusScopeNode;
+}
+
+/// 下一帧焦点仍悬空时落到 [node]（删项后固定落点、空态
+/// 落点用）；有界重试等目标挂上/解除禁用。
+void refocusIfLost(FocusNode? node, {int attempt = 0}) {
+  if (node == null) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!focusIsLost()) return;
+    if (focusNodeAttached(node) && node.canRequestFocus) {
+      node.requestFocus();
+    } else if (attempt < 8) {
+      refocusIfLost(node, attempt: attempt + 1);
+    }
+  });
+  WidgetsBinding.instance.ensureVisualUpdate();
 }
 
 Future<T?> showOptionDialog<T>(

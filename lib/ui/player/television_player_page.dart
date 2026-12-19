@@ -190,7 +190,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   bool _visible = true;
   bool _failed = false;
   _Menu? _menu;
+  // 子菜单上次渲染的档位表：开着时档位变多/变少（自动连播
+  // 换集、自动换线后清晰度表变化）靠它把焦点跟随到同一档，
+  // 不能只按下标认档位（新档插队会把焦点顶到别的档上）。
+  List<Object>? _menuValues;
   bool _panel = false;
+  // 选集面板打开时锚定的集表签名：面板开着时集表被换掉
+  // （自动换线/换站/跨季）靠它察觉并把游标重锚到当前集，
+  // 否则游标/分组停在旧表下标上越界崩或网格空白无高亮。
+  List<Episode>? _panelTable;
+  String? _panelDramaId;
+  String? _panelLineId;
   // 播放设置卡与子菜单两级：_menu 开时卡仍在（子菜单卡内
   // 渲染），关子菜单回卡还焦该行，可连调多项。
   bool _settings = false;
@@ -353,8 +363,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (failed && (_panel || _settings || _menu != null)) {
       setState(() {
         _panel = false;
+        _panelTable = null;
         _settings = false;
         _menu = null;
+        _menuValues = null;
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -389,8 +401,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     setState(() {
       _visible = false;
       _panel = false;
+      _panelTable = null;
       _settings = false;
       _menu = null;
+      _menuValues = null;
     });
   }
 
@@ -678,7 +692,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _settings = true;
       _visible = true;
       _menu = null;
+      _menuValues = null;
       _panel = false;
+      _panelTable = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_settings || _menu != null) return;
@@ -694,6 +710,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     setState(() {
       _settings = false;
       _menu = null;
+      _menuValues = null;
     });
     if (_visible && focusNodeAttached(_settingsButton)) {
       _settingsButton.requestFocus();
@@ -818,6 +835,82 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     });
   }
 
+  /// 档位焦点节点按需补齐：菜单开着时档位可能变多（自动
+  /// 连播/换线后清晰度表变长），只在开菜单时按当时档位数
+  /// 分配会在 build 时下标越界红屏。
+  void _ensureOptionNodes(int count) {
+    while (_options.length < count) {
+      _options.add(FocusNode());
+    }
+  }
+
+  /// 当前档在档位表中的落点：不在表内（自定义倍速/音量）
+  /// 落数值最近档，无选中概念（片头尾）落首项。
+  int _menuSelectedIndex(_Menu menu, List<Object> values) {
+    final selected = _selected(menu);
+    var index = selected == null ? 0 : values.indexOf(selected);
+    if (index < 0 && selected is num) {
+      index = nearestMenuIndex(values, selected);
+    }
+    return index < 0 ? 0 : index;
+  }
+
+  /// 子菜单渲染前同步档位表：补齐焦点节点防越界；档位表
+  /// 变了（变多/变少/插队）时焦点跟随原来那一档归位，原档
+  /// 消失落当前档。焦点在别处（换线路钮/弹窗）时不抢焦，
+  /// 只补节点。build/按键期调用，只改字段不 setState；
+  /// 档位表变了且焦点在菜单内时返回归位后的焦点下标，
+  /// 按键处理以它为移动起点，不拿旧表下标。
+  int? _syncMenuValues(_Menu menu, List<Object> values) {
+    _ensureOptionNodes(
+      menu == _Menu.skip ? _SkipItem.values.length : values.length,
+    );
+    final previous = _menuValues;
+    _menuValues = List<Object>.of(values);
+    if (previous == null ||
+        previous.length == values.length &&
+            previous.indexed.every((entry) => entry.$2 == values[entry.$1])) {
+      return null;
+    }
+    if (values.isEmpty) return null;
+    final focused = _options.indexWhere((node) => node.hasPrimaryFocus);
+    final node = FocusManager.instance.primaryFocus;
+    if (focused < 0 &&
+        node != null &&
+        node is! FocusScopeNode &&
+        node != _surface) {
+      return null;
+    }
+    final focusedValue = focused >= 0 && focused < previous.length
+        ? previous[focused]
+        : null;
+    var target = focusedValue == null ? -1 : values.indexOf(focusedValue);
+    if (target < 0) {
+      // 原档消失或焦点已丢：落当前档；片头尾无当前档概念，
+      // 钳制到原位置的最近合法项。
+      target = _selected(menu) == null
+          ? focused.clamp(0, values.length - 1).toInt()
+          : _menuSelectedIndex(menu, values);
+    }
+    if (target == focused) return target;
+    final targetValue = values[target];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _menu != menu) return;
+      // 期间用户已用方向键移焦就别把焦点拽回原档。
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != node && _options.contains(primary)) return;
+      // 回调时档位表可能又变了：按档位值重新定位，不认旧下标。
+      final current = _values(menu);
+      final index = current.indexOf(targetValue);
+      if (index < 0) return;
+      _ensureOptionNodes(current.length);
+      if (focusNodeAttached(_options[index])) {
+        _options[index].requestFocus();
+      }
+    });
+    return target;
+  }
+
   /// 子菜单焦点修复：聚焦档位卸载/列表缩短掉 scope 时落回
   /// 当前档（与 _openMenu 落点同口径），方向键不失联。
   void _repairMenuFocus() {
@@ -826,41 +919,34 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final node = FocusManager.instance.primaryFocus;
     if (node != null && node is! FocusScopeNode && node != _surface) return;
     final values = _values(menu);
-    if (values.isEmpty || _options.isEmpty) return;
-    final selected = _selected(menu);
-    var index = selected == null ? 0 : values.indexOf(selected);
-    if (index < 0 && selected is num) {
-      index = nearestMenuIndex(values, selected);
-    }
-    _options[(index < 0 ? 0 : index).clamp(0, _options.length - 1)]
-        .requestFocus();
+    if (values.isEmpty) return;
+    _ensureOptionNodes(values.length);
+    _options[_menuSelectedIndex(menu, values)].requestFocus();
   }
 
   void _openMenu(_Menu menu) {
     final values = _values(menu);
-    final needed = menu == _Menu.skip ? _SkipItem.values.length : values.length;
-    while (_options.length < needed) {
-      _options.add(FocusNode());
-    }
+    _ensureOptionNodes(
+      menu == _Menu.skip ? _SkipItem.values.length : values.length,
+    );
+    _menuValues = List<Object>.of(values);
     _hideTimer?.cancel();
     // 子菜单卡内渲染：不清 _settings，只清选集面板。
     setState(() {
       _menu = menu;
       _panel = false;
+      _panelTable = null;
     });
-    final selected = _selected(menu);
-    var index = selected == null ? 0 : values.indexOf(selected);
-    if (index < 0 && selected is num) {
-      // 自定义倍速 1.03 / 音量 65 不在档位表：焦点落最近档，
-      // 不能落第一档（倍速第一档 3×，误按确认直接跳 3 倍）。
-      index = nearestMenuIndex(values, selected);
-    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _menu == menu) {
         // 上个菜单的滚动位置不带过来；落焦后 onFocusChange
-        // 会把选中档滚入可见区。
+        // 会把选中档滚入可见区。落点按回调时的档位表算，
+        // 开菜单到首帧之间档位变了也不落错档/越界。
         if (_menuScroll.hasClients) _menuScroll.jumpTo(0);
-        _options[index < 0 ? 0 : index].requestFocus();
+        final current = _values(menu);
+        if (current.isEmpty) return;
+        _ensureOptionNodes(current.length);
+        _options[_menuSelectedIndex(menu, current)].requestFocus();
       }
     });
   }
@@ -870,7 +956,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   void _closeMenu({bool refocus = true}) {
     final menu = _menu;
     if (menu == null) return;
-    setState(() => _menu = null);
+    setState(() {
+      _menu = null;
+      _menuValues = null;
+    });
     if (refocus) {
       final node = _button(menu);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -939,8 +1028,75 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _reversed,
   );
 
+  /// 选集面板下标归位：面板开着时集表被换掉（自动换线/换站/
+  /// 跨季连播，集数可能更少）游标/分组/线路/季全部重锚到
+  /// 当前集，焦点高亮可见；集表没换只钳制陈旧下标（季表
+  /// 异步到达、线路变单条等），不打扰正在浏览的游标。
+  /// build/按键期调用，只改字段不 setState。
+  void _reconcilePanel() {
+    if (!_panel) return;
+    final detail = _session.detail;
+    final episodes = detail.episodes;
+    final tableChanged =
+        !identical(_panelTable, episodes) ||
+        _panelDramaId != detail.drama.id ||
+        _panelLineId != detail.lineId;
+    _panelTable = episodes;
+    _panelDramaId = detail.drama.id;
+    _panelLineId = detail.lineId;
+    if (episodes.isEmpty) {
+      _panelIndex = 0;
+      _groupIndex = 0;
+      _panelTop = 0;
+      _lineIndex = 0;
+      _seasonIndex = 0;
+      _panelZone = 0;
+      return;
+    }
+    if (tableChanged) {
+      _panelIndex = _session.index;
+      _groupIndex = _panelIndex ~/ episodeGroupSize;
+      _lineIndex = math.max(
+        0,
+        detail.playLines.indexWhere((line) => line.id == detail.lineId),
+      );
+      _seasonIndex = _currentSeasonIndex;
+      _groupChipRevealed = -1;
+      _seasonChipRevealed = -1;
+      final row = _offsetOf(_panelIndex) ~/ 2;
+      final maxTop = math.max(
+        0,
+        ((_groupEnd - _groupStart) + 1) ~/ 2 - _panelRows,
+      );
+      _panelTop = (row - _panelRows ~/ 2).clamp(0, maxTop).toInt();
+    } else {
+      _panelIndex = _panelIndex.clamp(0, episodes.length - 1).toInt();
+      if (_panelIndex < _groupStart || _panelIndex >= _groupEnd) {
+        _groupIndex = _panelIndex ~/ episodeGroupSize;
+      }
+      _groupIndex = _groupIndex.clamp(0, math.max(0, _groupCount - 1)).toInt();
+      _lineIndex = detail.playLines.isEmpty
+          ? 0
+          : _lineIndex.clamp(0, detail.playLines.length - 1).toInt();
+      _seasonIndex = detail.seasons.isEmpty
+          ? 0
+          : _seasonIndex.clamp(0, detail.seasons.length - 1).toInt();
+      final rows = ((_groupEnd - _groupStart) + 1) ~/ 2;
+      _panelTop = _panelTop.clamp(0, math.max(0, rows - 1)).toInt();
+    }
+    // 不存在的区不许停留：焦点会落在没渲染的控件上看不见。
+    if ((_panelZone == 1 && !_hasLines) ||
+        (_panelZone == 2 && episodes.length <= 1) ||
+        (_panelZone == 3 && !_grouped) ||
+        (_panelZone == 4 && !_hasSeasons)) {
+      _panelZone = 0;
+    }
+  }
+
   void _orderChanged() {
     if (!mounted || _session.detail.episodes.isEmpty) return;
+    // 集表刚换掉又切正倒序时先归位，分组/行数才算得对。
+    _reconcilePanel();
     setState(() {
       _groupChipRevealed = -1;
       _panelIndex = _panelIndex.clamp(0, _session.detail.episodes.length - 1);
@@ -974,8 +1130,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     );
     setState(() {
       _panel = true;
+      _panelTable = episodes;
+      _panelDramaId = _session.detail.drama.id;
+      _panelLineId = _session.detail.lineId;
       _visible = true;
       _menu = null;
+      _menuValues = null;
       _settings = false;
       _panelZone = 0;
       _lineIndex = math.max(
@@ -995,13 +1155,24 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 关闭面板并还焦：默认回「选集」按钮，选集播放后回播放键。
   void _closePanel({FocusNode? target}) {
     if (!_panel) return;
-    setState(() => _panel = false);
+    setState(() {
+      _panel = false;
+      _panelTable = null;
+    });
     (target ?? _episodesButton).requestFocus();
     _scheduleHide();
   }
 
   void _pickEpisode(int index) {
-    if (index != _session.index) unawaited(_session.play(index));
+    // 集表刚换掉的确认键不能拿旧下标播错集/越界：越界时
+    // 落归位后的游标集；点按的合法集号照常播那一集。
+    _reconcilePanel();
+    var target = index;
+    if (target < 0 || target >= _session.detail.episodes.length) {
+      target = _panelIndex;
+    }
+    if (target < 0 || target >= _session.detail.episodes.length) return;
+    if (target != _session.index) unawaited(_session.play(target));
     _closePanel(target: _play);
   }
 
@@ -1068,10 +1239,14 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   KeyEventResult _panelKey(LogicalKeyboardKey key, bool down) {
+    // 按键可能赶在集表变化后的重建之前：先归位再处理，
+    // 确认/方向键都不能拿旧表下标。
+    _reconcilePanel();
     if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
       if (down) _closePanel();
       return KeyEventResult.handled;
     }
+    if (_session.detail.episodes.isEmpty) return KeyEventResult.handled;
     if (_confirms.contains(key)) {
       if (down) {
         switch (_panelZone) {
@@ -1101,7 +1276,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       // 不存在的区（单集的正倒序、未分组的分组行）不许停留：
       // 焦点会落在没渲染的控件上看不见。先归位到选集网格，
       // 再按本次方向键正常移动。
-      if ((_panelZone == 2 && count <= 1) ||
+      if ((_panelZone == 1 && !_hasLines) ||
+          (_panelZone == 2 && count <= 1) ||
           (_panelZone == 3 && !_grouped) ||
           (_panelZone == 4 && !_hasSeasons)) {
         _panelZone = 0;
@@ -1444,6 +1620,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       return KeyEventResult.handled;
     }
     if (!_arrows.contains(key)) return KeyEventResult.ignored;
+    // 按键可能赶在档位表变化后的重建之前：先同步档位表，
+    // 移动起点用归位后的下标，不拿旧表下标越界/落错档。
+    final values = _values(menu);
+    if (values.isEmpty) return KeyEventResult.handled;
+    final reconciled = _syncMenuValues(menu, values);
     // 倍速菜单左右键自定义倍速（0.01 微调，菜单不关，实时生效）。
     if (menu == _Menu.speed &&
         (key == LogicalKeyboardKey.arrowLeft ||
@@ -1455,15 +1636,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       unawaited(_change(() => _session.setSpeed(next)));
       // 焦点跟随到与新倍速最近的档位：微调跨过档位中点后
       // 焦点还停在旧档，误按确认会跳回旧档倍速。
-      final values = _values(menu);
-      if (values.isNotEmpty && _options.length >= values.length) {
-        _options[nearestMenuIndex(values, next)].requestFocus();
-      }
+      _options[nearestMenuIndex(values, next)].requestFocus();
       return KeyEventResult.handled;
     }
-    final values = _values(menu);
     final count = values.length;
-    final index = _options.indexWhere((node) => node.hasPrimaryFocus);
+    final index =
+        reconciled ?? _options.indexWhere((node) => node.hasPrimaryFocus);
     if (menu == _Menu.skip &&
         (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
@@ -2384,6 +2562,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Widget _menuBody(_Menu menu) {
     if (menu == _Menu.skip) return _skipMenuBody();
     final values = _values(menu);
+    // 档位开着变多时先补节点/归位焦点，下面的 _options[index]
+    // 才不会越界红屏。
+    _syncMenuValues(menu, values);
     final selected = _selected(menu);
     String label(Object value) => switch (menu) {
       _Menu.speed => speedLabel(value as double),
@@ -2520,6 +2701,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   Widget _episodePanel() {
+    // 集表开着被换掉时先归位游标/分组，下面的行数与格子
+    // 下标才不会越界崩或空白无高亮。
+    _reconcilePanel();
     final episodes = _session.detail.episodes;
     final named = episodesNamed(episodes);
     final rows = ((_groupEnd - _groupStart) + 1) ~/ 2;
@@ -2892,7 +3076,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     // 区失效时（单集停在正倒序区等）按网格显示焦点，
     // 不能出现面板开着却哪儿都没焦点的状态。
     final zone =
-        (_panelZone == 2 && _session.detail.episodes.length <= 1) ||
+        (_panelZone == 1 && !_hasLines) ||
+            (_panelZone == 2 && _session.detail.episodes.length <= 1) ||
             (_panelZone == 3 && !_grouped) ||
             (_panelZone == 4 && !_hasSeasons)
         ? 0
@@ -2982,6 +3167,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Widget _skipMenuBody() {
     final colors = Theme.of(context).colorScheme;
     final items = _values(_Menu.skip).cast<_SkipItem>();
+    // 「重置全部」项随片头尾开关出现/消失，同样走档位同步。
+    _syncMenuValues(_Menu.skip, items);
     return PlaybackProgressBuilder(
       player: _session.player,
       listenBuffer: false,

@@ -279,6 +279,10 @@ class MusicPlayer extends ChangeNotifier {
     await _player?.seek(target);
   }
 
+  /// 测试模拟进度 tick 通知（队列底单 tick 不拆焦回归）。
+  @visibleForTesting
+  void simulatePositionTick() => notifyListeners();
+
   void cycleMode() {
     final next = switch (mode) {
       MusicPlayMode.sequence => 'shuffle',

@@ -439,15 +439,62 @@ class _WordsDialog extends StatefulWidget {
 
 class _WordsDialogState extends State<_WordsDialog> {
   late final _controller = TextEditingController();
-  late List<String> _words = [...widget.initial];
+  // 词表按规范化口径去重：行以词为稳定 key，重复词会撞 key。
+  late List<String> _words = normalizeDanmakuWords(widget.initial);
   String? _error;
   final _wordsScrollController = ScrollController();
+  final _inputFocus = FocusNode(debugLabel: 'danmaku-words-input');
+  // 每词一行一个焦点节点：删词后焦点落相邻存活词行本身，
+  // 不是其删除钮，连按确认不会误删下一个。
+  final _rowFocus = <String, FocusNode>{};
+
+  FocusNode _rowNode(String word) => _rowFocus.putIfAbsent(
+    word,
+    () => FocusNode(debugLabel: 'danmaku-word-row'),
+  );
 
   @override
   void dispose() {
     _controller.dispose();
     _wordsScrollController.dispose();
+    _inputFocus.dispose();
+    for (final node in _rowFocus.values) {
+      node.dispose();
+    }
     super.dispose();
+  }
+
+  void _delete(String word) {
+    final index = _words.indexOf(word);
+    if (index < 0) return;
+    setState(() => _words = [..._words]..removeAt(index));
+    final removedNode = _rowFocus.remove(word);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      removedNode?.dispose();
+      if (!mounted) return;
+      // 只在焦点悬空（正聚焦的删除钮随行卸载掉回 scope）时
+      // 还焦：触摸删词而焦点在别处时不抢焦。落点是相邻存活
+      // 词行本身（同位置的下一词，删末尾落上一词），删空
+      // 落输入框可继续添加。
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null && primary is! FocusScopeNode) return;
+      if (_words.isEmpty) {
+        _inputFocus.requestFocus();
+        return;
+      }
+      final target = _rowNode(
+        _words[index.clamp(0, _words.length - 1).toInt()],
+      );
+      if (focusNodeAttached(target)) {
+        target.requestFocus();
+        final box = target.context?.findRenderObject();
+        if (box is RenderBox && box.hasSize) {
+          box.showOnScreen(rect: (Offset.zero & box.size).inflate(4));
+        }
+      } else {
+        _inputFocus.requestFocus();
+      }
+    });
   }
 
   void _add() {
@@ -491,6 +538,7 @@ class _WordsDialogState extends State<_WordsDialog> {
                   Expanded(
                     child: FormTextField(
                       controller: _controller,
+                      focusNode: _inputFocus,
                       autofocus: true,
                       maxLength: danmakuWordLength,
                       decoration: InputDecoration(
@@ -547,37 +595,47 @@ class _WordsDialogState extends State<_WordsDialog> {
                         itemExtent: 48,
                         itemBuilder: (context, index) {
                           final word = _words[index];
-                          return Padding(
-                            padding: const EdgeInsets.only(left: 12, right: 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Tooltip(
-                                    message: word,
-                                    child: Text(
-                                      word,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
+                          // 稳定 key 认词不认位置：无 key 时删词后
+                          // 元素按下标复用，焦点停在下一词的删除
+                          // 钮上，连按确认会误删下一个。
+                          return Focus(
+                            key: ValueKey(word),
+                            focusNode: _rowNode(word),
+                            // 只作删词后落点，不新增遥控/Tab 停靠点，
+                            // 方向键从行出发照常到删除钮/下一行。
+                            skipTraversal: true,
+                            child: _focusRing(
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 12,
+                                  right: 8,
                                 ),
-                                _focusRing(
-                                  IconButton(
-                                    tooltip: tr('删除屏蔽词'),
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 20,
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Tooltip(
+                                        message: word,
+                                        child: Text(
+                                          word,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
                                     ),
-                                    onPressed: () => setState(
-                                      () => _words = [
-                                        for (final entry in _words)
-                                          if (entry != word) entry,
-                                      ],
+                                    _focusRing(
+                                      IconButton(
+                                        tooltip: tr('删除屏蔽词'),
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 20,
+                                        ),
+                                        onPressed: () => _delete(word),
+                                      ),
+                                      radius: 999,
                                     ),
-                                  ),
-                                  radius: 999,
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           );
                         },

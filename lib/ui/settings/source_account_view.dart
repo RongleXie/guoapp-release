@@ -452,7 +452,7 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
     final captcha = _captcha;
     final error = _error;
     final television = AppScope.of(context).television;
-    if (_busy) {
+    if (_busy && captcha == null) {
       return Column(
         mainAxisSize: MainAxisSize.min,
         spacing: 12,
@@ -465,11 +465,20 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
         ],
       );
     }
+    // busy 期保留滑杆占位保焦（296 P1）：此前整块换
+    // spinner 把正聚焦的滑杆拆掉、焦点掉 scope；滑杆
+    // enabled:false 只拦操作不收焦点，自带遮罩 spinner。
     return Column(
       mainAxisSize: MainAxisSize.min,
       spacing: 12,
       children: [
-        Text(television ? tr('按左右方向键移动拼图块，对齐后按确定键') : tr('拖动下方滑块，让拼图块与缺口重合')),
+        Text(
+          _busy
+              ? tr('正在完成安全验证')
+              : television
+              ? tr('按左右方向键移动拼图块，对齐后按确定键')
+              : tr('拖动下方滑块，让拼图块与缺口重合'),
+        ),
         if (_reloading || (captcha == null && error == null))
           const SizedBox(
             height: 180,

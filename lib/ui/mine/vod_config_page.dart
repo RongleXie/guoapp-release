@@ -73,7 +73,19 @@ class _VodConfigPageState extends State<VodConfigPage> {
 
   LocalStore get _store => widget.store;
   AppRepository get _repository => AppScope.of(context).repository;
-  bool get _canManage => _store.profile.admin && !_store.locked && !_busy;
+  // busy 与真禁用分开（296 P1）：_canManage 只管权限，
+  // busy 时控件保焦拦动作，不禁用正聚焦控件掉焦。
+  bool get _canManage => _store.profile.admin && !_store.locked;
+
+  VoidCallback? _guard(VoidCallback action) =>
+      !_canManage ? null : _busy ? () {} : action;
+
+  // 删项还焦落点：本地爬虫/历史接口落相邻行，无存活落
+  // 添加/载入钮；清除接口后清除钮消失落载入钮。
+  final _localFocus = RemovalFocus();
+  final _historyFocus = RemovalFocus();
+  final _applyFocus = FocusNode(debugLabel: 'vod-apply');
+  final _addPythonFocus = FocusNode(debugLabel: 'vod-add-python');
 
   /// 历史接口不列本地资源默认地址：它由「本地资源」按钮载入，
   /// 配置输入框保持空白、不显示这个地址。
@@ -121,6 +133,10 @@ class _VodConfigPageState extends State<VodConfigPage> {
   void dispose() {
     _controller.removeListener(_onInputChanged);
     _controller.dispose();
+    _localFocus.dispose();
+    _historyFocus.dispose();
+    _applyFocus.dispose();
+    _addPythonFocus.dispose();
     super.dispose();
   }
 
@@ -452,7 +468,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
   }
 
   Future<void> _loadLocalResources() async {
-    if (!_canManage) return;
+    if (!_canManage || _busy) return;
     // 默认地址只用于载入，不填进配置输入框，输入框保持空白。
     _controller.clear();
     setState(() {
@@ -501,7 +517,11 @@ class _VodConfigPageState extends State<VodConfigPage> {
   /// 本地资源列表管理：删掉爬虫文件后重新扫描；当前接口是
   /// 本地资源时同步站点（删掉的站消失），删空则标记对应站点失效。
   Future<void> _deleteLocalSite(SmartLoadSite site) async {
-    if (!_canManage) return;
+    if (!_canManage || _busy) return;
+    final idsBefore = [
+      for (final item in _localScan?.sites ?? const <SmartLoadSite>[])
+        item.key,
+    ];
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -528,13 +548,20 @@ class _VodConfigPageState extends State<VodConfigPage> {
       return;
     }
     await _reloadLocalScan();
+    void refocus() => _localFocus.refocusAfterRemoval(
+      idsBefore: idsBefore,
+      removedId: site.key,
+      fallback: _addPythonFocus,
+    );
     if (!isLocalConfigUrl(_store.vodConfigAddress)) {
       _show(tr('已删除 {0}', [site.name]));
+      refocus();
       return;
     }
     final scan = _localScan;
     if (scan != null && scan.sites.isNotEmpty) {
       await _loadLocalResources();
+      refocus();
       return;
     }
     // 删空走与启动/点本地资源相同的标记失效口径（不删
@@ -561,6 +588,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
         [scan?.rootPath ?? ''],
       ),
     );
+    refocus();
   }
 
   /// APP 内管理 py/js：选文件导入到 Candy/py 或 Candy/js，
@@ -570,7 +598,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
   /// 同名先确认覆盖；导入后自动载入本地资源（新爬虫立即
   /// 成为站点，不再停在「未载入」等手动点）。
   Future<void> _addLocalFiles({required bool isPython}) async {
-    if (!_canManage) return;
+    if (!_canManage || _busy) return;
     final extension = isPython ? 'py' : 'js';
     // 安卓优先用应用内文件浏览器：系统选择器会停在上次子目录、
     // 按 MIME 藏文件，整夹五十多个只显示几个；应用内浏览直接
@@ -704,6 +732,11 @@ class _VodConfigPageState extends State<VodConfigPage> {
     }
     final enabled = _store.sourceEnabled(siteId);
     return SettingsTile(
+      key: ValueKey('local-site-${site.key}'),
+      focusNode: _localFocus.nodeFor(site.key),
+      // 行可聚焦作删项还焦落点，点按无动作。
+      onTap: () {},
+      busy: _busy,
       icon: site.isPython ? Icons.terminal_rounded : Icons.javascript_rounded,
       iconColor: site.isPython
           ? const Color(0xFF0A84FF)
@@ -727,12 +760,15 @@ class _VodConfigPageState extends State<VodConfigPage> {
               visualDensity: VisualDensity.compact,
               tooltip: tr('删除'),
               icon: const Icon(Icons.delete_outline_rounded, size: 18),
-              onPressed: _canManage ? () => _deleteLocalSite(site) : null,
+              onPressed: _guard(() => _deleteLocalSite(site)),
             ),
           ),
           Switch(
             value: enabled,
-            onChanged: _canManage && SourceSite.isAvailable(siteId)
+            // busy 拦切换保焦，不禁用正聚焦开关。
+            onChanged: _busy && _canManage && SourceSite.isAvailable(siteId)
+                ? (_) {}
+                : _canManage && SourceSite.isAvailable(siteId)
                 ? (value) => _toggle(siteId, value)
                 : null,
           ),
@@ -790,6 +826,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
       setState(() => _unsupported = const []);
       await _reload();
       _show(tr('影视配置已清除'));
+      // 清除钮随地址清空消失，焦点落载入钮不掉 scope。
+      refocusIfLost(_applyFocus);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -813,6 +851,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
     // 整行可点/可聚焦（TV 遥控与触控都一样），不只开关一小块；
     // 校验失败的站点更要能禁止，不能把开关灰掉。
     return SwitchTile(
+      key: ValueKey('vod-site-${site.id}'),
+      busy: _busy,
       icon: icon,
       iconColor: color,
       title: site.name,
@@ -883,7 +923,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       IconButton(
                         tooltip: tr('刷新接口'),
                         icon: const Icon(Icons.refresh_rounded),
-                        onPressed: _canManage ? _refreshInterface : null,
+                        onPressed: _guard(_refreshInterface),
                       ),
                     const SizedBox(width: 8),
                   ],
@@ -930,11 +970,14 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: FilledButton.icon(
+                          focusNode: _applyFocus,
                           onPressed: _installing
                               ? () => setState(() => _cancelRequested = true)
-                              : _canManage && _controller.text.trim().isNotEmpty
-                              ? _apply
-                              : null,
+                              : !_canManage || _controller.text.trim().isEmpty
+                              ? null
+                              : _busy
+                              ? () {}
+                              : _apply,
                           icon: Icon(
                             _installing
                                 ? Icons.stop_rounded
@@ -953,16 +996,16 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage
-                              ? () => Navigator.of(context).push(
+                          onPressed: _guard(
+                            () => Navigator.of(context).push(
                                   MaterialPageRoute<void>(
                                     builder: (_) => RemotePage(
                                       store: _store,
                                       configPush: true,
                                     ),
                                   ),
-                                )
-                              : null,
+                                ),
+                          ),
                           icon: const Icon(Icons.qr_code_2_rounded, size: 18),
                           label: Text(tr('扫码推送')),
                         ),
@@ -970,7 +1013,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage ? _loadLocalResources : null,
+                          onPressed: _guard(_loadLocalResources),
                           icon: const Icon(Icons.folder_open_rounded, size: 18),
                           label: Text(tr('本地资源')),
                         ),
@@ -979,7 +1022,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         FocusRing(
                           radius: 20,
                           child: OutlinedButton.icon(
-                            onPressed: _canManage ? _refreshInterface : null,
+                            onPressed: _guard(_refreshInterface),
                             icon: const Icon(Icons.refresh_rounded, size: 18),
                             label: Text(tr('刷新接口')),
                           ),
@@ -989,7 +1032,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         FocusRing(
                           radius: 20,
                           child: OutlinedButton.icon(
-                            onPressed: _canManage ? _clear : null,
+                            onPressed: _guard(_clear),
                             icon: const Icon(
                               Icons.delete_outline_rounded,
                               size: 18,
@@ -1043,9 +1086,10 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage
-                              ? () => _addLocalFiles(isPython: true)
-                              : null,
+                          focusNode: _addPythonFocus,
+                          onPressed: _guard(
+                            () => _addLocalFiles(isPython: true),
+                          ),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: Text(tr('添加 Python 爬虫')),
                         ),
@@ -1053,9 +1097,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage
-                              ? () => _addLocalFiles(isPython: false)
-                              : null,
+                          onPressed: _guard(
+                            () => _addLocalFiles(isPython: false),
+                          ),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: Text(tr('添加 JS 爬虫')),
                         ),
@@ -1090,6 +1134,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       children: [
                         for (final config in _localScan!.configs)
                           SettingsTile(
+                            key: ValueKey('vod-config-${config.relativePath}'),
+                            busy: _busy,
                             icon: Icons.description_outlined,
                             title: config.relativePath,
                             subtitle: switch (config.kind) {
@@ -1118,9 +1164,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                                 config.siteCount,
                               ]),
                             },
-                            onTap: _busy
-                                ? null
-                                : () {
+                            onTap: () {
                                     _controller.value = TextEditingValue(
                                       text: config.relativePath,
                                       selection: TextSelection.collapsed(
@@ -1140,6 +1184,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       children: [
                         for (final address in _history)
                           SettingsTile(
+                            key: ValueKey('vod-history-$address'),
+                            focusNode: _historyFocus.nodeFor(address),
+                            busy: _busy,
                             icon: Icons.history_rounded,
                             title: address,
                             trailing: Row(
@@ -1150,27 +1197,30 @@ class _VodConfigPageState extends State<VodConfigPage> {
                                 IconButton(
                                   tooltip: tr('删除'),
                                   icon: const Icon(Icons.delete_outline),
-                                  onPressed: !_canManage
-                                      ? null
-                                      : () async {
-                                          await _store
-                                              .removeCatvodImportHistory(
-                                                address,
-                                              );
-                                          if (mounted) {
-                                            setState(
-                                              () => _history = _visibleHistory,
-                                            );
-                                          }
-                                        },
+                                  onPressed: _guard(() async {
+                                    final idsBefore = [..._history];
+                                    await _store.removeCatvodImportHistory(
+                                      address,
+                                    );
+                                    if (mounted) {
+                                      setState(
+                                        () => _history = _visibleHistory,
+                                      );
+                                    }
+                                    // 落相邻历史行（不是其删除钮），
+                                    // 无存活落载入钮。
+                                    _historyFocus.refocusAfterRemoval(
+                                      idsBefore: idsBefore,
+                                      removedId: address,
+                                      fallback: _applyFocus,
+                                    );
+                                  }),
                                 ),
                               ],
                             ),
                             // 点选只填入输入框，确认后点「载入接口」才换接口，
                             // 避免误触直接把当前站点全换掉。
-                            onTap: _busy
-                                ? null
-                                : () {
+                            onTap: () {
                                     _controller.value = TextEditingValue(
                                       text: address,
                                       selection: TextSelection.collapsed(

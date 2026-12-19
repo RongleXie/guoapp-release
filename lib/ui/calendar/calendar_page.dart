@@ -213,6 +213,10 @@ class _CalendarPageState extends State<CalendarPage> {
   _Segment? _segment;
   String? _kind;
 
+  /// 预约在途剧 id：busy 只拦重复动作、不禁用预约钮——
+  /// 禁用正聚焦的钮会让焦点掉回 scope、四方向全死（P1）。
+  final _reserving = <String>{};
+
   // 分段快照缓存：build 不再每帧重算五段（排序/预约账本解析/
   // 追剧扫描）。源条目换批、store 变更、预约变更、跨天时失效。
   _CalendarSnapshot? _snapshotCache;
@@ -823,13 +827,25 @@ class _CalendarPageState extends State<CalendarPage> {
       ).showSnackBar(SnackBar(content: Text(tr('无痕模式下不保存预约，关闭无痕后再预约'))));
       return;
     }
-    await _book.reserve(
-      drama,
-      expectedDate: DateTime.tryParse(drama.onlineDate),
-    );
-    await FollowNotifier.syncReservations(store, requestPermission: true);
-    if (!store.isFavorite(drama.id)) {
-      await store.toggleFavorite(drama).catchError((Object _) {});
+    if (_book.isReserved(drama.id)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('已预约「{0}」，更新后会提醒你', [drama.title]))),
+      );
+      return;
+    }
+    // 在途连按 OK/连点只认第一下；钮不禁用，焦点保在钮上。
+    if (!_reserving.add(drama.id)) return;
+    try {
+      await _book.reserve(
+        drama,
+        expectedDate: DateTime.tryParse(drama.onlineDate),
+      );
+      await FollowNotifier.syncReservations(store, requestPermission: true);
+      if (!store.isFavorite(drama.id)) {
+        await store.toggleFavorite(drama).catchError((Object _) {});
+      }
+    } finally {
+      _reserving.remove(drama.id);
     }
     if (!mounted) return;
     // 已是追剧时 toggleFavorite 不通知，预约集合要手动失效快照。
@@ -1438,12 +1454,12 @@ class _CalendarRowState extends State<_CalendarRow> {
   /// 行尾钮（追剧/预约）在整行矩形内，几何遍历会排除
   /// 内嵌候选、右键落不到——显式段表：行右键进钮、钮
   /// 左键回行；钮上下冒泡页面 remotePageKey 走行列。
-  /// 已预约钮禁用不拦截，右键交页面原地停。
+  /// 已预约钮保持可聚焦（只拦重复动作），右键照常进钮、
+  /// 左键回行，不让预约成功把焦点悬空（P1）。
   KeyEventResult _onKey(KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final upcoming = widget.segment == _Segment.upcoming;
-    final trailingEnabled =
-        widget.onFollow != null || (upcoming && !widget.reserved);
+    final trailingEnabled = widget.onFollow != null || upcoming;
     if (!trailingEnabled) return KeyEventResult.ignored;
     final intended = intendedFocusNode();
     if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
@@ -1595,16 +1611,31 @@ class _CalendarRowState extends State<_CalendarRow> {
                 ),
                 if (upcoming) ...[
                   const SizedBox(width: 12),
-                  FilledButton.icon(
-                    focusNode: _trailingFocus,
-                    icon: Icon(
-                      widget.reserved
-                          ? Icons.event_available_rounded
-                          : Icons.event_outlined,
-                      size: 18,
+                  // 已预约不禁用：禁用正聚焦的钮焦点掉回 scope
+                  // 四方向全死（P1）。保持可聚焦、弱化配色，
+                  // 再按走 _reserve 的已预约提示拦重复动作。
+                  FocusRing(
+                    radius: 999,
+                    child: FilledButton.icon(
+                      focusNode: _trailingFocus,
+                      style: widget.reserved
+                          ? FilledButton.styleFrom(
+                              backgroundColor: V3.bgCard,
+                              foregroundColor: V3.textSecondary,
+                              side: const BorderSide(
+                                color: V3.glassCardBorder,
+                              ),
+                            )
+                          : null,
+                      icon: Icon(
+                        widget.reserved
+                            ? Icons.event_available_rounded
+                            : Icons.event_outlined,
+                        size: 18,
+                      ),
+                      label: Text(widget.reserved ? tr('已预约') : tr('预约')),
+                      onPressed: widget.onReserve,
                     ),
-                    label: Text(widget.reserved ? tr('已预约') : tr('预约')),
-                    onPressed: widget.reserved ? null : widget.onReserve,
                   ),
                 ] else if (widget.onFollow != null) ...[
                   const SizedBox(width: 12),

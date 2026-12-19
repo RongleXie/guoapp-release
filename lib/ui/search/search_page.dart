@@ -250,6 +250,13 @@ class _SearchPageState extends State<SearchPage> {
         : KeyEventResult.ignored;
   }
 
+  /// 遥控形态（TV/pad，与 _remoteKey 接页键口径一致）：
+  /// 空态落点只给遥控形态，手机/PC 界面不动。
+  bool _isRemote(BuildContext context) {
+    final form = AppScope.formFactorOf(context);
+    return form == FormFactor.television || form == FormFactor.pad;
+  }
+
   Widget _remoteWrap(BuildContext context, Widget child) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
@@ -422,6 +429,12 @@ class _SearchPageState extends State<SearchPage> {
               ? tr('{0} 个站源搜索失败，换个关键词试试', [progress.failed])
               : tr('换个关键词试试'),
           icon: Icons.search_off_rounded,
+          // 无热搜时空态必须有落点：提交已 unfocus 输入框，
+          // 无 action 时焦点悬空在 scope、四方向全死（P1）。
+          // 有热搜时落点归首个热搜词，不双 autofocus 抢焦。
+          action: _isRemote(context) ? tr('重试') : null,
+          autofocus: _isRemote(context) && _hotWords.isEmpty,
+          onAction: () => _submit(_submitted),
         ),
       );
     }
@@ -632,6 +645,9 @@ class _SearchPageState extends State<SearchPage> {
                     final (drama, subtitle) = items[index];
                     return DramaTile(
                       key: ValueKey('${drama.source}-${drama.id}'),
+                      // pad 遥控重试/提交后结果首格落点；
+                      // 手机/PC 不 autofocus，界面不动。
+                      autofocus: _isRemote(context) && index == 0,
                       drama: drama,
                       subtitle: subtitle,
                       showScore: drama.score.isNotEmpty,
@@ -743,8 +759,8 @@ class _SearchPageState extends State<SearchPage> {
             onAction: () => results.reload(),
             // TV 带词进来搜索失败时焦点原本悬空（只有 scope），
             // 落到重试键才有可见落点；已有键盘/输入框焦点时
-            // autofocus 不抢。
-            autofocus: television,
+            // autofocus 不抢。pad 遥控形态同口径。
+            autofocus: _isRemote(context),
           ),
         );
       }
@@ -756,6 +772,11 @@ class _SearchPageState extends State<SearchPage> {
             title: tr('没有找到「{0}」', [_submitted]),
             message: tr('换个关键词试试'),
             icon: Icons.search_off_rounded,
+            // 无热搜时空态落点同聚合空态（P1）：重试钮
+            // autofocus，上键回模式胶囊/搜索框换词。
+            action: _isRemote(context) ? tr('重试') : null,
+            autofocus: _isRemote(context) && _hotWords.isEmpty,
+            onAction: () => results.reload(),
           ),
         ),
       );
@@ -784,7 +805,7 @@ class _SearchPageState extends State<SearchPage> {
                   items: results.items,
                   watchedOf: (drama) => widget.store.watched(drama.id) != null,
                   followedOf: (drama) => widget.store.isFavorite(drama.id),
-                  autofocus: television,
+                  autofocus: _isRemote(context),
                   // 首行上键回搜索框，首列左键停住，
                   // 不落几何遍历乱跳。
                   onUpEdge: () => revealFocus(_focus),
@@ -851,7 +872,7 @@ class _SearchPageState extends State<SearchPage> {
                   // TV 无结果时给首个热搜词一个可见落点；
                   // 初始进搜索页时键盘/输入框已占焦点，
                   // autofocus 不抢，不会把落点从键盘偷走。
-                  autofocus: television && index == 0,
+                  autofocus: _isRemote(context) && index == 0,
                   avatar: const Icon(Icons.trending_up_rounded, size: 16),
                   label: Text(word),
                   onPressed: () => _submit(word),

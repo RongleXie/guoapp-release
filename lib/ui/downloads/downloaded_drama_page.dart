@@ -54,6 +54,54 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   bool _busy = false;
   bool _playing = false;
 
+  /// 遥控首焦落点：首集卡（空态退返回钮）。此前本页无
+  /// 初始焦点、无 remotePageKey，TV push 进来焦点悬空
+  /// 在路由 scope、方向键全死（P1）。
+  final _firstEpisode = FocusNode(debugLabel: 'downloaded-first-episode');
+  final _backFocus = FocusNode(debugLabel: 'downloaded-back');
+
+  /// 进过编辑态后头部换回返回钮时给它 autofocus：编辑
+  /// 钮/×/删除钮卸载后焦点不掉回 scope。首进非空态不
+  /// 抢首集首焦。
+  bool _focusBackOnReturn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _entryFocus());
+  }
+
+  void _entryFocus([int attempt = 0]) {
+    if (!mounted) return;
+    final form = AppScope.formFactorOf(context);
+    if (form != FormFactor.television && form != FormFactor.pad) return;
+    final focused = FocusManager.instance.primaryFocus;
+    if (focused != null && focused is! FocusScopeNode) {
+      var inside = false;
+      focused.context?.visitAncestorElements((element) {
+        if (element == context) {
+          inside = true;
+          return false;
+        }
+        return true;
+      });
+      // 已有本页焦点（如空态返回钮 autofocus）不抢；
+      // 上一页残留焦点不挡首焦。
+      if (inside) return;
+    }
+    for (final node in [_firstEpisode, _backFocus]) {
+      if (node.context?.mounted ?? false) {
+        revealFocus(node);
+        return;
+      }
+    }
+    if (attempt < 2) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _entryFocus(attempt + 1),
+      );
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -66,6 +114,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   @override
   void dispose() {
     _updater?.dispose();
+    _firstEpisode.dispose();
+    _backFocus.dispose();
     super.dispose();
   }
 
@@ -415,7 +465,12 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
 
   Widget _editButton(DownloadedDrama? item, {bool icon = true}) => _textButton(
     tr('编辑'),
-    item == null ? null : () => setState(() => _selection = {}),
+    item == null
+        ? null
+        : () => setState(() {
+            _selection = {};
+            _focusBackOnReturn = true;
+          }),
     icon: icon ? Icons.check_box_outlined : null,
   );
 
@@ -602,6 +657,26 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     DownloadedDrama? item,
     Set<String>? selection,
   ) {
+    // TV 全接、pad 遥控形态接页键（同下载页口径），PC
+    // 窗口方向键不动；只在本页子树内逐格走，左边缘
+    // ignored 交外层，返回靠返回键。
+    final form = AppScope.formFactorOf(context);
+    final remote = form == FormFactor.television || form == FormFactor.pad;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) =>
+          remote ? remotePageKey(context, event) : KeyEventResult.ignored,
+      child: _wideScaffold(context, item, selection, remote: remote),
+    );
+  }
+
+  Widget _wideScaffold(
+    BuildContext context,
+    DownloadedDrama? item,
+    Set<String>? selection, {
+    required bool remote,
+  }) {
     final drama = item?.drama ?? widget.drama;
     final editing = selection != null && item != null;
     return Scaffold(
@@ -621,10 +696,28 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                       child: editing
                           ? IconButton(
                               key: const ValueKey('close'),
+                              // 进编辑头部换位，遥控落点给 ×，
+                              // 不让焦点掉回 scope。
+                              autofocus: remote,
                               tooltip: tr('退出编辑'),
                               onPressed: () =>
                                   setState(() => _selection = null),
                               icon: const Icon(Icons.close_rounded),
+                            )
+                          // BackButton 不暴露 autofocus/focusNode：
+                          // 遥控形态换等价 IconButton（同图标/提示/
+                          // maybePop），空态与编辑返回时是落点；
+                          // 首进非空态首焦在首集卡，不抢。PC 原样。
+                          : remote
+                          ? IconButton(
+                              key: const ValueKey('back'),
+                              focusNode: _backFocus,
+                              autofocus: item == null || _focusBackOnReturn,
+                              tooltip: MaterialLocalizations.of(
+                                context,
+                              ).backButtonTooltip,
+                              onPressed: () => Navigator.maybePop(context),
+                              icon: Icon(Icons.adaptive.arrow_back),
                             )
                           : const BackButton(key: ValueKey('back')),
                     ),
@@ -793,6 +886,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       );
     }
     return _EpisodeList(
+      firstFocusNode: _firstEpisode,
       header: header,
       episodes: item.episodes,
       watched: widget.store.watched(item.drama.id)?.episode,
@@ -812,6 +906,7 @@ const _gridTop = 12.0;
 
 class _EpisodeList extends StatefulWidget {
   const _EpisodeList({
+    required this.firstFocusNode,
     required this.header,
     required this.episodes,
     required this.watched,
@@ -821,6 +916,8 @@ class _EpisodeList extends StatefulWidget {
     required this.onSelect,
     required this.onPlay,
   });
+  /// 首集卡焦点节点（遥控首焦落点）。
+  final FocusNode firstFocusNode;
   final List<Widget> header;
   final List<DownloadJob> episodes;
   final int? watched;
@@ -1038,6 +1135,7 @@ class _EpisodeListState extends State<_EpisodeList> {
                 final job = _episodes[index];
                 return _EpisodeCard(
                   key: ValueKey(job.id),
+                  focusNode: index == 0 ? widget.firstFocusNode : null,
                   job: job,
                   watching: !selecting && job.episode.number == widget.watched,
                   selected: selection?.contains(job.id),
@@ -1174,12 +1272,14 @@ class _FillDialog extends StatelessWidget {
 class _EpisodeCard extends StatelessWidget {
   const _EpisodeCard({
     super.key,
+    this.focusNode,
     required this.job,
     required this.watching,
     required this.selected,
     required this.onTap,
     this.onLongPress,
   });
+  final FocusNode? focusNode;
   final DownloadJob job;
   final bool watching;
   final bool? selected;
@@ -1218,6 +1318,7 @@ class _EpisodeCard extends StatelessWidget {
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            focusNode: focusNode,
             onTap: onTap,
             onLongPress: onLongPress,
             child: Padding(

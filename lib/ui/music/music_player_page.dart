@@ -7,6 +7,7 @@ import '../../local_store.dart';
 import '../../music/music_player.dart';
 import '../../music/music_store.dart';
 import '../app_scope.dart';
+import '../settings/settings_rows.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/contained_slider.dart';
 import '../widgets/focus_ring.dart';
@@ -25,6 +26,16 @@ class MusicPlayerPage extends StatefulWidget {
 
 class _MusicPlayerPageState extends State<MusicPlayerPage> {
   final _lyricScroll = ScrollController();
+  // 首焦/停止后落点（296 P1）：此前播放页零初始焦点，点
+  // 停止后整页换空态、无可聚焦控件，方向键全死。
+  final _playFocus = FocusNode(debugLabel: 'music-player-play');
+  final _emptyFocus = FocusNode(debugLabel: 'music-player-empty');
+  var _hadSong = false;
+
+  bool get _remote {
+    final form = AppScope.formFactorOf(context);
+    return form == FormFactor.television || form == FormFactor.pad;
+  }
   int _lastLyricIndex = -1;
   double? _seeking;
 
@@ -33,6 +44,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
   @override
   void dispose() {
     _lyricScroll.dispose();
+    _playFocus.dispose();
+    _emptyFocus.dispose();
     super.dispose();
   }
 
@@ -62,7 +75,12 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (_, event) =>
+        _remote ? remotePageKey(context, event) : KeyEventResult.ignored,
+    child: Scaffold(
     backgroundColor: V3.bgPrimary,
     body: SafeArea(
       child: ListenableBuilder(
@@ -70,20 +88,39 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
         builder: (context, _) {
           final song = _player.current;
           if (song == null) {
+            // 停止后空态落点：焦点停空态文字，方向/返回
+            // 都有出口，不掉 scope 全死。只在有歌→无歌
+            // 跃迁且焦点悬空时还焦，进页无歌靠 autofocus。
+            if (_hadSong) {
+              _hadSong = false;
+              if (_remote) refocusIfLost(_emptyFocus);
+            }
             return Column(
               children: [
                 PageHeader(title: tr('正在播放')),
                 Expanded(
                   child: Center(
-                    child: Text(
-                      tr('还没有在播放的歌曲'),
-                      style: const TextStyle(color: V3.textTertiary),
+                    child: FocusRing(
+                      radius: 12,
+                      scale: 1,
+                      child: Focus(
+                        focusNode: _emptyFocus,
+                        autofocus: _remote,
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text(
+                            tr('还没有在播放的歌曲'),
+                            style: const TextStyle(color: V3.textTertiary),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ],
             );
           }
+          _hadSong = true;
           final lyricIndex = _player.lyricIndex;
           _followLyric(lyricIndex);
           final duration = _player.duration;
@@ -220,8 +257,9 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                                 : (position.inMilliseconds /
                                           duration.inMilliseconds)
                                       .clamp(0.0, 1.0),
+                            // 时长未就绪拦拖动保焦，不禁用正聚焦滑杆。
                             onChanged: duration.inMilliseconds <= 0
-                                ? null
+                                ? (_) {}
                                 : (value) => setState(() => _seeking = value),
                             onChangeEnd: (value) {
                               setState(() => _seeking = null);
@@ -284,6 +322,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                           onPressed: () => unawaited(_player.previous()),
                         ),
                         IconButton(
+                          focusNode: _playFocus,
+                          autofocus: _remote,
                           iconSize: 64,
                           icon: _player.loading
                               ? const SizedBox(
@@ -299,7 +339,10 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                                       : Icons.play_circle_filled,
                                   color: V3.accentSolid,
                                 ),
-                          onPressed: () => unawaited(_player.toggle()),
+                          // loading 期拦动作保焦，不禁用正聚焦钮。
+                          onPressed: _player.loading
+                              ? () {}
+                              : () => unawaited(_player.toggle()),
                         ),
                         IconButton(
                           iconSize: 40,
@@ -327,6 +370,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
           );
         },
       ),
+    ),
     ),
   );
 
@@ -368,68 +412,115 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
   }
 
   void _showQueue(BuildContext context) {
-    // 队列底单落点（残留 P1 弹窗）：此前零 autofocus、无限高，
-    // 当前曲在深处屏外未构建、焦点停 scope 遥控全死。限高
-    // 可滚、当前项预滚 + autofocus、方向键本单内逐格走。
+    // 队列底单落点（残留 P1 弹窗）：限高可滚、当前项预滚
+    // + autofocus、方向键本单内逐格走。
     final form = AppScope.formFactorOf(context);
     final remote = form == FormFactor.television || form == FormFactor.pad;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: V3.bgCard,
-      builder: (context) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-          ),
-          child: Focus(
-            canRequestFocus: false,
-            skipTraversal: true,
-            onKeyEvent: (_, event) =>
-                remote ? remotePageKey(context, event) : KeyEventResult.ignored,
-        child: ListenableBuilder(
-          listenable: _player,
-          builder: (context, _) => ListView.builder(
-                controller: ScrollController(
-                  initialScrollOffset: _player.index * 64.0,
-                ),
-                itemExtent: 64,
-            itemCount: _player.queue.length,
-            itemBuilder: (context, index) {
-              final song = _player.queue[index];
-              final active = index == _player.index;
-              return ListTile(
-                    autofocus: active,
-                leading: Icon(
-                  active ? Icons.equalizer : Icons.music_note,
-                  color: active ? V3.accentSolid : V3.textTertiary,
-                ),
-                title: Text(
-                  song.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: active ? V3.accentSolid : V3.textPrimary,
-                  ),
-                ),
-                subtitle: Text(
-                  song.singer,
-                      style: const TextStyle(
-                        color: V3.textTertiary,
-                        fontSize: 12,
-                      ),
-                ),
-                onTap: () {
-                  Navigator.pop(context);
-                  unawaited(_player.playQueue(_player.queue, index));
-                },
-              );
-            },
-          ),
-        ),
-      ),
-        ),
-      ),
+      builder: (context) => _QueueSheet(player: _player, remote: remote),
     );
   }
+}
+
+/// 播放队列底单（296 P1）：此前 ListenableBuilder 听整个
+/// player，进度每秒 tick 就重建列表且新建 ScrollController
+/// （initialScrollOffset 回当前曲），浏览中滚动被重置、
+/// 正聚焦行被拆焦点掉 scope。现控制器只建一次，tick 只
+/// 在队列/当前下标真变化时重建，行带稳定 key。
+class _QueueSheet extends StatefulWidget {
+  const _QueueSheet({required this.player, required this.remote});
+
+  final MusicPlayer player;
+  final bool remote;
+
+  @override
+  State<_QueueSheet> createState() => _QueueSheetState();
+}
+
+class _QueueSheetState extends State<_QueueSheet> {
+  late final _scroll = ScrollController(
+    initialScrollOffset: widget.player.index.clamp(0, 1 << 30) * 64.0,
+  );
+  late var _queue = widget.player.queue;
+  late var _index = widget.player.index;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.player.addListener(_onPlayerChanged);
+  }
+
+  void _onPlayerChanged() {
+    // 进度 tick 不重建：队列引用与当前下标都没变就跳过，
+    // 滚动位置与正聚焦行原样保留。
+    if (identical(widget.player.queue, _queue) &&
+        widget.player.index == _index) {
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _queue = widget.player.queue;
+        _index = widget.player.index;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.player.removeListener(_onPlayerChanged);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+      ),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) => widget.remote
+            ? remotePageKey(context, event)
+            : KeyEventResult.ignored,
+        child: ListView.builder(
+          controller: _scroll,
+          itemExtent: 64,
+          itemCount: _queue.length,
+          itemBuilder: (context, index) {
+            final song = _queue[index];
+            final active = index == _index;
+            return ListTile(
+              key: ValueKey('queue-$index-${song.key}'),
+              autofocus: active,
+              leading: Icon(
+                active ? Icons.equalizer : Icons.music_note,
+                color: active ? V3.accentSolid : V3.textTertiary,
+              ),
+              title: Text(
+                song.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? V3.accentSolid : V3.textPrimary,
+                ),
+              ),
+              subtitle: Text(
+                song.singer,
+                style: const TextStyle(color: V3.textTertiary, fontSize: 12),
+              ),
+              onTap: () {
+                Navigator.pop(context);
+                unawaited(widget.player.playQueue(_queue, index));
+              },
+            );
+          },
+        ),
+      ),
+    ),
+  );
 }

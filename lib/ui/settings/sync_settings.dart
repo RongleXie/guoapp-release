@@ -356,6 +356,9 @@ class _WebDavConfigViewState extends State<WebDavConfigView>
   final _password = TextEditingController();
   var _busy = false;
   String? _error;
+  // 清除配置后清除钮消失（configured 变假），焦点落保存钮
+  // 不掉 scope（296 P1 删项还焦）。
+  final _saveFocus = FocusNode(debugLabel: 'webdav-save');
 
   @override
   void initState() {
@@ -377,6 +380,7 @@ class _WebDavConfigViewState extends State<WebDavConfigView>
   @override
   void dispose() {
     SyncService.instance.removeListener(_onServiceChanged);
+    _saveFocus.dispose();
     _url.dispose();
     _username.dispose();
     _password.dispose();
@@ -467,6 +471,7 @@ class _WebDavConfigViewState extends State<WebDavConfigView>
           runSpacing: 12,
           children: [
             BusyButton(
+              focusNode: _saveFocus,
               busy: _busy || service.busy,
               onPressed: _save,
               child: Text(_busy ? tr('测试连接中') : tr('保存并测试连接')),
@@ -488,6 +493,7 @@ class _WebDavConfigViewState extends State<WebDavConfigView>
                   _username.clear();
                   _password.clear();
                   if (mounted) setState(() {});
+                  refocusIfLost(_saveFocus);
                 },
                 child: Text(tr('清除配置')),
               ),
@@ -525,10 +531,13 @@ class _MigrationViewState extends State<MigrationView>
   final _manualAddress = TextEditingController();
   var _busy = false;
   String? _message;
+  // 停止发送后停止钮消失，焦点落发送行不掉 scope。
+  final _sendFocus = FocusNode(debugLabel: 'migration-send');
 
   @override
   void dispose() {
     _sender?.dispose();
+    _sendFocus.dispose();
     _pin.dispose();
     _manualAddress.dispose();
     super.dispose();
@@ -670,6 +679,7 @@ class _MigrationViewState extends State<MigrationView>
         SettingsCard(
           children: [
             SettingsTile(
+              focusNode: _sendFocus,
               title: tr('发送到新设备'),
               subtitle: sender == null || !sender.running
                   ? sender?.sent == true
@@ -718,7 +728,10 @@ class _MigrationViewState extends State<MigrationView>
                         FocusRing(
                           radius: 20,
                           child: TextButton(
-                            onPressed: () => unawaited(sender.stop()),
+                            onPressed: () async {
+                              await sender.stop();
+                              if (mounted) refocusIfLost(_sendFocus);
+                            },
                             child: Text(tr('停止发送')),
                           ),
                         ),
@@ -744,6 +757,7 @@ class _MigrationViewState extends State<MigrationView>
             ),
             for (final device in _devices)
               SettingsTile(
+                key: ValueKey('migration-device-${device.address}'),
                 title: device.name,
                 subtitle: device.address,
                 icon: Icons.devices_rounded,

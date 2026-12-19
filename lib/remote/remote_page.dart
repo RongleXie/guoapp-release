@@ -7,6 +7,7 @@ import '../app_language.dart';
 import '../local_store.dart';
 import '../models.dart';
 import '../ui/app_scope.dart';
+import '../ui/settings/settings_rows.dart';
 import '../ui/widgets/focus_ring.dart';
 import '../ui/widgets/group_card.dart';
 import '../ui/widgets/page_header.dart';
@@ -51,6 +52,11 @@ class _RemotePageState extends State<RemotePage> {
   /// 时生效，空态说明文字被拆后焦点掉回 scope、开关早已
   /// 挂在树上不会再自动落焦，必须显式还焦。
   final _receiverSwitchFocus = FocusNode(debugLabel: 'remote-receiver-switch');
+
+  /// 忘记这台电视后控制面板整块消失、焦点钮被拆：落回
+  /// 设备列表的「重新寻找」钮不掉 scope（296 P1）。
+  final _discoverFocus = FocusNode(debugLabel: 'remote-discover');
+  final _syncFocus = FocusNode(debugLabel: 'remote-sync');
 
   /// 上一帧接收卡的 canManage：null 为尚未构建。只认
   /// false→true 跃迁还焦，进页即管理员靠 autofocus，
@@ -109,6 +115,8 @@ class _RemotePageState extends State<RemotePage> {
   void dispose() {
     widget.store.removeListener(_onStoreChanged);
     _receiverSwitchFocus.dispose();
+    _discoverFocus.dispose();
+    _syncFocus.dispose();
     _poll?.cancel();
     _client?.close();
     _pushUrl.dispose();
@@ -233,6 +241,9 @@ class _RemotePageState extends State<RemotePage> {
       _state = state;
       _error = null;
     });
+    // 配对成功设备行被控制面板替换，正聚焦行被拆时落
+    // 同步钮；自动连接时焦点在真实节点上不抢。
+    refocusIfLost(_syncFocus);
     var polling = false;
     var failures = 0;
     _poll = Timer.periodic(const Duration(seconds: 1), (_) async {
@@ -262,6 +273,7 @@ class _RemotePageState extends State<RemotePage> {
           });
           unawaited(_forgetMemoryOnly());
           unawaited(_discover(autoConnect: false, clearError: false));
+          refocusIfLost(_discoverFocus);
         } else if (failures >= 5 && _error == null) {
           setState(() => _error = tr('与电视的连接已中断，确认电视已开机且同一 Wi-Fi'));
         }
@@ -308,6 +320,7 @@ class _RemotePageState extends State<RemotePage> {
         _state = null;
       });
       unawaited(_discover());
+      refocusIfLost(_discoverFocus);
     }
   }
 
@@ -822,8 +835,10 @@ class _RemotePageState extends State<RemotePage> {
                     ),
                   ),
                 ),
+                // busy 保焦：寻找中禁用正聚焦钮会掉焦。
                 TextButton.icon(
-                  onPressed: _discovering ? null : () => unawaited(_discover()),
+                  focusNode: _discoverFocus,
+                  onPressed: _discovering ? () {} : () => unawaited(_discover()),
                   icon: _discovering
                       ? const SizedBox(
                           width: 16,
@@ -1131,36 +1146,48 @@ class _RemotePageState extends State<RemotePage> {
           style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _syncing || !admin
-              ? null
-              : () => unawaited(_syncToTv(vod: true, backup: true)),
-          icon: _syncing
-              ? const SizedBox(
+        // busy 保焦（296 P1）：同步中禁用正聚焦钮会掉焦；
+        // 非管理员是真禁用走 enabled。
+        BusyButton(
+          focusNode: _syncFocus,
+          busy: _syncing,
+          enabled: admin,
+          onPressed: () => unawaited(_syncToTv(vod: true, backup: true)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              if (_syncing)
+                const SizedBox(
                   width: 16,
                   height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.sync_rounded),
-          label: Text(_syncing ? tr('同步中，电视载入接口可能要一会…') : tr('一键同步到电视')),
+              else
+                const Icon(Icons.sync_rounded),
+              Text(_syncing ? tr('同步中，电视载入接口可能要一会…') : tr('一键同步到电视')),
+            ],
+          ),
         ),
         const SizedBox(height: 8),
         Row(
           spacing: 8,
           children: [
             Expanded(
-              child: OutlinedButton(
-                onPressed: _syncing || !hasVod
-                    ? null
-                    : () => unawaited(_syncToTv(vod: true, backup: false)),
+              child: BusyButton(
+                outlined: true,
+                busy: _syncing,
+                enabled: hasVod,
+                onPressed: () => unawaited(_syncToTv(vod: true, backup: false)),
                 child: Text(tr('只同步接口')),
               ),
             ),
             Expanded(
-              child: OutlinedButton(
-                onPressed: _syncing || !admin
-                    ? null
-                    : () => unawaited(_syncToTv(vod: false, backup: true)),
+              child: BusyButton(
+                outlined: true,
+                busy: _syncing,
+                enabled: admin,
+                onPressed: () => unawaited(_syncToTv(vod: false, backup: true)),
                 child: Text(tr('只同步记录设置')),
               ),
             ),
@@ -1188,10 +1215,9 @@ class _RemotePageState extends State<RemotePage> {
                 ),
               ),
             ),
-            FilledButton(
-              onPressed: _syncing
-                  ? null
-                  : () async {
+            BusyButton(
+              busy: _syncing,
+              onPressed: () async {
                       final url = _pushUrl.text.trim();
                       if (!isValidConfigPushUrl(url)) {
                         setState(

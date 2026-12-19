@@ -48,12 +48,31 @@ Future<void> switchToProfile(
   );
 }
 
-class UsersView extends StatelessWidget {
+class UsersView extends StatefulWidget {
   const UsersView({super.key, required this.store, required this.open});
   final LocalStore store;
   final OpenSubpage open;
 
-  void _edit([LocalProfile? profile]) => open(
+  @override
+  State<UsersView> createState() => _UsersViewState();
+}
+
+class _UsersViewState extends State<UsersView> {
+  // 删用户还焦（296 P1）：编辑子页删除后关页，路由还焦
+  // 的编辑钮已随用户行消失，焦点掉 scope。记住上一帧用户
+  // 顺序，某用户消失且焦点悬空时落相邻存活用户行。
+  final _profileFocus = RemovalFocus();
+  List<String> _lastProfileIds = const [];
+
+  LocalStore get store => widget.store;
+
+  @override
+  void dispose() {
+    _profileFocus.dispose();
+    super.dispose();
+  }
+
+  void _edit([LocalProfile? profile]) => widget.open(
     profile == null
         ? tr('添加用户')
         : profile.admin
@@ -68,6 +87,19 @@ class UsersView extends StatelessWidget {
     builder: (context, _) {
       final admin = store.profile.admin;
       final profiles = store.profiles;
+      final ids = [for (final profile in profiles) profile.id];
+      final removed = [
+        for (final id in _lastProfileIds)
+          if (!ids.contains(id)) id,
+      ];
+      if (removed.isNotEmpty && _lastProfileIds.isNotEmpty) {
+        _profileFocus.refocusAfterRemoval(
+          idsBefore: _lastProfileIds,
+          removedId: removed.first,
+          watchLost: true,
+        );
+      }
+      _lastProfileIds = ids;
       final adminProtected = profiles.firstWhere((p) => p.admin).protected;
       final full = profiles.length >= maxProfiles;
       return Column(
@@ -79,6 +111,7 @@ class UsersView extends StatelessWidget {
               for (final profile in profiles)
                 ProfileTile(
                   key: ValueKey('profile-${profile.id}'),
+                  focusNode: _profileFocus.nodeFor(profile.id),
                   profile: profile,
                   subtitle: profileSummary(profile, store),
                   current: profile.id == store.profile.id,
@@ -165,6 +198,7 @@ class ProfileTile extends StatelessWidget {
     this.onTap,
     this.trailing,
     this.autofocus = false,
+    this.focusNode,
   });
   final LocalProfile profile;
   final String subtitle;
@@ -172,14 +206,14 @@ class ProfileTile extends StatelessWidget {
   final VoidCallback? onTap;
   final Widget? trailing;
   final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return TileFocus(
-      builder: (focusNode) => ListTile(
-        focusNode: focusNode,
+    Widget tile(FocusNode node) => ListTile(
+        focusNode: node,
         minTileHeight: 68,
         contentPadding: EdgeInsets.fromLTRB(
           20,
@@ -253,8 +287,11 @@ class ProfileTile extends StatelessWidget {
         subtitle: Text(subtitle),
         trailing: trailing,
         onTap: onTap,
-      ),
-    );
+      );
+    final external = focusNode;
+    return external != null
+        ? FocusRing(radius: 20, scale: 1, child: tile(external))
+        : TileFocus(builder: tile);
   }
 }
 

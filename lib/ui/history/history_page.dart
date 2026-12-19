@@ -75,7 +75,11 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   @override
   void initState() {
     super.initState();
-    if (!widget.root) _keepFocus(_firstPoster);
+    // push 进来落首项（空态落搜索框）：上一页残留焦点不在
+    // 本页子树内时不能当「已有焦点」挡住首焦（P1）。
+    if (!widget.root) {
+      _keepFocus(_firstPoster, fallback: _searchField, entry: true);
+    }
   }
 
   @override
@@ -87,18 +91,53 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     super.dispose();
   }
 
-  void _keepFocus(FocusNode target, [FocusNode? fallback]) =>
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !AppScope.of(context).television) return;
-        final focused = FocusManager.instance.primaryFocus;
-        if (focused != null && focused is! FocusScopeNode) return;
-        for (final node in [target, ?fallback]) {
-          if (node.context?.mounted ?? false) {
-            revealFocus(node);
-            return;
-          }
+  /// 遥控形态（TV/pad，与 _wide/_television 接页键口径
+  /// 一致；此前只认 television，pad push 进来无首焦）把
+  /// 焦点保到 [target]（不在树上退 [fallback]）。
+  /// [entry] 为 push 首焦：当前焦点只要不在本页子树内
+  /// （上一页残留/路由 scope）就落首项，不被残留挡住；
+  /// 非 entry（删除/编辑切换）已有真实焦点时不抢。
+  /// 返回上一页还焦走路由 scope 的 focusedChild，不受
+  /// 首焦影响；从详情返回本页不重跑 initState，还焦到
+  /// 原海报的既有逻辑不变。
+  void _keepFocus(
+    FocusNode target, {
+    FocusNode? fallback,
+    bool entry = false,
+    int attempt = 0,
+  }) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted) return;
+    final form = AppScope.formFactorOf(context);
+    if (form != FormFactor.television && form != FormFactor.pad) return;
+    final focused = FocusManager.instance.primaryFocus;
+    if (focused != null && focused is! FocusScopeNode) {
+      if (!entry) return;
+      var inside = false;
+      focused.context?.visitAncestorElements((element) {
+        if (element == context) {
+          inside = true;
+          return false;
         }
+        return true;
       });
+      if (inside) return;
+    }
+    for (final node in [target, ?fallback]) {
+      if (node.context?.mounted ?? false) {
+        revealFocus(node);
+        return;
+      }
+    }
+    // 首帧目标还没建出（懒网格/转场）时再等一帧，不静默放弃。
+    if (attempt < 2) {
+      _keepFocus(
+        target,
+        fallback: fallback,
+        entry: entry,
+        attempt: attempt + 1,
+      );
+    }
+  });
 
   void _startEditing() {
     setState(() => _selection = {});
@@ -126,7 +165,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       await saveSetting(context, () => widget.store.removeHistory(ids));
       if (!mounted) return;
       setState(() => _selection = null);
-      _keepFocus(_firstPoster, _searchField);
+      _keepFocus(_firstPoster, fallback: _searchField);
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -190,7 +229,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     await saveSetting(context, () => widget.store.removeHistory(ids));
     if (!mounted) return;
     setState(() => _selection = null);
-    _keepFocus(_firstPoster, _searchField);
+    _keepFocus(_firstPoster, fallback: _searchField);
   }
 
   @override
@@ -676,7 +715,9 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
             ),
     );
     final title = _title(view, 28);
-    final search = _search();
+    // pad 空态首焦落点：搜索框挂 _searchField（此前宽屏
+    // 搜索框无节点，空态 fallback 落不到、焦点悬空）。
+    final search = _search(focusNode: _searchField);
     final actions = view.selection == null
         ? _browseActions(view)
         : _editActions(view, done: false);

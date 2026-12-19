@@ -35,6 +35,9 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
   List<MihomoGroup> _groups = const [];
   String? _busy;
   String? _error;
+  // 删除内核后删除行消失，焦点落下载/更新内核行不掉
+  // scope（296 P1 删项还焦）。
+  final _kernelFocus = FocusNode(debugLabel: 'mihomo-kernel');
 
   AppRepository get _repository => AppScope.of(context).repository;
   bool get _admin => widget.store.profile.admin;
@@ -43,6 +46,12 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _kernelFocus.dispose();
+    super.dispose();
   }
 
   /// 异步加载期无可聚焦项，加载完焦点常掉在 scope 上
@@ -290,6 +299,7 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
   Widget _kernelCard(MihomoStatus status) => SettingsCard(
     children: [
       SettingsTile(
+        focusNode: _kernelFocus,
         title: status.kernelInstalled ? tr('更新内核') : tr('下载内核'),
         subtitle: tr('按本机区分下载：手机 arm64、电视盒子 armv7/arm64 各下各的内核'),
         icon: Icons.download_rounded,
@@ -308,10 +318,13 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
           icon: Icons.delete_outline_rounded,
           enabled: _admin && !status.running,
           busy: _busy != null,
-          onTap: () => _run(
-            'delete',
-            () => _repository.mihomoAction('mihomoDeleteKernel'),
-          ),
+          onTap: () async {
+            await _run(
+              'delete',
+              () => _repository.mihomoAction('mihomoDeleteKernel'),
+            );
+            if (mounted) refocusIfLost(_kernelFocus);
+          },
         ),
     ],
   );

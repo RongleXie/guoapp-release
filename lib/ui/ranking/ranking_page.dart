@@ -55,6 +55,10 @@ class _RankingsPageState extends State<RankingsPage> {
   final _boardErrors = <String, String>{};
   final _loadingBoards = <String>{};
 
+  /// 预约在途剧 id：busy 只拦重复动作、不禁用预约钮——
+  /// 禁用正聚焦的钮会让焦点掉回 scope、四方向全死（P1）。
+  final _reserving = <String>{};
+
   // 内容分页（照发现页范式）：手机/平板 PageView 只滑第二级
   // 榜单，第一级内容组点选；TV/PC 不分页，遥控焦点不落入
   // 离屏页。每榜独立滚动控制器，触底加载互不串扰。
@@ -532,13 +536,19 @@ class _RankingsPageState extends State<RankingsPage> {
       );
       return;
     }
-    await _book.reserve(
-      drama,
-      expectedDate: DateTime.tryParse(drama.onlineDate),
-    );
-    await FollowNotifier.syncReservations(store, requestPermission: true);
-    if (!store.isFavorite(drama.id)) {
-      await store.toggleFavorite(drama).catchError((Object _) {});
+    // 在途连按 OK/连点只认第一下；钮不禁用，焦点保在钮上。
+    if (!_reserving.add(drama.id)) return;
+    try {
+      await _book.reserve(
+        drama,
+        expectedDate: DateTime.tryParse(drama.onlineDate),
+      );
+      await FollowNotifier.syncReservations(store, requestPermission: true);
+      if (!store.isFavorite(drama.id)) {
+        await store.toggleFavorite(drama).catchError((Object _) {});
+      }
+    } finally {
+      _reserving.remove(drama.id);
     }
     if (!mounted) return;
     setState(() {});
@@ -1024,11 +1034,11 @@ class _RankRowState extends State<_RankRow> {
   /// 行尾钮（追剧/预约）在整行矩形内，几何遍历会排除
   /// 内嵌候选、右键落不到——显式段表：行右键进钮、钮
   /// 左键回行；钮上下冒泡页面 remotePageKey 走行列。
-  /// 已预约钮禁用不拦截，右键交页面原地停。
+  /// 已预约钮保持可聚焦（只拦重复动作），右键照常进钮、
+  /// 左键回行，不让预约成功把焦点悬空（P1）。
   KeyEventResult _onKey(KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
-    final trailingEnabled =
-        widget.onFollow != null || (widget.upcoming && !widget.reserved);
+    final trailingEnabled = widget.onFollow != null || widget.upcoming;
     if (!trailingEnabled) return KeyEventResult.ignored;
     final intended = intendedFocusNode();
     if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
@@ -1183,16 +1193,31 @@ class _RankRowState extends State<_RankRow> {
                 ),
                 if (widget.upcoming) ...[
                   const SizedBox(width: 12),
-                  FilledButton.icon(
-                    focusNode: _trailingFocus,
-                    icon: Icon(
-                      widget.reserved
-                          ? Icons.event_available_rounded
-                          : Icons.event_outlined,
-                      size: 18,
+                  // 已预约不禁用：禁用正聚焦的钮焦点掉回 scope
+                  // 四方向全死（P1）。保持可聚焦、弱化配色，
+                  // 再按走 _reserve 的已预约提示拦重复动作。
+                  FocusRing(
+                    radius: 999,
+                    child: FilledButton.icon(
+                      focusNode: _trailingFocus,
+                      style: widget.reserved
+                          ? FilledButton.styleFrom(
+                              backgroundColor: V3.bgCard,
+                              foregroundColor: V3.textSecondary,
+                              side: const BorderSide(
+                                color: V3.glassCardBorder,
+                              ),
+                            )
+                          : null,
+                      icon: Icon(
+                        widget.reserved
+                            ? Icons.event_available_rounded
+                            : Icons.event_outlined,
+                        size: 18,
+                      ),
+                      label: Text(widget.reserved ? tr('已预约') : tr('预约')),
+                      onPressed: widget.onReserve,
                     ),
-                    label: Text(widget.reserved ? tr('已预约') : tr('预约')),
-                    onPressed: widget.reserved ? null : widget.onReserve,
                   ),
                 ] else if (widget.onFollow != null) ...[
                   const SizedBox(width: 12),
