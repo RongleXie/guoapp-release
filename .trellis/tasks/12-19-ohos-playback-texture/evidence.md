@@ -2,10 +2,10 @@
 
 ## 2026-12-19 增强功能首轮对照
 
-设备：HUAWEI Mate 70 Air（SUP-AL90），HarmonyOS 7.0.0.111，arm64  
-包：`com.ronglexie.guoapp` 2.5.84 / build 278，调试安装  
-固定路径：从首页“继续观看”进入“天道余途：苍途问道”，自动续播指定剧集。  
-采集方式：启动播放后先截屏 A，等待约 10 秒截屏 B；按应用 PID 读取系统 ERROR 缓冲。  
+设备：HUAWEI Mate 70 Air（SUP-AL90），HarmonyOS 7.0.0.111，arm64
+包：`com.ronglexie.guoapp` 2.5.84 / build 278，调试安装
+固定路径：从首页“继续观看”进入“天道余途：苍途问道”，自动续播指定剧集。
+采集方式：启动播放后先截屏 A，等待约 10 秒截屏 B；按应用 PID 读取系统 ERROR 缓冲。
 
 文件目录：`F:\tmp\guoapp-device\contrast`
 
@@ -36,9 +36,9 @@
 
 ## 2026-12-19 全开配置严格 60 秒复测
 
-配置：补帧开 + 画质增强开。  
-播放状态：从首页进入指定剧集第 807 集，点击播放确认画面后执行采样。  
-采样器：`scripts/ohos_playback_sample.py`，提交 `4b5bae3`。  
+配置：补帧开 + 画质增强开。
+播放状态：从首页进入指定剧集第 807 集，点击播放确认画面后执行采样。
+采样器：`scripts/ohos_playback_sample.py`，提交 `4b5bae3`。
 PID：57535。输出目录：`F:\tmp\guoapp-device\contrast\strict-all-on`。
 
 | 指标 | 采样前缓冲累计 | 60 秒后累计 | 60 秒增量 |
@@ -73,14 +73,14 @@ PID：57535。输出目录：`F:\tmp\guoapp-device\contrast\strict-all-on`。
 
 ## 2026-12-19 过渡窗口清洁采样（全开配置）
 
-目标：验证进入播放和切集两个过渡窗口是否为 `ret=40601000` 的主要触发点。  
-方法：先清空 `hilog` 缓冲（`hilog -r`），记录 before 水位，执行动作后采样 60 秒，记录 after 水位，计算增量。  
+目标：验证进入播放和切集两个过渡窗口是否为 `ret=40601000` 的主要触发点。
+方法：先清空 `hilog` 缓冲（`hilog -r`），记录 before 水位，执行动作后采样 60 秒，记录 after 水位，计算增量。
 设备：HUAWEI Mate 70 Air，PID 57535，补帧开 + 画质增强开。
 
 ### 进入播放过渡
 
-流程：从播放页返回详情页 → 清空日志 → 点击详情页海报卡片（660, 520）→ 等 60 秒。  
-输出目录：`F:\tmp\guoapp-device\contrast\transition-enter-playback-clean`  
+流程：从播放页返回详情页 → 清空日志 → 点击详情页海报卡片（660, 520）→ 等 60 秒。
+输出目录：`F:\tmp\guoapp-device\contrast\transition-enter-playback-clean`
 窗口：61.0 秒
 
 | 指标 | before | after | 增量 |
@@ -92,8 +92,8 @@ PID：57535。输出目录：`F:\tmp\guoapp-device\contrast\strict-all-on`。
 
 ### 切集过渡
 
-流程：播放中点击画面唤起控件 → 清空日志 → 点击“下一集”按钮（917, 797）→ 等 60 秒。  
-输出目录：`F:\tmp\guoapp-device\contrast\transition-switch-episode-clean`  
+流程：播放中点击画面唤起控件 → 清空日志 → 点击“下一集”按钮（917, 797）→ 等 60 秒。
+输出目录：`F:\tmp\guoapp-device\contrast\transition-switch-episode-clean`
 窗口：63.8 秒
 
 | 指标 | before | after | 增量 |
@@ -124,7 +124,7 @@ PID：57535。输出目录：`F:\tmp\guoapp-device\contrast\strict-all-on`。
 - 未验证基线配置下过渡窗口是否有相同量级的错误（需要后续做组间对照确认增强配置是否加剧过渡错误）。
 ## 2026-12-19 基线过渡窗口清洁采样
 
-配置：补帧关 + 画质增强关。设备仍使用同一 HAP 与播放路径，PID 57535。  
+配置：补帧关 + 画质增强关。设备仍使用同一 HAP 与播放路径，PID 57535。
 输出目录：`F:\tmp\guoapp-device\contrast\baseline-enter-playback-clean`、`F:\tmp\guoapp-device\contrast\baseline-switch-episode-clean`。
 
 | 窗口 | 秒数 | `ret=40601000` before | after | 增量 | `no dirty buffer` 增量 | `ReleaseBuffer failed` 增量 |
