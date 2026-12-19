@@ -2,8 +2,8 @@
   "commit": "972eea6d138c6f7490986d48347c7770c0fc0c83",
   "upstream": "jiaguoliang2022/guoapp",
   "private": {
-    "branch": "feat/ohos-texture-resize",
-    "commit": "290dec9d5a3a3cf978a24f6a805846fd80023c5a",
+    "branch": "fix/ohos-disable-preopen",
+    "commit": "d5e9131933d1ae02d74aba68c021a5d8a2909128",
     "patch": "scripts/ohos_patches/media-kit-video-ohos-resize-handshake.patch",
     "repository": "RongleXie/guoapp"
   },

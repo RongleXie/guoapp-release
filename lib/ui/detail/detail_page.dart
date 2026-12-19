@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:io';
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
@@ -409,9 +410,11 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     index: index,
     position: position,
     autoplay: autoplay,
-    preopen: widget.store.playbackPreferences.preopens(
-      television: AppScope.of(context).television,
-    ),
+    preopen: Platform.operatingSystem == 'ohos'
+        ? false
+        : widget.store.playbackPreferences.preopens(
+            television: AppScope.of(context).television,
+          ),
     television: AppScope.of(context).television,
   );
 
@@ -528,6 +531,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     final details = _details!;
     if (_handle != null ||
         _watching ||
+        Platform.operatingSystem == 'ohos' ||
         !mounted ||
         !_ready ||
         !details.allowed ||

@@ -19,7 +19,7 @@ jobs:
     if: >-
       github.repository == 'RongleXie/guoapp-release' &&
       github.event.repository.visibility == 'public' &&
-      github.ref_name == 'sync/ohos-texture-resize'
+      github.ref_name == 'sync/ohos-disable-preopen'
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
