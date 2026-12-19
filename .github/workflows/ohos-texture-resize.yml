@@ -34,6 +34,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.3'
+          cache: false
       - name: Build and verify unsigned Release HAP
         run: source scripts/ci_ohos.sh
 
