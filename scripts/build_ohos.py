@@ -215,9 +215,13 @@ def apply_media_kit_patch(project):
         raise SystemExit(f'Media Kit OHOS source does not match pinned patch: {target}')
     if new in patch or old in patch:
         raise SystemExit('OHOS patch file must describe the pinned diff, not inline source')
+    print('Applying media-kit OHOS resize handshake:', target)
     if 'notifyTextureResizing' not in patch:
         raise SystemExit('OHOS patch manifest is missing resize handshake')
     target.write_text(source.replace(old, new), encoding='utf-8', newline='\n')
+    if 'notifyTextureResizing' not in target.read_text(encoding='utf-8'):
+        raise SystemExit('media-kit resize handshake failed to apply')
+    print('Applied media-kit OHOS resize handshake:', target)
     return target
 
 
