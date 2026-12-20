@@ -14,8 +14,7 @@ import 'follow_button.dart';
 
 /// 聚搜结果行：封面 + 标题 + 站源名/集数，搜索页与换源面板共用。
 /// [onFollow] 非空且 pad/television 时行尾渲染快速追剧胶囊
-/// （行右键进钮、OK 切换不进详情、左键回行，靠页面
-/// remotePageKey 几何链）；不传时行尾播放图标不变，
+/// （行右键进钮、OK 切换不进详情、左键回行，靠页面段表）；不传时行尾播放图标不变，
 /// 手机/PC 即使传了也不渲染。
 class AggregateDramaTile extends StatefulWidget {
   const AggregateDramaTile({
@@ -25,10 +24,16 @@ class AggregateDramaTile extends StatefulWidget {
     this.autofocus = false,
     this.followed,
     this.onFollow,
+    this.rowFocusNode,
+    this.followFocusNode,
   });
   final Drama drama;
   final VoidCallback onTap;
   final bool autofocus;
+
+  /// 搜索页段表登记节点；不传自建（换源面板原样）。
+  final FocusNode? rowFocusNode;
+  final FocusNode? followFocusNode;
   final bool? followed;
   final VoidCallback? onFollow;
 
@@ -37,8 +42,10 @@ class AggregateDramaTile extends StatefulWidget {
 }
 
 class _AggregateDramaTileState extends State<AggregateDramaTile> {
-  final _rowFocus = FocusNode(debugLabel: 'aggregate-row');
-  final _followFocus = FocusNode(debugLabel: 'aggregate-follow');
+  late final _ownRowFocus = FocusNode(debugLabel: 'aggregate-row');
+  late final _ownFollowFocus = FocusNode(debugLabel: 'aggregate-follow');
+  FocusNode get _rowFocus => widget.rowFocusNode ?? _ownRowFocus;
+  FocusNode get _followFocus => widget.followFocusNode ?? _ownFollowFocus;
   bool _followFocused = false;
 
   @override
@@ -51,8 +58,8 @@ class _AggregateDramaTileState extends State<AggregateDramaTile> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_changed);
-    _rowFocus.dispose();
-    _followFocus.dispose();
+    if (widget.rowFocusNode == null) _ownRowFocus.dispose();
+    if (widget.followFocusNode == null) _ownFollowFocus.dispose();
     super.dispose();
   }
 
@@ -62,7 +69,7 @@ class _AggregateDramaTileState extends State<AggregateDramaTile> {
 
   /// 行尾钮在整行矩形内，几何遍历会把它当容器内嵌候选
   /// 排除，右键永远落不到——显式段表：行右键进钮、钮
-  /// 左键回行；钮上下不接，冒泡页面 remotePageKey 走行列。
+  /// 左键回行；钮上下不接，冒泡页面段表走同列。
   KeyEventResult _onKey(KeyEvent event, bool showFollow) {
     if (event is KeyUpEvent || !showFollow) return KeyEventResult.ignored;
     final intended = intendedFocusNode();

@@ -502,10 +502,29 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
   );
 
   Future<void> _editSubscription() async {
+    // 预填当前订阅地址：恒空弹窗打开直接保存会覆盖清空
+    // 已有订阅；清空保存仍可用（删光文本再保存即清订阅）。
+    // 读回失败不开空弹窗（同理防误清），提示后停在原地。
+    String initial;
+    try {
+      initial = await _repository.mihomoSubscriptionUrl();
+    } catch (failure) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$failure')));
+      }
+      return;
+    }
+    if (!mounted) return;
     final address = await showDialog<String>(
       context: context,
-      builder: (_) =>
-          const _TextDialog(title: '订阅地址', hint: 'https://…', url: true),
+      builder: (_) => _TextDialog(
+        title: '订阅地址',
+        hint: 'https://…',
+        initial: initial,
+        url: true,
+      ),
     );
     if (address == null || !mounted) return;
     await _run(
@@ -524,7 +543,15 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
     var initial = '';
     try {
       initial = await _repository.mihomoLocalConfig();
-    } catch (_) {}
+    } catch (failure) {
+      // 读回失败不开空弹窗：打开直接保存会覆盖清空本地配置。
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$failure')));
+      }
+      return;
+    }
     if (!mounted) return;
     final text = await showDialog<String>(
       context: context,
@@ -572,8 +599,9 @@ class _TextDialogState extends State<_TextDialog> {
   }
 
   void _submit() {
-    final text = _controller.text.trim();
-    if (text.isNotEmpty) Navigator.pop(context, text);
+    // 清空也保存（清订阅地址/本地配置），取消返回 null
+    // （296 P2 清空输入无法保存清除）。
+    Navigator.pop(context, _controller.text.trim());
   }
 
   @override

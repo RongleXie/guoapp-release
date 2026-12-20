@@ -15,6 +15,7 @@ import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
+import 'cast_page.dart';
 import 'chip_reveal.dart';
 import 'danmaku_overlay.dart';
 import 'danmaku_settings.dart';
@@ -44,11 +45,10 @@ int nearestMenuIndex(List<Object> values, num selected) {
   return best;
 }
 
-/// TV 播放设置卡的行（顺序同旧底栏次要项：弹幕开关、弹幕
-/// 设置、片头尾、倍速、清晰度、比例、音量、定时）。主行只
-/// 留上一集/播放暂停/下一集/选集/播放设置，次要项收进卡里。
+/// TV 播放设置卡的行（弹幕设置、片头尾、倍速、清晰度、
+/// 比例、音量、定时）。弹幕开关只留右侧「弹」钮与底栏
+/// 弹幕钮（糖葫芦图），设置卡不再放第三个开关入口。
 enum TvPlaybackSetting {
-  danmaku,
   danmakuSettings,
   skip,
   speed,
@@ -66,14 +66,13 @@ class TvPlaybackSettingRow {
 
 /// 设置行清单：弹幕设置仅站源支持弹幕时出现，比例仅非音频
 /// 出现；倍速未就绪、清晰度未就绪/本地文件时禁用（同旧
-/// 底栏口径）。弹幕行无弹幕时仍启用，OK 给提示不装死。
+/// 底栏口径）。
 List<TvPlaybackSettingRow> tvPlaybackSettingRows({
   required bool danmakuSupported,
   required bool audio,
   required bool ready,
   required bool local,
 }) => [
-  const TvPlaybackSettingRow(TvPlaybackSetting.danmaku, enabled: true),
   if (danmakuSupported)
     const TvPlaybackSettingRow(
       TvPlaybackSetting.danmakuSettings,
@@ -151,8 +150,16 @@ final _confirms = {
 };
 
 class TelevisionPlayerPage extends StatefulWidget {
-  const TelevisionPlayerPage({super.key, required this.handle});
+  const TelevisionPlayerPage({
+    super.key,
+    required this.handle,
+    this.onMiniWindow,
+  });
   final PlaybackHandle handle;
+
+  /// 小窗（PiP）入口：playback_page 持有 PictureInPicture，
+  /// 可用时传入；不支持的设备传 null、不摆假钮。
+  final VoidCallback? onMiniWindow;
 
   @override
   State<TelevisionPlayerPage> createState() => _TelevisionPlayerPageState();
@@ -165,7 +172,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _previous = FocusNode();
   final _play = FocusNode();
   final _next = FocusNode();
-  final _danmaku = FocusNode();
   final _speed = FocusNode();
   final _quality = FocusNode();
   final _fit = FocusNode();
@@ -175,6 +181,19 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _volume = FocusNode();
   final _episodesButton = FocusNode();
   final _settingsButton = FocusNode();
+  // 糖葫芦版式分区节点：顶栏/右侧弹幕/底栏左组/底栏右组。
+  // 与设置卡行节点分开，同一 FocusNode 不能挂两个控件。
+  final _backButton = FocusNode();
+  final _castButton = FocusNode();
+  final _danmakuToggle = FocusNode();
+  final _danmakuTune = FocusNode();
+  final _speedButton = FocusNode();
+  final _qualityButton = FocusNode();
+  final _danmakuButton = FocusNode();
+  final _listenButton = FocusNode();
+  final _fullscreenButton = FocusNode();
+  final _miniButton = FocusNode(debugLabel: 'tv-player-mini');
+  final _sourceButton = FocusNode();
   final _panelFocus = FocusNode(debugLabel: 'tv-player-episodes');
   final _retry = FocusNode();
   final _options = <FocusNode>[];
@@ -215,8 +234,15 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _seasonKeys = <GlobalKey>[];
   int _seasonChipRevealed = -1;
   bool _switchingSeason = false;
+  // 子菜单/弹幕弹窗来源钮：底栏直开回底栏钮，设置卡开回行。
+  FocusNode? _menuOrigin;
+  FocusNode? _danmakuOrigin;
+  bool _exiting = false;
+  // 换线路浮钮防抢焦：记上一个真实焦点，浮钮 autofocus 抢
+  // 焦时还回；用户主动上键进浮钮时 _allowSwitchLine 放行。
+  FocusNode? _lastFocus;
+  bool _allowSwitchLine = false;
   int _panelEpoch = 0;
-  int _rowIndex = 1;
   FocusNode? _barReturn;
   int _lineIndex = 0;
   int _panelIndex = 0;
@@ -266,7 +292,36 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 弹窗/换线路钮等真实焦点变化不触发（primary 非 scope）。
   void _onFocusLost() {
     final node = FocusManager.instance.primaryFocus;
-    if (node != null && node is! FocusScopeNode) return;
+    if (node?.debugLabel == switchLineFocusLabel) {
+      // 换线路浮钮 autofocus 不抢焦：菜单/面板/设置开着且
+      // 上一个焦点是真实控件时还焦原控件，六键入口是中央
+      // 三钮上键（_allowSwitchLine 放行）。菜单藏着时浮钮
+      // 是救援入口，照常拿焦。
+      final previous = _lastFocus;
+      if (!_allowSwitchLine &&
+          (_visible || _panel || _settings || _menu != null) &&
+          previous != null &&
+          previous is! FocusScopeNode &&
+          previous != _surface &&
+          previous != _bar) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (FocusManager.instance.primaryFocus?.debugLabel !=
+              switchLineFocusLabel) {
+            return;
+          }
+          if (focusNodeAttached(previous) && previous.canRequestFocus) {
+            previous.requestFocus();
+          }
+        });
+      }
+      _allowSwitchLine = false;
+      return;
+    }
+    if (node != null && node is! FocusScopeNode) {
+      _lastFocus = node;
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
       final primary = FocusManager.instance.primaryFocus;
@@ -320,7 +375,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _previous,
       _play,
       _next,
-      _danmaku,
       _speed,
       _quality,
       _fit,
@@ -330,6 +384,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _volume,
       _episodesButton,
       _settingsButton,
+      _backButton,
+      _castButton,
+      _danmakuToggle,
+      _danmakuTune,
+      _speedButton,
+      _qualityButton,
+      _danmakuButton,
+      _listenButton,
+      _fullscreenButton,
+      _miniButton,
+      _sourceButton,
       _panelFocus,
       _retry,
       ..._options,
@@ -438,9 +503,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _scheduleHide();
   }
 
-  /// 主行焦点修复：菜单显着但焦点掉回 scope/画面时落播放
-  /// 钮。换线路钮、弹窗等真实焦点不抢；设置卡/子菜单/
-  /// 选集面板开着时各有自己的落点修复，不介入。
+  /// 播控焦点修复：菜单显着但焦点掉回 scope/画面时落回
+  /// 上次控件（变禁用则落播放钮）。换线路钮、弹窗等真实
+  /// 焦点不抢；设置卡/子菜单/选集面板开着时各有落点修复。
   void _repairRowFocus() {
     if (!mounted ||
         !_visible ||
@@ -453,18 +518,15 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     final node = FocusManager.instance.primaryFocus;
     if (node == null || node is FocusScopeNode || node == _surface) {
-      // 聚焦项变禁用掉焦时落最近启用项，不一律跳播放。
-      final row = _row;
-      for (var d = 0; d < row.length; d++) {
-        for (final i in [_rowIndex + d, _rowIndex - d]) {
-          if (i >= 0 && i < row.length && _enabled(row[i])) {
-            _rowIndex = i;
-            row[i].requestFocus();
-            return;
-          }
-        }
+      final last = _lastFocus;
+      if (last != null &&
+          _allControls.contains(last) &&
+          _enabled(last) &&
+          focusNodeAttached(last)) {
+        last.requestFocus();
+      } else {
+        _play.requestFocus();
       }
-      _play.requestFocus();
     }
   }
 
@@ -595,6 +657,49 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _reveal();
   }
 
+  void _toggleDanmaku() {
+    if (_session.danmakuSupported) {
+      unawaited(_change(_session.toggleDanmaku));
+    } else {
+      _sayNotice(tr('当前站源没有弹幕'));
+    }
+  }
+
+  void _toggleListen() {
+    final next = !_session.listenOnly;
+    _session.setListenOnly(next);
+    _sayNotice(next ? tr('听剧开 · 只留声音') : tr('听剧关'));
+    _reveal();
+  }
+
+  void _startCast() {
+    _hideTimer?.cancel();
+    unawaited(
+      startCast(context, _session).whenComplete(() {
+        if (!mounted || _session.error != null) return;
+        _reveal();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _visible && focusNodeAttached(_castButton)) {
+            _castButton.requestFocus();
+          }
+        });
+      }),
+    );
+  }
+
+  /// 顶栏返回钮：先逐层关浮层，无浮层才退出播放页
+  /// （PopScope 在菜单显着时拦 maybePop，先放行再退）。
+  void _exitPage() {
+    if (_menu != null || _panel || _settings) {
+      _back();
+      return;
+    }
+    setState(() => _exiting = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.of(context).maybePop();
+    });
+  }
+
   Future<void> _change(Future<void> Function() change) async {
     try {
       await change();
@@ -606,44 +711,157 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
-  /// 主行 5 项：上一集/播放暂停/下一集/选集/播放设置。
-  /// 次要项节点保留改作设置卡行节点（_enabled 口径不变）。
-  List<FocusNode> get _row => [
-    _previous,
-    _play,
-    _next,
+  // 糖葫芦版式显式分区（方向键只走此表，不做几何猜测）：
+  // 顶栏[返回,投屏] / 右侧弹幕[弹,弹幕设置] /
+  // 中央[上一集,播放,下一集] / 底栏左[倍速,清晰度,弹幕] /
+  // 底栏右[选集,听剧,小窗?,设置,全屏] / 进度条。
+  List<FocusNode> get _topRow => [_backButton, _castButton];
+  List<FocusNode> get _danmakuSide => [_danmakuToggle, _danmakuTune];
+  List<FocusNode> get _centerRow => [_previous, _play, _next];
+  List<FocusNode> get _bottomLeft => [
+    _speedButton,
+    _qualityButton,
+    _danmakuButton,
+  ];
+  List<FocusNode> get _bottomRight => [
     _episodesButton,
+    _listenButton,
+    if (widget.onMiniWindow != null) _miniButton,
     _settingsButton,
+    _fullscreenButton,
+  ];
+  List<FocusNode> get _allControls => [
+    ..._topRow,
+    ..._danmakuSide,
+    ..._centerRow,
+    ..._bottomLeft,
+    ..._bottomRight,
   ];
 
   bool _enabled(FocusNode node) =>
       node == _previous && _session.hasPrevious ||
       node == _next && _session.hasNextOrSeason ||
       node == _speed && _session.ready ||
+      node == _speedButton && _session.ready ||
       node == _quality && _session.ready && !_session.local ||
+      node == _qualityButton && _session.ready && !_session.local ||
+      node == _castButton && castSupported ||
+      node == _danmakuTune && _session.danmakuSupported ||
       node == _play ||
       node == _fit ||
       node == _skip ||
-      node == _danmaku ||
+      node == _danmakuToggle ||
+      node == _danmakuButton ||
       node == _danmakuSettings ||
       node == _sleep ||
       node == _volume ||
+      node == _backButton ||
+      node == _listenButton ||
+      node == _miniButton && widget.onMiniWindow != null ||
+      node == _fullscreenButton ||
+      node == _sourceButton && _session.canSwitchSourceManually ||
       node == _settingsButton ||
       node == _episodesButton && _session.detail.episodes.isNotEmpty;
 
-  void _moveInRow(FocusNode from, int direction) {
-    final row = _row;
-    for (
-      var index = row.indexOf(from) + direction;
-      index >= 0 && index < row.length;
-      index += direction
-    ) {
-      if (_enabled(row[index])) {
-        _rowIndex = index;
-        row[index].requestFocus();
-        return;
+  bool _focusFirstEnabled(List<FocusNode> candidates) {
+    for (final node in candidates) {
+      if (_enabled(node) && focusNodeAttached(node)) {
+        node.requestFocus();
+        return true;
       }
     }
+    return false;
+  }
+
+  /// 分区边表：横向在组内顺序走（底栏左右组跨组相连，
+  /// 中央下一集右进右侧弹幕、弹左回下一集），纵向按列
+  /// 对应跨区；边缘停住不回绕。中央上键先给换线路浮钮
+  /// （浮现时），否则进顶栏。底栏下键进进度条，进度条
+  /// 上/下键回原钮（见 _key）。
+  void _moveZone(FocusNode from, LogicalKeyboardKey key) {
+    final left = key == LogicalKeyboardKey.arrowLeft;
+    final right = key == LogicalKeyboardKey.arrowRight;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    if (left || right) {
+      final direction = right ? 1 : -1;
+      // 横向链：顶栏、右侧弹幕、中央、底栏整链各自成链；
+      // 中央右端接右侧弹幕左端，底栏左组右端接右组左端。
+      final chains = <List<FocusNode>>[
+        _topRow,
+        [..._centerRow, ..._danmakuSide],
+        [..._bottomLeft, ..._bottomRight],
+      ];
+      for (final chain in chains) {
+        final index = chain.indexOf(from);
+        if (index < 0) continue;
+        for (
+          var i = index + direction;
+          i >= 0 && i < chain.length;
+          i += direction
+        ) {
+          if (_enabled(chain[i])) {
+            chain[i].requestFocus();
+            return;
+          }
+        }
+        return; // 链端停住
+      }
+      return;
+    }
+    if (up) {
+      if (_centerRow.contains(from)) {
+        final line = _switchLineNode();
+        if (line != null) {
+          _allowSwitchLine = true;
+          line.requestFocus();
+          return;
+        }
+        _focusFirstEnabled(
+          from == _next ? [_castButton, _backButton] : [_backButton],
+        );
+      } else if (_danmakuSide.contains(from)) {
+        _focusFirstEnabled([_castButton, _backButton]);
+      } else if (from == _speedButton) {
+        _focusFirstEnabled([_previous, _play]);
+      } else if (from == _qualityButton || from == _listenButton) {
+        _play.requestFocus();
+      } else if (_bottomLeft.contains(from) || _bottomRight.contains(from)) {
+        _focusFirstEnabled([_next, _play]);
+      }
+      // 顶栏上键停住。
+      return;
+    }
+    if (down) {
+      if (from == _backButton) {
+        _focusFirstEnabled([_previous, _play]);
+      } else if (from == _castButton) {
+        _focusFirstEnabled([_danmakuToggle, _next, _play]);
+      } else if (_danmakuSide.contains(from)) {
+        _focusFirstEnabled([..._bottomRight, _next]);
+      } else if (from == _previous) {
+        _focusFirstEnabled([_speedButton, _qualityButton, _danmakuButton]);
+      } else if (from == _play) {
+        _focusFirstEnabled([_qualityButton, _danmakuButton, _speedButton]);
+      } else if (from == _next) {
+        _focusFirstEnabled([..._bottomRight, _danmakuButton]);
+      } else if (_bottomLeft.contains(from) ||
+          _bottomRight.contains(from)) {
+        _barReturn = from;
+        _bar.requestFocus();
+      }
+    }
+  }
+
+  /// 当前浮现的换线路钮节点（player_surface 内部节点，
+  /// 靠 debugLabel 在焦点树里找）；没浮现返回 null。
+  FocusNode? _switchLineNode() {
+    for (final node in FocusManager.instance.rootScope.descendants) {
+      if (node.debugLabel == switchLineFocusLabel && node.canRequestFocus) {
+        return node;
+      }
+    }
+    return null;
   }
 
   List<Object> _values(_Menu menu) => switch (menu) {
@@ -689,7 +907,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   );
 
   FocusNode _settingNode(TvPlaybackSetting setting) => switch (setting) {
-    TvPlaybackSetting.danmaku => _danmaku,
     TvPlaybackSetting.danmakuSettings => _danmakuSettings,
     TvPlaybackSetting.skip => _skip,
     TvPlaybackSetting.speed => _speed,
@@ -743,8 +960,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _scheduleHide();
   }
 
-  /// 设置行激活（搬旧底栏 pill onPressed）：弹幕原地切换不
-  /// 关卡，弹幕设置开现有 Dialog 还焦回行，其余开子菜单。
+  /// 设置行激活（搬旧底栏 pill onPressed）：弹幕设置开
+  /// 现有 Dialog 还焦回行，其余开子菜单。
   void _pressSetting(TvPlaybackSetting setting) {
     final rows = _settingRows;
     final index = rows.indexWhere((row) => row.setting == setting);
@@ -753,14 +970,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _settingsMemory = setting;
     }
     switch (setting) {
-      case TvPlaybackSetting.danmaku:
-        if (_session.danmakuSupported) {
-          unawaited(_change(_session.toggleDanmaku));
-        } else {
-          _sayNotice(tr('当前站源没有弹幕'));
-        }
       case TvPlaybackSetting.danmakuSettings:
-        _openDanmakuSettings();
+        _openDanmakuSettings(origin: _danmakuSettings);
       case TvPlaybackSetting.skip:
         _openMenu(_Menu.skip);
       case TvPlaybackSetting.speed:
@@ -804,7 +1015,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         node is! FocusScopeNode &&
         node != _surface &&
         node != _bar &&
-        !_row.contains(node)) {
+        !_allControls.contains(node)) {
       return;
     }
     final last = _settingsIndex.clamp(0, rows.length - 1).toInt();
@@ -822,7 +1033,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     );
   }
 
-  void _openDanmakuSettings() {
+  void _openDanmakuSettings({FocusNode? origin}) {
+    _danmakuOrigin = origin;
     _hideTimer?.cancel();
     _danmakuDialog = true;
     showDialog<void>(
@@ -853,8 +1065,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     ).whenComplete(() {
       _danmakuDialog = false;
       if (mounted && _session.error == null) {
-        // 还焦回设置卡的弹幕设置行（验 attached，卡已关不抢）。
-        if (_settings && focusNodeAttached(_danmakuSettings)) {
+        // 还焦回来路钮：右侧弹钮或设置卡弹幕设置行。
+        final origin = _danmakuOrigin;
+        _danmakuOrigin = null;
+        if (origin != null && focusNodeAttached(origin)) {
+          origin.requestFocus();
+        } else if (_settings && focusNodeAttached(_danmakuSettings)) {
           _danmakuSettings.requestFocus();
         }
         _scheduleHide();
@@ -951,14 +1167,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _options[_menuSelectedIndex(menu, values)].requestFocus();
   }
 
-  void _openMenu(_Menu menu) {
+  void _openMenu(_Menu menu, {FocusNode? origin}) {
+    _menuOrigin = origin;
     final values = _values(menu);
     _ensureOptionNodes(
       menu == _Menu.skip ? _SkipItem.values.length : values.length,
     );
     _menuValues = List<Object>.of(values);
     _hideTimer?.cancel();
-    // 子菜单卡内渲染：不清 _settings，只清选集面板。
+    // 子菜单卡渲染：设置卡开着时卡内替换行列表，底栏直开
+    // 时独立小卡（_settings 保持 false，关菜单回底栏钮）。
+    // 只清选集面板。
     setState(() {
       _menu = menu;
       _panel = false;
@@ -988,13 +1207,15 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _menuValues = null;
     });
     if (refocus) {
-      final node = _button(menu);
+      // 还焦回来路：底栏直开回底栏钮，设置卡开回该行。
+      final node = _menuOrigin ?? _button(menu);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _settings && _menu == null && focusNodeAttached(node)) {
+        if (mounted && _menu == null && focusNodeAttached(node)) {
           node.requestFocus();
         }
       });
     }
+    _menuOrigin = null;
     _scheduleHide();
   }
 
@@ -1479,12 +1700,93 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
-  KeyEventResult _key(FocusNode _, KeyEvent event) {
-    if (event is KeyUpEvent || _session.error != null) {
-      return KeyEventResult.ignored;
+  /// 失败层显式段表：层内可聚焦钮按渲染位置（先行后列）
+  /// 排序，左右/上下在表内钳制移动，不走几何遍历猜测；
+  /// 确认放行给钮，返回退出（PopScope canPop）。候选只认
+  /// 本页子树内当前路由可见节点（与 focus_ring 同口径：
+  /// 非当前 ModalRoute/ExcludeFocus/Offstage/Visibility
+  /// 隐藏/屏外/整屏容器全过滤），失败层钮优先成表——
+  /// 此前全树收集会落到下层路由/屏外节点。方向 repeat
+  /// 与面板一致连续移焦（调用方 down 含 repeat）。
+  KeyEventResult _failureKey(LogicalKeyboardKey key, bool down) {
+    if (!_arrows.contains(key)) return KeyEventResult.ignored;
+    if (!down) return KeyEventResult.handled;
+    final failureNodes = <FocusNode>[];
+    final pageNodes = <FocusNode>[];
+    for (final node in FocusManager.instance.rootScope.descendants) {
+      if (node is FocusScopeNode ||
+          !node.canRequestFocus ||
+          node.skipTraversal ||
+          node == _surface ||
+          node == _bar ||
+          node == _panelFocus ||
+          _allControls.contains(node)) {
+        continue;
+      }
+      final nodeContext = node.context;
+      if (nodeContext == null || !nodeContext.mounted) continue;
+      var insidePage = false;
+      var insideFailure = false;
+      var hidden = false;
+      nodeContext.visitAncestorElements((element) {
+        if (element == context) insidePage = true;
+        final widget = element.widget;
+        if (widget is PlaybackFailure) insideFailure = true;
+        if ((widget is ExcludeFocus && widget.excluding) ||
+            (widget is Offstage && widget.offstage) ||
+            (widget is Visibility && !widget.visible)) {
+          hidden = true;
+        }
+        return element != context;
+      });
+      if (!insidePage || hidden) continue;
+      final route = ModalRoute.of(nodeContext);
+      if (route != null && !route.isCurrent) continue;
+      final box = nodeContext.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      if (box.size.isEmpty) continue;
+      final rect = box.localToGlobal(Offset.zero) & box.size;
+      final view = View.of(nodeContext);
+      final viewport =
+          Offset.zero & (view.physicalSize / view.devicePixelRatio);
+      if (!rect.overlaps(viewport.inflate(4))) continue;
+      if (rect.width > viewport.width * .9 &&
+          rect.height > viewport.height * .9) {
+        continue;
+      }
+      (insideFailure ? failureNodes : pageNodes).add(node);
     }
+    final nodes = (failureNodes.isNotEmpty ? failureNodes : pageNodes)
+      ..sort((a, b) {
+        final dy = a.rect.top.compareTo(b.rect.top);
+        return dy != 0 && (a.rect.top - b.rect.top).abs() > 8
+            ? dy
+            : a.rect.left.compareTo(b.rect.left);
+      });
+    if (nodes.isEmpty) return KeyEventResult.handled;
+    final primary = FocusManager.instance.primaryFocus;
+    final current = primary == null ? -1 : nodes.indexOf(primary);
+    final step =
+        key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.arrowDown
+        ? 1
+        : -1;
+    final target = current < 0
+        ? 0
+        : (current + step).clamp(0, nodes.length - 1).toInt();
+    nodes[target].requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _key(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final down = event is KeyDownEvent;
+    // 方向 repeat 连续移焦与面板/菜单/设置卡一致；确认
+    // repeat 防抖在下面单独拦，不受影响。
+    if (_session.error != null) {
+      return _failureKey(key, down || event is KeyRepeatEvent);
+    }
     // 长按确认不重复激活：底栏/设置行/子菜单确认放行给
     // InkWell，KeyRepeat 同样激活会反复暂停/开关/重开子菜单。
     if (_confirms.contains(key) && event is KeyRepeatEvent) {
@@ -1507,7 +1809,15 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             setState(() => _visible = true);
             _scheduleHide();
           } else {
-            _play.requestFocus();
+            final back = _lastFocus;
+            if (back != null &&
+                _allControls.contains(back) &&
+                _enabled(back) &&
+                focusNodeAttached(back)) {
+              back.requestFocus();
+            } else {
+              _play.requestFocus();
+            }
           }
         }
         return KeyEventResult.handled;
@@ -1582,35 +1892,31 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (node == _bar) {
       if (horizontal != 0) {
         _step(horizontal * 10);
-      } else if (key == LogicalKeyboardKey.arrowDown) {
+      } else if (key == LogicalKeyboardKey.arrowDown ||
+          key == LogicalKeyboardKey.arrowUp) {
+        // 进度条在底栏下方：上/下键都回进条前的原钮。
         final back = _barReturn;
         (back != null && _enabled(back) ? back : _play).requestFocus();
       } else if (_confirms.contains(key)) {
         if (down) _togglePause();
-      } else if (key != LogicalKeyboardKey.arrowUp) {
+      } else {
         return KeyEventResult.ignored;
       }
       return KeyEventResult.handled;
     }
     if (_confirms.contains(key)) {
-      // 焦点在播控行上 OK 激活聚焦项（放行给按钮）；焦点丢在
+      // 焦点在播控钮上 OK 激活聚焦项（放行给按钮）；焦点丢在
       // 画面上时 OK 暂停/继续，不能是死键。
-      if (node == null || !_row.contains(node)) {
+      if (node == null || !_allControls.contains(node)) {
         if (down) _togglePause();
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
     if (!_arrows.contains(key)) return KeyEventResult.ignored;
-    if (node != null && _row.contains(node)) {
-      if (horizontal != 0) {
-        _moveInRow(node, horizontal);
-      } else if (key == LogicalKeyboardKey.arrowUp) {
-        _barReturn = node;
-        _rowIndex = _row.indexOf(node);
-        _bar.requestFocus();
-      }
-    } else {
+    if (node != null && _allControls.contains(node)) {
+      if (down || event is KeyRepeatEvent) _moveZone(node, key);
+    } else if (down) {
       _play.requestFocus();
     }
     return KeyEventResult.handled;
@@ -1626,9 +1932,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     final node = FocusManager.instance.primaryFocus;
     if (_confirms.contains(key)) {
-      final onRow = _settingRows.any(
-        (row) => row.enabled && _settingNode(row.setting) == node,
-      );
+      final onRow =
+          node == _sourceButton ||
+          _settingRows.any(
+            (row) => row.enabled && _settingNode(row.setting) == node,
+          );
       if (onRow || node?.debugLabel == switchLineFocusLabel) {
         return KeyEventResult.ignored;
       }
@@ -1641,17 +1949,32 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     final rows = _settingRows;
     if (rows.isEmpty) return KeyEventResult.handled;
+    if (node == _sourceButton) {
+      if (key == LogicalKeyboardKey.arrowUp) {
+        _focusSettingRow(
+          tvPlaybackSettingMove(rows, rows.length, -1),
+        );
+      }
+      return KeyEventResult.handled;
+    }
     final focused = rows.indexWhere((row) => _settingNode(row.setting) == node);
     final from = focused >= 0
         ? focused
         : _settingsIndex.clamp(0, rows.length - 1).toInt();
-    _focusSettingRow(
-      tvPlaybackSettingMove(
-        rows,
-        from,
-        key == LogicalKeyboardKey.arrowUp ? -1 : 1,
-      ),
+    final target = tvPlaybackSettingMove(
+      rows,
+      from,
+      key == LogicalKeyboardKey.arrowUp ? -1 : 1,
     );
+    // 末行再下进换源行（可用时），其余钳制停住。
+    if (key == LogicalKeyboardKey.arrowDown &&
+        target == from &&
+        _session.canSwitchSourceManually &&
+        focusNodeAttached(_sourceButton)) {
+      _sourceButton.requestFocus();
+      return KeyEventResult.handled;
+    }
+    _focusSettingRow(target);
     return KeyEventResult.handled;
   }
 
@@ -1720,7 +2043,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           final failed = _session.error != null;
           return PopScope(
             canPop:
-                failed || !_visible && _menu == null && !_settings && !_panel,
+                _exiting ||
+                failed ||
+                !_visible && _menu == null && !_settings && !_panel,
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) _back();
             },
@@ -1815,10 +2140,24 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     // 图标以播放意图为准，缓冲时内核 playing=false 不误画播放键。
     final playing = !_session.paused;
     final menu = _menu;
+    final size = MediaQuery.sizeOf(context);
+    final short = size.height < 600;
     if (_settings && menu == null && !_danmakuDialog) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _repairSettingsFocus(),
       );
+    }
+    if (_panel && !(_session.error != null)) {
+      // 面板高亮=真实焦点：面板开着焦点必须在面板节点，
+      // 被浮钮/掉 scope 偷走就收回（弹幕弹窗除外）。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_panel || _danmakuDialog) return;
+        final node = FocusManager.instance.primaryFocus;
+        if (node != _panelFocus &&
+            node?.debugLabel != switchLineFocusLabel) {
+          _panelFocus.requestFocus();
+        }
+      });
     }
     if (_visible && !_settings && menu == null && !_panel) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -1826,148 +2165,253 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       );
     }
     final preferences = _session.preferences;
+    final danmakuOn = _session.danmakuSupported && _session.danmakuEnabled;
     return Stack(
       fit: StackFit.expand,
       children: [
         const _Shade(top: true),
         const _Shade(top: false),
+        // 顶栏：返回 + 剧名 · 第X集，右上投屏（网速/时钟
+        // 偏好开时排在投屏左侧，不删功能）。
         Positioned(
           left: televisionInset,
           right: televisionInset,
-          top: 27,
+          top: short ? 12 : 24,
           child: Row(
-            spacing: 24,
+            spacing: 16,
             children: [
+              _round(
+                _backButton,
+                Icons.arrow_back_rounded,
+                tr('返回'),
+                _exitPage,
+                size: 48,
+              ),
               Expanded(
                 child: Text(
-                  '${_session.detail.drama.title} ${_session.episode.label}',
+                  '${_session.detail.drama.title} · ${_session.episode.label}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 24,
+                    fontSize: 23,
                     fontWeight: FontWeight.w700,
                     height: 1.3,
                     shadows: [Shadow(color: Color(0x66000000), blurRadius: 3)],
                   ),
                 ),
               ),
-              if (_visible &&
-                  (preferences.showNetworkSpeed || preferences.showClock)) ...[
-                Row(
-                  spacing: 16,
-                  children: [
-                    if (preferences.showNetworkSpeed)
-                      NetworkSpeedText(session: _session, style: _statusStyle),
-                    if (preferences.showClock)
-                      const ClockText(style: _statusStyle),
-                  ],
+              if (preferences.showNetworkSpeed)
+                NetworkSpeedText(session: _session, style: _statusStyle),
+              if (preferences.showClock)
+                const ClockText(style: _statusStyle),
+              if (castSupported)
+                _round(
+                  _castButton,
+                  Icons.cast_rounded,
+                  tr('投屏'),
+                  _startCast,
+                  size: 48,
+                ),
+            ],
+          ),
+        ),
+        // 右侧弹幕钮：红「弹」开关 + 弹幕设置（调参图标）。
+        Positioned(
+          right: televisionInset,
+          top: size.height * (short ? .3 : .34),
+          child: Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: .45),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: Colors.white.withValues(alpha: .18)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 2,
+              children: [
+                _danmakuPillButton(danmakuOn),
+                _round(
+                  _danmakuTune,
+                  Icons.tune_rounded,
+                  tr('弹幕设置'),
+                  () => _openDanmakuSettings(origin: _danmakuTune),
+                  size: 44,
+                  bare: true,
                 ),
               ],
-            ],
-          ),
-        ),
-        _progress(bottom: 142, focusable: true),
-        // 主行单胶囊 5 项右对齐（播放设置钮在卡正下方）：
-        // 上一集/播放暂停/下一集/选集/播放设置，次要项收
-        // 进播放设置卡，不再横滚一排小胶囊。
-        Positioned(
-          left: televisionInset,
-          right: televisionInset,
-          bottom: 60,
-          height: 66,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              _capsule([
-                _round(
-                  _previous,
-                  Icons.skip_previous_rounded,
-                  tr('上一集'),
-                  () => _episode(-1),
-                ),
-                _round(
-                  _play,
-                  playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  playing ? tr('暂停') : tr('播放'),
-                  _togglePause,
-                  strong: true,
-                ),
-                _round(
-                  _next,
-                  Icons.skip_next_rounded,
-                  tr('下一集'),
-                  () => _episode(1),
-                ),
-                _pill(
-                  _episodesButton,
-                  tr('选集'),
-                  tr('选集'),
-                  _openPanel,
-                  icon: Icons.format_list_bulleted_rounded,
-                ),
-                _pill(
-                  _settingsButton,
-                  tr('播放设置'),
-                  tr('播放设置'),
-                  () => _settings ? _closeSettings() : _openSettings(),
-                  icon: Icons.tune_rounded,
-                ),
-              ]),
-            ],
-          ),
-        ),
-        // 按键提示行：随菜单显隐，不建焦点、不进 Semantics。
-        Positioned(
-          left: televisionInset,
-          right: televisionInset,
-          bottom: 24,
-          height: 24,
-          child: IgnorePointer(
-            child: ExcludeSemantics(
-              child: Text(
-                tr('方向键移动 · OK 确认 · 菜单隐藏时 ←→ 快退/快进 10 秒 · 上/下键呼出菜单 · 返回上一级'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: .65),
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  shadows: const [
-                    Shadow(color: Color(0x99000000), blurRadius: 3),
-                  ],
-                ),
-              ),
             ),
           ),
         ),
-        if (_settings) _settingsCard(menu),
+        // 中央：上一集 / 暂停（大） / 下一集。下一集是菜单
+        // 键落点。
+        Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: short ? 20 : 28,
+            children: [
+              _round(
+                _previous,
+                Icons.skip_previous_rounded,
+                tr('上一集'),
+                () => _episode(-1),
+                size: short ? 52 : 58,
+              ),
+              _round(
+                _play,
+                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                playing ? tr('暂停') : tr('播放'),
+                _togglePause,
+                strong: true,
+                size: short ? 64 : 74,
+              ),
+              _round(
+                _next,
+                Icons.skip_next_rounded,
+                tr('下一集'),
+                () => _episode(1),
+                size: short ? 52 : 58,
+              ),
+            ],
+          ),
+        ),
+        // 底栏：左 倍速/清晰度/弹幕，右 选集/听剧/小窗/
+        // 设置/全屏。小窗由 playback_page 传入 PiP 入口，
+        // 不支持的设备不摆钮。设置钮开播放设置卡（片头尾/比例/音量/
+        // 定时等图外功能安放处）。
+        Positioned(
+          left: televisionInset,
+          right: televisionInset,
+          bottom: short ? 52 : 62,
+          height: 52,
+          child: Row(
+            children: [
+              _pill(
+                _speedButton,
+                _speedText,
+                tr('倍速'),
+                () => _openMenu(_Menu.speed, origin: _speedButton),
+              ),
+              const SizedBox(width: 12),
+              _pill(
+                _qualityButton,
+                _session.actualQuality > 0
+                    ? '${_session.actualQuality}P'
+                    : _session.qualityLabel,
+                tr('清晰度'),
+                () => _openMenu(_Menu.quality, origin: _qualityButton),
+              ),
+              const SizedBox(width: 12),
+              _round(
+                _danmakuButton,
+                Icons.chat_bubble_outline_rounded,
+                tr('弹幕开关'),
+                _toggleDanmaku,
+                size: 48,
+                color: danmakuOn ? const Color(0xFFE5484D) : null,
+              ),
+              const Spacer(),
+              _pill(_episodesButton, tr('选集'), tr('选集'), _openPanel),
+              const SizedBox(width: 12),
+              _round(
+                _listenButton,
+                Icons.headphones_rounded,
+                tr('听剧'),
+                _toggleListen,
+                size: 48,
+                color: _session.listenOnly ? V3.switchOn : null,
+              ),
+              if (widget.onMiniWindow case final mini?) ...[
+                const SizedBox(width: 12),
+                _round(
+                  _miniButton,
+                  Icons.picture_in_picture_alt_rounded,
+                  tr('小窗播放'),
+                  mini,
+                  size: 48,
+                ),
+              ],
+              const SizedBox(width: 12),
+              _round(
+                _settingsButton,
+                Icons.settings_rounded,
+                tr('播放设置'),
+                () => _settings ? _closeSettings() : _openSettings(),
+                size: 48,
+              ),
+              const SizedBox(width: 12),
+              _round(
+                _fullscreenButton,
+                Icons.fullscreen_rounded,
+                tr('全屏'),
+                _hide,
+                size: 48,
+              ),
+            ],
+          ),
+        ),
+        // 最底进度条 + 两端时间。
+        _progress(bottom: short ? 12 : 16, focusable: true),
+        if (_settings || menu != null) _settingsCard(menu),
       ],
     );
   }
 
-  /// 主行玻璃胶囊（上一集/播放暂停/下一集/选集/播放设置）。
-  Widget _capsule(List<Widget> children) => V3Glass(
-    radius: V3.radiusPill,
-    color: V3.glass,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 12,
-        children: children,
+  String get _speedText {
+    final speed = _session.speed;
+    final text = (speed * 100).round() % 10 == 0
+        ? speed.toStringAsFixed(1)
+        : speed.toStringAsFixed(2);
+    return '${text}x';
+  }
+
+  /// 右侧红「弹」钮：开=红底白字，关=灰底；焦点白细边。
+  Widget _danmakuPillButton(bool on) {
+    const shape = CircleBorder();
+    return _control(
+      _danmakuToggle,
+      tr('弹幕开关'),
+      _toggleDanmaku,
+      shape: shape,
+      builder: (focused, enabled) => AnimatedContainer(
+        duration: Motion.of(context, const Duration(milliseconds: 120)),
+        width: 44,
+        height: 44,
+        alignment: Alignment.center,
+        decoration: ShapeDecoration(
+          shape: CircleBorder(
+            side: focused
+                ? const BorderSide(color: Colors.white, width: 2)
+                : BorderSide.none,
+          ),
+          color: on
+              ? const Color(0xFFE5484D)
+              : Colors.white.withValues(alpha: .18),
+        ),
+        child: Text(
+          tr('弹'),
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: on ? 1 : .65),
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   /// 播放设置卡（同树卡片非 Dialog）：右下主行上方，子菜单
   /// 在卡内渲染替换行列表，关子菜单回卡连调多项。
   Widget _settingsCard(_Menu? menu) {
     final size = MediaQuery.sizeOf(context);
+    // 底栏直开的子菜单贴左下（倍速/清晰度钮上方），设置
+    // 卡贴右下（设置钮上方）。
+    final direct = menu != null && !_settings;
     return Positioned(
-      right: televisionInset,
-      bottom: 138,
+      left: direct ? televisionInset : null,
+      right: direct ? null : televisionInset,
+      bottom: size.height < 600 ? 112 : 126,
       width: math.min(420, size.width - televisionInset * 2),
       child: _MenuEnter(
         key: ValueKey<Object>(menu ?? 'settings'),
@@ -1987,7 +2431,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           ),
           // 矮屏（540）卡限高滚动，落焦行 showOnScreen 入可见。
           constraints: BoxConstraints(
-            maxHeight: math.max(160.0, size.height - 140),
+            maxHeight: math.max(150.0, size.height - 150),
           ),
           child: menu != null ? _menuBody(menu) : _settingsRows(),
         ),
@@ -2022,6 +2466,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               children: [
                 for (final (index, row) in rows.indexed)
                   _settingRow(index, row),
+                if (_session.canSwitchSourceManually) _sourceRow(),
               ],
             ),
           ),
@@ -2033,16 +2478,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 设置行文案：左名称、右当前值；on 为开关开（值显绿）。
   (String, String, String, bool) _settingText(TvPlaybackSetting setting) =>
       switch (setting) {
-        TvPlaybackSetting.danmaku => (
-          tr('弹幕'),
-          tr('弹幕开关'),
-          !_session.danmakuSupported
-              ? tr('无')
-              : _session.danmakuEnabled
-              ? tr('开')
-              : tr('关'),
-          _session.danmakuSupported && _session.danmakuEnabled,
-        ),
         TvPlaybackSetting.danmakuSettings => (
           tr('弹幕设置'),
           tr('弹幕设置'),
@@ -2098,12 +2533,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       listenable: node,
       builder: (context, _) {
         final focused = row.enabled && node.hasPrimaryFocus;
-        final ink = focused
-            ? V3.onPillWhite
-            : Colors.white.withValues(alpha: row.enabled ? .92 : .3);
-        final valueInk = focused
-            ? V3.onPillWhite
-            : !row.enabled
+        final ink = Colors.white.withValues(alpha: row.enabled ? .92 : .3);
+        final valueInk = !row.enabled
             ? Colors.white.withValues(alpha: .3)
             : on
             ? V3.switchOn
@@ -2138,8 +2569,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               height: 48,
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
-                color: focused ? V3.pillWhite : null,
+                color: focused ? Colors.white.withValues(alpha: .1) : null,
                 borderRadius: BorderRadius.circular(10),
+                border: focused
+                    ? Border.all(color: Colors.white, width: 2)
+                    : null,
               ),
               child: Row(
                 spacing: 8,
@@ -2180,9 +2614,65 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     );
   }
 
+  /// 设置卡末行换源（图外功能安放）：末行下键到达，上键
+  /// 回末行；本地/直连/需登录时不摆（canSwitchSourceManually）。
+  Widget _sourceRow() => ListenableBuilder(
+    listenable: _sourceButton,
+    builder: (context, _) {
+      final focused = _sourceButton.hasPrimaryFocus;
+      return Semantics(
+        label: tr('换源播放'),
+        button: true,
+        excludeSemantics: true,
+        child: InkWell(
+          focusNode: _sourceButton,
+          onTap: () {
+            _closeSettings();
+            unawaited(_session.switchSourceManually());
+          },
+          borderRadius: BorderRadius.circular(10),
+          focusColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          splashColor: Colors.transparent,
+          child: Container(
+            height: 48,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: focused ? Colors.white.withValues(alpha: .1) : null,
+              borderRadius: BorderRadius.circular(10),
+              border: focused
+                  ? Border.all(color: Colors.white, width: 2)
+                  : null,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    tr('换源'),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: .92),
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.swap_horiz_rounded,
+                  size: 20,
+                  color: Colors.white.withValues(alpha: .65),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
   static const _statusStyle = TextStyle(
     color: Colors.white,
-    fontSize: 24,
+    fontSize: 18,
     fontWeight: FontWeight.w600,
     height: 1.3,
     fontFeatures: [FontFeature.tabularFigures()],
@@ -2289,10 +2779,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         ? 6.0
         : 4.0;
     final knob = focused
-        ? 20.0
+        ? 18.0
         : _seekShown
         ? 14.0
-        : 0.0;
+        : 12.0;
     const clock = TextStyle(
       color: Colors.white,
       fontSize: 16,
@@ -2328,7 +2818,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               width: x,
               height: thickness,
               decoration: BoxDecoration(
-                color: V3.pillWhite,
+                color: const Color(0xFFE5484D),
                 borderRadius: BorderRadius.circular(thickness / 2),
               ),
             ),
@@ -2363,15 +2853,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   width: knob,
                   height: knob,
                   decoration: BoxDecoration(
-                    color: Colors.white,
+                    color: const Color(0xFFE5484D),
                     shape: BoxShape.circle,
-                    boxShadow: focused
-                        ? [
-                            BoxShadow(
-                              color: Colors.white.withValues(alpha: .45),
-                              spreadRadius: 5,
-                            ),
-                          ]
+                    border: focused
+                        ? Border.all(color: Colors.white, width: 2)
                         : null,
                   ),
                 ),
@@ -2505,26 +2990,26 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     );
   }
 
+  /// 焦点=白色细边（定版），底色只微亮，不再白底黑字。
   Decoration _look(bool focused, bool enabled, ShapeBorder shape, double rest) {
+    final bordered = switch (shape) {
+      CircleBorder() => const CircleBorder(
+        side: BorderSide(color: Colors.white, width: 2),
+      ),
+      StadiumBorder() => const StadiumBorder(
+        side: BorderSide(color: Colors.white, width: 2),
+      ),
+      _ => shape,
+    };
     return ShapeDecoration(
-      shape: shape,
-      color: focused
-          ? V3.pillWhite
-          : Colors.white.withValues(alpha: enabled ? rest : .06),
-      shadows: focused
-          ? const [
-              BoxShadow(
-                color: Color(0x73000000),
-                blurRadius: 20,
-                offset: Offset(0, 6),
-              ),
-            ]
-          : null,
+      shape: focused ? bordered : shape,
+      color: Colors.black.withValues(
+        alpha: enabled ? (focused ? .55 : .42) : .25,
+      ),
     );
   }
 
   Color _ink(bool focused, bool enabled, [Color? color]) {
-    if (focused) return V3.onPillWhite;
     if (!enabled) return Colors.white.withValues(alpha: .3);
     return color ?? Colors.white;
   }
@@ -2535,6 +3020,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     String label,
     VoidCallback onPressed, {
     bool strong = false,
+    double size = 52,
+    bool bare = false,
+    Color? color,
   }) {
     const shape = CircleBorder();
     return _control(
@@ -2544,15 +3032,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       shape: shape,
       builder: (focused, enabled) => AnimatedContainer(
         duration: Motion.of(context, const Duration(milliseconds: 120)),
-        width: 52,
-        height: 52,
-        decoration: _look(focused, enabled, shape, strong ? .22 : .14),
+        width: size,
+        height: size,
+        decoration: bare && !focused
+            ? const ShapeDecoration(shape: shape, color: Colors.transparent)
+            : _look(focused, enabled, shape, strong ? .22 : .14),
         child: ToggleIconSwitcher(
           child: Icon(
             icon,
             key: ValueKey(icon),
-            size: strong ? 24 : 22,
-            color: _ink(focused, enabled),
+            size: strong ? size * .42 : size * .46,
+            color: _ink(focused, enabled, color),
           ),
         ),
       ),
@@ -2575,8 +3065,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       shape: shape,
       builder: (focused, enabled) => AnimatedContainer(
         duration: Motion.of(context, const Duration(milliseconds: 120)),
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 18),
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
         alignment: Alignment.center,
         decoration: _look(focused, enabled, shape, .14),
         child: Row(
@@ -2617,7 +3107,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         -1 => tr('播完本集'),
         final minutes => tr('{0} 分钟', [minutes]),
       },
-      _Menu.volume => '${value}%',
+      _Menu.volume => '$value%',
     };
     // 子菜单卡内渲染（外壳由播放设置卡提供）：档位多（清晰
     // 度/倍速）或矮屏时限高滚动，落焦档 onFocusChange 滚入
@@ -2646,9 +3136,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                           actual: _session.actualQuality,
                         )
                       : PlaybackMark.none;
-                  final color = focused
-                      ? V3.onPillWhite
-                      : current
+                  final color = current
                       ? V3.textPrimary
                       : Colors.white.withValues(alpha: .88);
                   return Semantics(
@@ -2686,8 +3174,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         height: 44,
                         padding: const EdgeInsets.fromLTRB(12, 0, 18, 0),
                         decoration: BoxDecoration(
-                          color: focused ? V3.pillWhite : null,
+                          color: focused
+                              ? Colors.white.withValues(alpha: .1)
+                              : null,
                           borderRadius: BorderRadius.circular(10),
+                          border: focused
+                              ? Border.all(color: Colors.white, width: 2)
+                              : null,
                         ),
                         child: Row(
                           spacing: 8,
@@ -2754,7 +3247,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return Positioned(
       right: 32,
       top: short ? 24 : 84,
-      bottom: short ? 138 : 158,
+      bottom: short ? 112 : 126,
       width: 356,
       child: _MenuEnter(
         key: const ValueKey('episodes'),
@@ -3271,12 +3764,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                 listenable: _options[index],
                 builder: (context, _) {
                   final focused = _options[index].hasPrimaryFocus;
-                  final ink = focused
-                      ? Colors.black
-                      : Colors.white.withValues(alpha: .92);
-                  final subInk = focused
-                      ? Colors.black.withValues(alpha: .7)
-                      : Colors.white.withValues(alpha: .56);
+                  final ink = Colors.white.withValues(alpha: .92);
+                  final subInk = Colors.white.withValues(alpha: .56);
                   if (item == _SkipItem.clear) {
                     return Semantics(
                       label: tr('重置全部'),
@@ -3294,10 +3783,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                           height: 44,
                           padding: const EdgeInsets.symmetric(horizontal: 12),
                           decoration: BoxDecoration(
-                            color: focused
-                                ? Colors.white
-                                : Colors.white.withValues(alpha: .06),
+                            color: Colors.white.withValues(
+                              alpha: focused ? .12 : .06,
+                            ),
                             borderRadius: BorderRadius.circular(10),
+                            border: focused
+                                ? Border.all(color: Colors.white, width: 2)
+                                : null,
                           ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -3339,9 +3831,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         ])
                       : tr('确认设为 {0} · 左右微调', [formatSkipClock(currentOutro)]);
                   final accent = isIntro ? colors.primary : colors.tertiary;
-                  final valueColor = focused
-                      ? Colors.black
-                      : active
+                  final valueColor = active
                       ? accent
                       : Colors.white.withValues(alpha: .56);
                   return Semantics(
@@ -3363,10 +3853,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                           vertical: 10,
                         ),
                         decoration: BoxDecoration(
-                          color: focused
-                              ? Colors.white
-                              : Colors.white.withValues(alpha: .06),
+                          color: Colors.white.withValues(
+                            alpha: focused ? .12 : .06,
+                          ),
                           borderRadius: BorderRadius.circular(10),
+                          border: focused
+                              ? Border.all(color: Colors.white, width: 2)
+                              : null,
                         ),
                         child: Row(
                           spacing: 10,

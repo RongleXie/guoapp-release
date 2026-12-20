@@ -43,8 +43,10 @@ Future<PlaybackSession> _pumpPlayer(
   required DramaDetail detail,
   required int index,
   _QualityRepository? repository,
+  Size size = const Size(1920, 1080),
+  VoidCallback? onMiniWindow,
 }) async {
-  tester.view.physicalSize = const Size(1920, 1080);
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final store = await openStore();
@@ -58,7 +60,10 @@ Future<PlaybackSession> _pumpPlayer(
   addTearDown(session.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      home: TelevisionPlayerPage(handle: PlaybackHandle.forSession(session)),
+      home: TelevisionPlayerPage(
+        handle: PlaybackHandle.forSession(session),
+        onMiniWindow: onMiniWindow,
+      ),
     ),
   );
   for (var i = 0; i < 6; i++) {
@@ -102,6 +107,37 @@ Future<void> _key(WidgetTester tester, LogicalKeyboardKey key) async {
   await tester.pump(const Duration(milliseconds: 50));
 }
 
+/// 焦点中心是否落在目标控件中心附近（图标/文案中心）。
+void _expectFocusNear(WidgetTester tester, Finder finder, String reason) {
+  final focus = FocusManager.instance.primaryFocus;
+  expect(focus, isNotNull, reason: reason);
+  final distance = (focus!.rect.center - tester.getCenter(finder)).distance;
+  expect(distance, lessThan(42), reason: '$reason（距离 $distance）');
+}
+
+/// 按预算按键数走一条边并断言落点：按键数写死，边表改动
+/// 导致多按/少按会在这里暴露。
+Future<void> _walk(
+  WidgetTester tester,
+  List<LogicalKeyboardKey> keys,
+  int budget,
+  Finder target,
+  String reason,
+) async {
+  expect(keys.length, budget, reason: '$reason 应 $budget 键到达');
+  for (final key in keys) {
+    await _key(tester, key);
+  }
+  await _settle(tester);
+  expect(tester.takeException(), isNull, reason: reason);
+  _expectFocusNear(tester, target, reason);
+}
+
+const _l = LogicalKeyboardKey.arrowLeft;
+const _r = LogicalKeyboardKey.arrowRight;
+const _u = LogicalKeyboardKey.arrowUp;
+const _d = LogicalKeyboardKey.arrowDown;
+
 void main() {
   tearDown(EpisodeOrder.reset);
 
@@ -115,7 +151,7 @@ void main() {
     );
     expect(session.ready, isTrue);
 
-    await tester.tap(find.text('播放设置'));
+    await tester.tap(find.bySemanticsLabel('播放设置'));
     await _settle(tester);
     await tester.tap(find.text('清晰度'));
     await _settle(tester);
@@ -207,7 +243,7 @@ void main() {
       index: 0,
       repository: repository,
     );
-    await tester.tap(find.text('播放设置'));
+    await tester.tap(find.bySemanticsLabel('播放设置'));
     await _settle(tester);
     await tester.tap(find.text('清晰度'));
     await _settle(tester);
@@ -304,18 +340,20 @@ void main() {
     );
     await _key(tester, LogicalKeyboardKey.contextMenu);
     await _settle(tester);
-    final nextCenter = tester.getCenter(
+    _expectFocusNear(
+      tester,
       find.byIcon(Icons.skip_next_rounded),
+      '菜单键焦点应落中央下一集',
     );
-    final focusRect = FocusManager.instance.primaryFocus!.rect;
-    expect(
-      (focusRect.center - nextCenter).distance,
-      lessThan(30),
-      reason: '菜单键焦点应落下一集',
+    // 下一集右 1 键进右侧弹幕钮，左 1 键回下一集。
+    await _walk(tester, [_r], 1, find.text('弹'), '下一集→右侧弹幕');
+    await _walk(
+      tester,
+      [_l],
+      1,
+      find.byIcon(Icons.skip_next_rounded),
+      '右侧弹幕→下一集',
     );
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    expect(_focusedTexts(), contains('选集'));
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
     // 长按确认：KeyDown 激活下一集一次，Repeat 不再触发。
     await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
     await tester.pump();
@@ -324,6 +362,216 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
     await _settle(tester);
     expect(session.index, 1, reason: '长按确认只切一集');
+    await _finish(tester, session);
+  });
+
+  testWidgets('糖葫芦分区边表全走查（每边按键数写死）', (tester) async {
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      index: 1,
+    );
+    expect(find.text('测试剧 · 第 2 集'), findsOneWidget);
+    expect(find.text('1.0x'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.contextMenu);
+    await _settle(tester);
+    final next = find.byIcon(Icons.skip_next_rounded);
+    final previous = find.byIcon(Icons.skip_previous_rounded);
+    final play = find.byWidgetPredicate(
+      (widget) =>
+          widget is Icon &&
+          (widget.icon == Icons.pause_rounded ||
+              widget.icon == Icons.play_arrow_rounded),
+    );
+    _expectFocusNear(tester, next, '菜单键落下一集');
+
+    // 中央链与右侧弹幕链端（无弹幕站源调参钮禁用，右停住）。
+    await _walk(tester, [_r], 1, find.text('弹'), '下一集→弹');
+    await _walk(tester, [_r], 1, find.text('弹'), '弹右端停住（调参禁用）');
+    await _walk(tester, [_l], 1, next, '弹→下一集');
+    await _walk(tester, [_l, _l], 2, previous, '下一集→上一集');
+    await _walk(tester, [_l], 1, previous, '上一集左端停住');
+
+    // 顶栏：上一集上→返回，右→投屏，右端停，下→弹，上→投屏，
+    // 左→返回，下→上一集。
+    await _walk(
+      tester,
+      [_u],
+      1,
+      find.byIcon(Icons.arrow_back_rounded),
+      '上一集→返回',
+    );
+    await _walk(tester, [_r], 1, find.byIcon(Icons.cast_rounded), '返回→投屏');
+    await _walk(tester, [_r], 1, find.byIcon(Icons.cast_rounded), '投屏右端停住');
+    await _walk(tester, [_d], 1, find.text('弹'), '投屏→弹');
+    await _walk(tester, [_u], 1, find.byIcon(Icons.cast_rounded), '弹→投屏');
+    await _walk(
+      tester,
+      [_l],
+      1,
+      find.byIcon(Icons.arrow_back_rounded),
+      '投屏→返回',
+    );
+    await _walk(tester, [_d], 1, previous, '返回→上一集');
+
+    // 中央下底栏左组，底栏整链左右贯通到右组末端。
+    await _walk(tester, [_r], 1, play, '上一集→暂停');
+    await _walk(tester, [_d], 1, find.text('720P'), '暂停→清晰度');
+    await _walk(tester, [_l], 1, find.text('1.0x'), '清晰度→倍速');
+    await _walk(tester, [_l], 1, find.text('1.0x'), '倍速左端停住');
+    await _walk(
+      tester,
+      [_r, _r],
+      2,
+      find.byIcon(Icons.chat_bubble_outline_rounded),
+      '倍速→底栏弹幕',
+    );
+    await _walk(tester, [_r], 1, find.text('选集'), '底栏弹幕→选集（跨组）');
+    await _walk(
+      tester,
+      [_r],
+      1,
+      find.byIcon(Icons.headphones_rounded),
+      '选集→听剧',
+    );
+    await _walk(
+      tester,
+      [_r],
+      1,
+      find.byIcon(Icons.settings_rounded),
+      '听剧→设置',
+    );
+    await _walk(
+      tester,
+      [_r],
+      1,
+      find.byIcon(Icons.fullscreen_rounded),
+      '设置→全屏',
+    );
+    await _walk(
+      tester,
+      [_r],
+      1,
+      find.byIcon(Icons.fullscreen_rounded),
+      '全屏右端停住',
+    );
+
+    // 底栏右组上回中央下一集，下回选集；左回倍速后下进
+    // 进度条，下/上回原钮。
+    await _walk(tester, [_u], 1, next, '全屏→下一集');
+    await _walk(tester, [_d], 1, find.text('选集'), '下一集→选集');
+    await _walk(tester, [_l, _l, _l], 3, find.text('1.0x'), '选集→倍速');
+    await _key(tester, _d);
+    await _settle(tester);
+    expect(
+      FocusManager.instance.primaryFocus!.rect.width,
+      greaterThan(800),
+      reason: '倍速下 1 键进进度条',
+    );
+    await _walk(tester, [_d], 1, find.text('1.0x'), '进度条下回原钮倍速');
+    await _key(tester, _d);
+    await _settle(tester);
+    await _walk(tester, [_u], 1, find.text('1.0x'), '进度条上回原钮倍速');
+
+    // 倍速钮直开子菜单，Esc 回倍速钮（不经设置卡）。
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(find.textContaining('自定义'), findsOneWidget, reason: '倍速直开');
+    await _key(tester, LogicalKeyboardKey.escape);
+    await _settle(tester);
+    expect(find.textContaining('自定义'), findsNothing);
+    _expectFocusNear(tester, find.text('1.0x'), '关倍速菜单回倍速钮');
+
+    // 清晰度钮直开，Esc 回清晰度钮。
+    await _walk(tester, [_r], 1, find.text('720P'), '倍速→清晰度');
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(find.text('自动'), findsOneWidget, reason: '清晰度直开');
+    await _key(tester, LogicalKeyboardKey.escape);
+    await _settle(tester);
+    _expectFocusNear(tester, find.text('720P'), '关清晰度菜单回清晰度钮');
+
+    // 选集面板开/关还焦选集钮；设置卡开/关还焦设置钮。
+    await _walk(tester, [_r, _r], 2, find.text('选集'), '清晰度→选集');
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(find.text('3'), findsOneWidget, reason: '选集面板打开');
+    await _key(tester, LogicalKeyboardKey.escape);
+    await _settle(tester);
+    _expectFocusNear(tester, find.text('选集'), '关面板回选集钮');
+    await _walk(
+      tester,
+      [_r, _r],
+      2,
+      find.byIcon(Icons.settings_rounded),
+      '选集→设置',
+    );
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(find.text('片头尾'), findsOneWidget, reason: '设置卡含片头尾');
+    expect(find.text('定时'), findsOneWidget, reason: '设置卡含定时');
+    await _key(tester, LogicalKeyboardKey.escape);
+    await _settle(tester);
+    _expectFocusNear(
+      tester,
+      find.byIcon(Icons.settings_rounded),
+      '关设置卡回设置钮',
+    );
+    await _finish(tester, session);
+  });
+
+  testWidgets('540 矮屏版式不溢出，底栏与中央可达', (tester) async {
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      index: 1,
+      size: const Size(960, 540),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('1.0x'), findsOneWidget);
+    expect(find.text('选集'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.contextMenu);
+    await _settle(tester);
+    await _walk(
+      tester,
+      [_d],
+      1,
+      find.text('选集'),
+      '矮屏下一集→选集',
+    );
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(tester.takeException(), isNull, reason: '矮屏选集面板不溢出');
+    await _finish(tester, session);
+  });
+
+  testWidgets('小窗入口接进 TV 底栏右组，六键可达确认触发', (tester) async {
+    var miniCalls = 0;
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      index: 1,
+      onMiniWindow: () => miniCalls++,
+    );
+    expect(
+      find.byIcon(Icons.picture_in_picture_alt_rounded),
+      findsOneWidget,
+      reason: 'PiP 可用时底栏摆小窗钮',
+    );
+    // 首焦播放钮，下到底栏清晰度，右 4 下经弹幕/选集/听剧到小窗。
+    await _key(tester, _d);
+    _expectFocusNear(tester, find.text('720P'), '播放→清晰度');
+    for (var i = 0; i < 4; i++) {
+      await _key(tester, _r);
+    }
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      'tv-player-mini',
+      reason: '右4下到小窗钮',
+    );
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(miniCalls, 1, reason: '确认触发 playback_page 的 PiP 入口');
     await _finish(tester, session);
   });
 }

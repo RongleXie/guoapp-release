@@ -1109,7 +1109,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           onMiniWindow: mini,
           videoVisible: videoVisible,
         ),
-        FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
+        FormFactor.television => TelevisionPlayerPage(handle: widget.handle, onMiniWindow: mini),
       };
     }
     final portraitStyle = widget.store.playbackPreferences.portraitStyleForWide;
@@ -1141,7 +1141,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
         onMiniWindow: mini,
         videoVisible: videoVisible,
       ),
-      FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
+      FormFactor.television => TelevisionPlayerPage(handle: widget.handle, onMiniWindow: mini),
     };
   }
 

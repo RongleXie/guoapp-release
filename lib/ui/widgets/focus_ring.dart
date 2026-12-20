@@ -1750,15 +1750,18 @@ class FocusPill extends StatelessWidget {
 }
 
 class TileFocus extends StatefulWidget {
-  const TileFocus({super.key, required this.builder});
+  const TileFocus({super.key, required this.builder, this.focusNode});
   final Widget Function(FocusNode focusNode) builder;
+
+  /// 外部节点（调用方要程序化落焦时传，生命周期归调用方）。
+  final FocusNode? focusNode;
 
   @override
   State<TileFocus> createState() => _TileFocusState();
 }
 
 class _TileFocusState extends State<TileFocus> {
-  final _focusNode = FocusNode();
+  late final _focusNode = widget.focusNode ?? FocusNode();
 
   @override
   void initState() {
@@ -1770,7 +1773,8 @@ class _TileFocusState extends State<TileFocus> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_changed);
-    _focusNode.dispose();
+    _focusNode.removeListener(_changed);
+    if (widget.focusNode == null) _focusNode.dispose();
     super.dispose();
   }
 

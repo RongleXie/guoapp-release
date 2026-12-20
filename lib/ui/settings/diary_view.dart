@@ -47,6 +47,11 @@ class _DiaryViewState extends State<DiaryView> {
     }
     final position = _scroll.position;
     if (step < 0 && position.pixels <= 0) return KeyEventResult.ignored;
+    // 滚到底再按下交回外层移焦，不吞键困死（296 P2
+    // 日志滚不到底：此前到底仍 handled，焦点出不去）。
+    if (step > 0 && position.pixels >= position.maxScrollExtent - 1) {
+      return KeyEventResult.ignored;
+    }
     _scroll.animateTo(
       (position.pixels + step).clamp(0, position.maxScrollExtent),
       duration: const Duration(milliseconds: 150),
@@ -111,6 +116,7 @@ class _DiaryViewState extends State<DiaryView> {
               return Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 child: Focus(
+                  debugLabel: 'diary-log',
                   onFocusChange: (focused) =>
                       setState(() => _focused = focused),
                   onKeyEvent: (_, event) => _onKey(event),

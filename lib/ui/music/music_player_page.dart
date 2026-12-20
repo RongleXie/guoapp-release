@@ -12,6 +12,7 @@ import '../v3/v3_tokens.dart';
 import '../widgets/contained_slider.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/page_header.dart';
+import '../widgets/tv_focus_sections.dart';
 
 /// 正在播放页：封面、同步歌词、进度与播放控制。返回不停止播放（后台继续）。
 class MusicPlayerPage extends StatefulWidget {
@@ -30,6 +31,10 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
   // 停止后整页换空态、无可聚焦控件，方向键全死。
   final _playFocus = FocusNode(debugLabel: 'music-player-play');
   final _emptyFocus = FocusNode(debugLabel: 'music-player-empty');
+  final _nodes = <String, FocusNode>{};
+
+  FocusNode _node(String id) =>
+      _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'music-player-$id'));
   var _hadSong = false;
 
   bool get _remote {
@@ -46,6 +51,9 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
     _lyricScroll.dispose();
     _playFocus.dispose();
     _emptyFocus.dispose();
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -78,8 +86,13 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
   Widget build(BuildContext context) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: (_, event) =>
-        _remote ? remotePageKey(context, event) : KeyEventResult.ignored,
+    onKeyEvent: (_, event) {
+      if (!_remote) return KeyEventResult.ignored;
+      // 显式分区：头行（收藏/队列）→ 进度滑杆（左右调
+      // 进度、上下逃逸）→ 控制行（模式/上一首/播放/下一
+      // 首/停止）；左边缘交外层。
+      return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+    },
     child: Scaffold(
     backgroundColor: V3.bgPrimary,
     body: SafeArea(
@@ -136,6 +149,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                 title: tr('正在播放'),
                 actions: [
                   IconButton(
+                    focusNode: _node('favorite'),
                     icon: Icon(
                       favorite ? Icons.favorite : Icons.favorite_border,
                       color: favorite ? V3.accentSolid : V3.textSecondary,
@@ -143,6 +157,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                     onPressed: () => widget.music.toggleFavorite(song),
                   ),
                   IconButton(
+                    focusNode: _node('queue'),
                     icon: const Icon(
                       Icons.queue_music,
                       color: V3.textSecondary,
@@ -301,6 +316,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         IconButton(
+                          focusNode: _node('mode'),
                           icon: Icon(switch (_player.mode) {
                             MusicPlayMode.sequence => Icons.repeat,
                             MusicPlayMode.shuffle => Icons.shuffle,
@@ -314,6 +330,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                           onPressed: _player.cycleMode,
                         ),
                         IconButton(
+                          focusNode: _node('previous'),
                           iconSize: 40,
                           icon: const Icon(
                             Icons.skip_previous,
@@ -345,6 +362,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                               : () => unawaited(_player.toggle()),
                         ),
                         IconButton(
+                          focusNode: _node('next'),
                           iconSize: 40,
                           icon: const Icon(
                             Icons.skip_next,
@@ -353,6 +371,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
                           onPressed: () => unawaited(_player.next()),
                         ),
                         IconButton(
+                          focusNode: _node('stop'),
                           icon: const Icon(
                             Icons.stop_circle_outlined,
                             color: V3.textSecondary,

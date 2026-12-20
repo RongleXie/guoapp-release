@@ -28,6 +28,7 @@ import '../widgets/cover_image.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/status_view.dart';
+import '../widgets/tv_focus_sections.dart';
 import 'download_actions.dart';
 import 'merge_actions.dart';
 
@@ -59,6 +60,12 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   /// 在路由 scope、方向键全死（P1）。
   final _firstEpisode = FocusNode(debugLabel: 'downloaded-first-episode');
   final _backFocus = FocusNode(debugLabel: 'downloaded-back');
+  final _closeFocus = FocusNode(debugLabel: 'downloaded-close');
+  final _headerNodes = <String, FocusNode>{};
+  final _episodeNodes = <String, FocusNode>{};
+
+  FocusNode _nodeIn(Map<String, FocusNode> pool, String id) =>
+      pool.putIfAbsent(id, () => FocusNode(debugLabel: 'downloaded-$id'));
 
   /// 进过编辑态后头部换回返回钮时给它 autofocus：编辑
   /// 钮/×/删除钮卸载后焦点不掉回 scope。首进非空态不
@@ -116,6 +123,12 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     _updater?.dispose();
     _firstEpisode.dispose();
     _backFocus.dispose();
+    _closeFocus.dispose();
+    for (final pool in [_headerNodes, _episodeNodes]) {
+      for (final node in pool.values) {
+        node.dispose();
+      }
+    }
     super.dispose();
   }
 
@@ -204,7 +217,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         canPop: false,
         child: AlertDialog(
           title: Text(tr('导出到 Movies')),
-          content: ValueListenableBuilder(
+          // 进度弹窗首焦（296 P2）：无按钮时焦点停内容区，
+          // 不掉 scope；返回被 PopScope 拦，导出完自动关。
+          content: Focus(
+            autofocus: true,
+            child: ValueListenableBuilder(
             valueListenable: exported,
             builder: (context, count, _) => Column(
               mainAxisSize: MainAxisSize.min,
@@ -214,6 +231,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                 Text(tr('已导出 {0} / {1} 集', [count, jobs.length])),
                 LinearProgressIndicator(value: count / jobs.length),
               ],
+            ),
             ),
           ),
         ),
@@ -319,6 +337,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
             FocusRing(
               radius: 20,
               child: TextButton(
+                autofocus: true,
                 onPressed: () => stopped = true,
                 child: Text(tr('停止')),
               ),
@@ -440,12 +459,21 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     },
   );
 
-  Widget _textButton(String label, VoidCallback? onPressed, {IconData? icon}) =>
-      FocusRing(
+  Widget _textButton(
+    String label,
+    VoidCallback? onPressed, {
+    IconData? icon,
+    FocusNode? focusNode,
+  }) => FocusRing(
         radius: 20,
         child: icon == null
-            ? TextButton(onPressed: onPressed, child: Text(label))
+            ? TextButton(
+                focusNode: focusNode,
+                onPressed: onPressed,
+                child: Text(label),
+              )
             : TextButton.icon(
+                focusNode: focusNode,
                 onPressed: onPressed,
                 icon: Icon(icon, size: 18),
                 label: Text(label),
@@ -454,8 +482,10 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
 
   Widget _fillButton(Drama drama, {bool icon = true}) => _textButton(
     tr('补齐缺集'),
-    _updater!.busy || _busy ? null : () => _fill(drama),
+    // busy 保焦拦动作（296 P2 已下载编辑 busy 仍禁用）。
+    _updater!.busy || _busy ? () {} : () => _fill(drama),
     icon: icon ? Icons.refresh_rounded : null,
+    focusNode: _nodeIn(_headerNodes, 'fill'),
   );
 
   void _openDetail(Drama drama) => openPage<void>(
@@ -472,6 +502,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
             _focusBackOnReturn = true;
           }),
     icon: icon ? Icons.check_box_outlined : null,
+    focusNode: _nodeIn(_headerNodes, 'edit'),
   );
 
   Widget _selectAll(DownloadedDrama item, Set<String> selection) {
@@ -480,6 +511,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     return _textButton(
       everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
+      focusNode: _nodeIn(_headerNodes, 'select-all'),
     );
   }
 
@@ -495,8 +527,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               padding: const EdgeInsets.symmetric(horizontal: 6),
             )
           : null,
-      onPressed: selection.length < 2 || _busy
+      focusNode: _nodeIn(_headerNodes, 'merge'),
+      onPressed: selection.length < 2
           ? null
+          : _busy
+          ? () {}
           : () => _merge(item, selection),
       icon: Icon(Icons.merge_rounded, size: compact ? 16 : 18),
       label: Text(tr('合并'), maxLines: 1, softWrap: false),
@@ -515,8 +550,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               padding: const EdgeInsets.symmetric(horizontal: 6),
             )
           : null,
-      onPressed: selection.isEmpty || _busy
+      focusNode: _nodeIn(_headerNodes, 'danmaku'),
+      onPressed: selection.isEmpty
           ? null
+          : _busy
+          ? () {}
           : () => _cacheSelectedDanmaku(item, selection),
       icon: Icon(Icons.subtitles_outlined, size: compact ? 16 : 18),
       label: Text(tr('弹幕'), maxLines: 1, softWrap: false),
@@ -535,8 +573,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               padding: const EdgeInsets.symmetric(horizontal: 6),
             )
           : null,
-      onPressed: selection.isEmpty || _busy
+      focusNode: _nodeIn(_headerNodes, 'export'),
+      onPressed: selection.isEmpty
           ? null
+          : _busy
+          ? () {}
           : () => _export(item, selection),
       icon: Icon(Icons.drive_folder_upload_outlined, size: compact ? 16 : 18),
       label: Text(tr('导出'), maxLines: 1, softWrap: false),
@@ -557,8 +598,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
           foregroundColor: colors.onError,
           padding: compact ? const EdgeInsets.symmetric(horizontal: 6) : null,
         ),
-        onPressed: selection.isEmpty || _busy
+        focusNode: _nodeIn(_headerNodes, 'delete'),
+        onPressed: selection.isEmpty
             ? null
+            : _busy
+            ? () {}
             : () => _remove(item, selection),
         icon: Icon(Icons.delete_outline_rounded, size: compact ? 16 : 18),
         label: Text(tr('删除'), maxLines: 1, softWrap: false),
@@ -665,8 +709,12 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
-      onKeyEvent: (_, event) =>
-          remote ? remotePageKey(context, event) : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        if (!remote) return KeyEventResult.ignored;
+        // 显式分区：头行（返回/详情/编辑或编辑动作）→
+        // 补齐横幅行（有）→ 集卡网格逐行；左边缘交外层。
+        return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+      },
       child: _wideScaffold(context, item, selection, remote: remote),
     );
   }
@@ -696,6 +744,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                       child: editing
                           ? IconButton(
                               key: const ValueKey('close'),
+                              focusNode: _closeFocus,
                               // 进编辑头部换位，遥控落点给 ×，
                               // 不让焦点掉回 scope。
                               autofocus: remote,
@@ -771,6 +820,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                                   tr('详情'),
                                   () => _openDetail(drama),
                                   icon: Icons.info_outline_rounded,
+                                  focusNode: _nodeIn(_headerNodes, 'detail'),
                                 ),
                                 _editButton(item),
                               ],
@@ -848,7 +898,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                       ),
                     ),
                   ),
-                  _textButton(tr('停止'), updater.cancel),
+                  _textButton(
+                    tr('停止'),
+                    updater.cancel,
+                    focusNode: _nodeIn(_headerNodes, 'stop-fill'),
+                  ),
                 ],
               ),
             ),
@@ -887,6 +941,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     }
     return _EpisodeList(
       firstFocusNode: _firstEpisode,
+      nodeFor: (id) => _nodeIn(_episodeNodes, id),
       header: header,
       episodes: item.episodes,
       watched: widget.store.watched(item.drama.id)?.episode,
@@ -907,6 +962,7 @@ const _gridTop = 12.0;
 class _EpisodeList extends StatefulWidget {
   const _EpisodeList({
     required this.firstFocusNode,
+    required this.nodeFor,
     required this.header,
     required this.episodes,
     required this.watched,
@@ -918,6 +974,9 @@ class _EpisodeList extends StatefulWidget {
   });
   /// 首集卡焦点节点（遥控首焦落点）。
   final FocusNode firstFocusNode;
+
+  /// 每集稳定节点（显式分区/删集还焦认它）。
+  final FocusNode Function(String id) nodeFor;
   final List<Widget> header;
   final List<DownloadJob> episodes;
   final int? watched;
@@ -1135,7 +1194,9 @@ class _EpisodeListState extends State<_EpisodeList> {
                 final job = _episodes[index];
                 return _EpisodeCard(
                   key: ValueKey(job.id),
-                  focusNode: index == 0 ? widget.firstFocusNode : null,
+                  focusNode: index == 0
+                      ? widget.firstFocusNode
+                      : widget.nodeFor(job.id),
                   job: job,
                   watching: !selecting && job.episode.number == widget.watched,
                   selected: selection?.contains(job.id),

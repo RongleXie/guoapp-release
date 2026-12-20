@@ -21,6 +21,7 @@ import '../widgets/pull_refresh.dart';
 import '../widgets/search_field.dart';
 import '../widgets/status_view.dart';
 import '../widgets/tab_swipe.dart';
+import '../widgets/tv_focus_sections.dart';
 import '../v3/v3_tokens.dart';
 
 typedef _View = ({
@@ -61,8 +62,14 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   final _query = TextEditingController();
   final _ownEntry = FocusNode(debugLabel: 'follow-entry');
   final _searchFocus = FocusNode();
-  final _refreshButton = FocusNode();
-  final _editButton = FocusNode();
+  final _refreshButton = FocusNode(debugLabel: 'follow-refresh');
+  final _editButton = FocusNode(debugLabel: 'follow-edit');
+  final _tabFocus = [
+    for (var i = 0; i < 4; i++) FocusNode(debugLabel: 'follow-tab-$i'),
+  ];
+  final _selectAllFocus = FocusNode(debugLabel: 'follow-select-all');
+  final _unfollowFocus = FocusNode(debugLabel: 'follow-unfollow');
+  final _doneFocus = FocusNode(debugLabel: 'follow-done');
   final _entered = <Object>{};
   final _gridColumns = GridColumnsRef();
   var _tab = _FollowTab.all;
@@ -157,6 +164,12 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     _query.dispose();
     _refreshButton.dispose();
     _editButton.dispose();
+    for (final node in _tabFocus) {
+      node.dispose();
+    }
+    _selectAllFocus.dispose();
+    _unfollowFocus.dispose();
+    _doneFocus.dispose();
     super.dispose();
   }
 
@@ -492,6 +505,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     return _textButton(
       everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
+      focusNode: _selectAllFocus,
     );
   }
 
@@ -505,6 +519,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     return FocusRing(
       radius: 20,
       child: FilledButton.icon(
+        focusNode: _unfollowFocus,
         style: FilledButton.styleFrom(
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
@@ -520,7 +535,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   List<Widget> _editActions(_View view, {bool done = true}) => [
     _selectAll(view),
     _unfollowButton(view),
-    if (done) _textButton(tr('完成'), _finishEditing),
+    if (done) _textButton(tr('完成'), _finishEditing, focusNode: _doneFocus),
   ];
 
   Widget _title(String text, double size) => Semantics(
@@ -539,11 +554,14 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     required bool selected,
     required VoidCallback onTap,
     Key? key,
-  }) => FocusRing(
-    radius: 999,
-    child: Material(
-      key: key,
-      color: selected ? V3.pillWhite : V3.glassCard,
+    FocusNode? focusNode,
+  }) => Semantics(
+    selected: selected,
+    child: FocusRing(
+      radius: 999,
+      child: Material(
+        key: key,
+        color: selected ? V3.pillWhite : V3.glassCard,
       shape: StadiumBorder(
         side: BorderSide(
           color: selected ? Colors.transparent : V3.glassCardBorder,
@@ -551,6 +569,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        focusNode: focusNode,
         onTap: onTap,
         splashColor: Colors.transparent,
         child: Container(
@@ -567,6 +586,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
             ),
           ),
         ),
+      ),
       ),
     ),
   );
@@ -585,6 +605,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       ])
         _pill(
           key: ValueKey('follow-tab-${tab.name}'),
+          focusNode: _tabFocus[tab.index],
           label: label,
           selected: _tab == tab && !_finishedOnly,
           onTap: () => _selectTab(tab),
@@ -927,12 +948,25 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     );
   }
 
+  // 显式分区：头行（搜索/刷新/编辑或编辑动作）→ 状态
+  // 页签行 → 海报网格逐行；网格行尾右键绕下一行首格
+  // （内层 wrapGridRow 先接），左边缘交壳层回侧栏。
+  KeyEventResult _sectionKey(BuildContext context, KeyEvent event, {bool television = false}) {
+    return tvSectionPageKey(
+      context,
+      event,
+      onUpEdge: television ? _exitUp : null,
+      leftEdgeIgnored: true,
+      wrapRightFromRow: 1,
+    );
+  }
+
   Widget _wide(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
     onKeyEvent: (node, event) =>
         AppScope.formFactorOf(context) == FormFactor.pad
-        ? remotePageKey(context, event)
+        ? _sectionKey(context, event)
         : KeyEventResult.ignored,
     child: _wideBody(context, view),
   );
@@ -1008,7 +1042,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   Widget _television(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: (_, event) => remotePageKey(context, event, onUpEdge: _exitUp),
+    onKeyEvent: (_, event) => _sectionKey(context, event, television: true),
     child: Scaffold(
       body: SafeArea(
         top: false,

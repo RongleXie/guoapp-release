@@ -1731,6 +1731,7 @@ const englishTexts = <String, String>{
   '暂无剧评': 'No reviews yet',
   '当前片源没有提供评论数据': 'This source does not provide review data',
   '加载更多': 'Load more',
+  '加载中…': 'Loading…',
   '没有更多了': 'No more reviews',
   '匿名用户': 'Anonymous',
   '热度 {0}': 'Heat {0}',

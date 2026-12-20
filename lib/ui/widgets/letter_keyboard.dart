@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../catalog_sort.dart';
 import '../theme/app_skin.dart';
 import '../v3/v3_tokens.dart';
+import 'explicit_zone_focus.dart';
 import 'focus_ring.dart';
 import 'group_card.dart';
 import 'motion/motion_widgets.dart';
@@ -23,6 +25,31 @@ Future<String?> showLetterKeyboard(
 
 const _rows = ['ABCDEF', 'GHIJKL', 'MNOPQR', 'STUVWX', 'YZ1234', '567890'];
 
+/// 字母键盘显式键位表：6 行 × 6 列字母数字（0-35）+ 底行
+/// 退格/清空/确定（36-38，各占两列）。返回目标下标；
+/// -1 = 右边缘出口（进右侧结果/联想区），-2 = 左边缘出口，
+/// null = 该方向停住。搜索页内嵌面板与弹窗共用同一张表，
+/// 不靠几何猜相邻键。
+int? letterKeyboardTarget(int index, TraversalDirection direction) {
+  if (index < 36) {
+    final row = index ~/ 6;
+    final column = index % 6;
+    return switch (direction) {
+      TraversalDirection.left => column > 0 ? index - 1 : -2,
+      TraversalDirection.right => column < 5 ? index + 1 : -1,
+      TraversalDirection.up => row > 0 ? index - 6 : null,
+      TraversalDirection.down => row < 5 ? index + 6 : 36 + column ~/ 2,
+    };
+  }
+  final slot = index - 36;
+  return switch (direction) {
+    TraversalDirection.left => slot > 0 ? index - 1 : -2,
+    TraversalDirection.right => slot < 2 ? index + 1 : -1,
+    TraversalDirection.up => 30 + slot * 2,
+    TraversalDirection.down => null,
+  };
+}
+
 
 /// 字母键盘面板（TV 搜索页左栏内嵌，与弹窗同一套键位）：
 /// 遥控方向键在键间移动、确认键输入；退格/清空/确定在底行。
@@ -34,11 +61,16 @@ class LetterKeyboardPanel extends StatelessWidget {
     required this.onChanged,
     required this.onSubmit,
     this.autofocus = false,
+    this.focusNodes,
   });
   final String text;
   final ValueChanged<String> onChanged;
   final ValueChanged<String> onSubmit;
   final bool autofocus;
+
+  /// 段表登记节点（39 个，与键位表下标一一对应）；
+  /// 不传走按钮自带节点。
+  final List<FocusNode>? focusNodes;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -52,6 +84,7 @@ class LetterKeyboardPanel extends StatelessWidget {
               for (final (column, key) in keys.split('').indexed)
                 Expanded(
                   child: _Key(
+                    focusNode: focusNodes?[row * 6 + column],
                     autofocus: autofocus && row == 0 && column == 0,
                     onPressed: () => onChanged(text + key),
                     child: Text(
@@ -72,6 +105,7 @@ class LetterKeyboardPanel extends StatelessWidget {
           children: [
             Expanded(
               child: _Key(
+                focusNode: focusNodes?[36],
                 onPressed: () => onChanged(
                   text.isEmpty ? text : text.substring(0, text.length - 1),
                 ),
@@ -79,10 +113,15 @@ class LetterKeyboardPanel extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: _Key(onPressed: () => onChanged(''), child: Text(tr('清空'))),
+              child: _Key(
+                focusNode: focusNodes?[37],
+                onPressed: () => onChanged(''),
+                child: Text(tr('清空')),
+              ),
             ),
             Expanded(
               child: _Key(
+                focusNode: focusNodes?[38],
                 filled: true,
                 onPressed: () => onSubmit(text.trim()),
                 child: Text(tr('确定')),
@@ -110,6 +149,43 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
   Timer? _debounce;
   int _generation = 0;
 
+  /// 弹窗显式段表：左键盘（键位表）↔ 右联想列表。
+  /// 键盘右边缘进首个联想，联想左键回离开键盘的那一格
+  /// （记忆），上下逐条，边缘停住；初始落 A 键。
+  final _pool = FocusNodePool();
+  int _lastKeyIndex = 5;
+
+  KeyEventResult _onRemoteKey(KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final direction = arrowDirectionOf(event);
+    if (direction == null) return KeyEventResult.ignored;
+    final current = zoneCurrentNode((node) => _pool.keyOf(node) != null);
+    if (current == null) return KeyEventResult.ignored;
+    final parts = _pool.keyOf(current)!.split('|');
+    final index = int.tryParse(parts.last) ?? 0;
+    void go(String key) => zoneFocus(_pool.node(key));
+    if (parts[1] == 'key') {
+      final target = letterKeyboardTarget(index, direction);
+      if (target != null && target >= 0) {
+        _lastKeyIndex = target;
+        go('dlg|key|$target');
+      } else if (target == -1 && _matches.isNotEmpty) {
+        _lastKeyIndex = index;
+        go('dlg|match|0');
+      }
+    } else {
+      if (direction == TraversalDirection.left) {
+        go('dlg|key|$_lastKeyIndex');
+      } else if (direction == TraversalDirection.up && index > 0) {
+        go('dlg|match|${index - 1}');
+      } else if (direction == TraversalDirection.down &&
+          index + 1 < _matches.length) {
+        go('dlg|match|${index + 1}');
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -120,6 +196,7 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
   void dispose() {
     _debounce?.cancel();
     _generation++;
+    _pool.dispose();
     super.dispose();
   }
 
@@ -152,9 +229,13 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return Dialog(
-      child: SizedBox(
-        width: 720,
-        child: Padding(
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) => _onRemoteKey(event),
+        child: SizedBox(
+          width: 720,
+          child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -194,6 +275,7 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
               ),
             ],
           ),
+          ),
         ),
       ),
     );
@@ -202,6 +284,7 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
   Widget _keyboard() => LetterKeyboardPanel(
     text: _text,
     autofocus: true,
+    focusNodes: [for (var i = 0; i < 39; i++) _pool.node('dlg|key|$i')],
     onChanged: _edit,
     onSubmit: (text) => Navigator.pop(context, text),
   );
@@ -229,10 +312,11 @@ class _LetterKeyboardState extends State<_LetterKeyboard> {
     }
     return ListView(
       children: [
-        for (final item in _matches)
-          TileFocus(
-            builder: (focusNode) => ListTile(
-              focusNode: focusNode,
+        for (final (index, item) in _matches.indexed)
+          FocusRing(
+            radius: 12,
+            child: ListTile(
+              focusNode: _pool.node('dlg|match|$index'),
               leading: const Icon(Icons.search_rounded),
               title: _highlightedTitle(context, item, _text),
               onTap: () => Navigator.pop(context, item),
@@ -273,11 +357,13 @@ class _Key extends StatelessWidget {
     required this.child,
     this.autofocus = false,
     this.filled = false,
+    this.focusNode,
   });
   final VoidCallback onPressed;
   final Widget child;
   final bool autofocus;
   final bool filled;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -302,12 +388,14 @@ class _Key extends StatelessWidget {
         child: filled
             ? FilledButton(
                 autofocus: autofocus,
+                focusNode: focusNode,
                 style: style,
                 onPressed: onPressed,
                 child: child,
               )
             : FilledButton.tonal(
                 autofocus: autofocus,
+                focusNode: focusNode,
                 style: style,
                 onPressed: onPressed,
                 child: child,

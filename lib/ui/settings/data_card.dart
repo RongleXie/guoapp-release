@@ -180,12 +180,16 @@ class _DataCardState extends State<DataCard> {
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          content: Row(
-            spacing: 20,
-            children: [
-              CircularProgressIndicator(),
-              Expanded(child: Text(tr('正在删除，请保持应用运行…'))),
-            ],
+          // 进度弹窗首焦停内容区，不掉 scope（296 P2）。
+          content: Focus(
+            autofocus: true,
+            child: Row(
+              spacing: 20,
+              children: [
+                CircularProgressIndicator(),
+                Expanded(child: Text(tr('正在删除，请保持应用运行…'))),
+              ],
+            ),
           ),
         ),
       ),

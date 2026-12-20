@@ -4049,6 +4049,15 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
   Set<String>? _followed;
   final _busy = <String>{};
   String? _error;
+  final _doneFocus = FocusNode(debugLabel: 'other-follows-done');
+  final _firstRowFocus = FocusNode(debugLabel: 'other-follows-first');
+
+  @override
+  void dispose() {
+    _doneFocus.dispose();
+    _firstRowFocus.dispose();
+    super.dispose();
+  }
 
   List<LocalProfile> get _others => [
     for (final profile in widget.store.profiles)
@@ -4073,6 +4082,24 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
         });
       }
     }
+    if (!mounted || _followed == null) return;
+    // 加载完首焦落首个可选项行：焦点仍在完成钮（加载期
+    // 落点）或悬空时才移，用户已移焦不抢；手机/PC 不动。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final form = AppScope.formFactorOf(context);
+      if (form != FormFactor.television && form != FormFactor.pad) return;
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null &&
+          primary is! FocusScopeNode &&
+          primary != _doneFocus) {
+        return;
+      }
+      if (_firstRowFocus.canRequestFocus &&
+          _firstRowFocus.context != null) {
+        _firstRowFocus.requestFocus();
+      }
+    });
   }
 
   Future<void> _toggle(LocalProfile profile, bool next) async {
@@ -4157,6 +4184,10 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
                                   ? tr('仅看追剧')
                                   : null;
                               return TileFocus(
+                                key: ValueKey(profile.id),
+                                focusNode: index == firstEnabled
+                                    ? _firstRowFocus
+                                    : null,
                                 builder: (focusNode) => ListTile(
                                   focusNode: focusNode,
                                   autofocus: index == firstEnabled,
@@ -4210,8 +4241,10 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
         FocusRing(
           radius: 20,
           child: FilledButton(
+            focusNode: _doneFocus,
             // 加载期/无可选项时完成钮是初始落点，不出现
-            // 弹窗无焦点；加载完首行 autofocus 不抢已落焦。
+            // 弹窗无焦点；加载完 _load 把首焦移首行（焦点
+            // 仍在完成钮时），autofocus 不抢已移焦用户。
             autofocus: followed == null || firstEnabled < 0,
             onPressed: () => Navigator.of(context).pop(),
             child: Text(tr('完成')),

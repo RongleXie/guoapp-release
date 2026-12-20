@@ -166,9 +166,13 @@ class _SliderFocusEscapeState extends State<SliderFocusEscape> {
 }
 
 class ContainedSlider extends StatelessWidget {
-  const ContainedSlider({super.key, required this.slider});
+  const ContainedSlider({super.key, required this.slider, this.enabled});
 
   final Slider slider;
+
+  /// 语义可用态覆盖：保焦滑杆 onChanged 非空拦动作时传
+  /// false，读屏不报可操作；不传按 onChanged 是否为空。
+  final bool? enabled;
 
   double _step(TargetPlatform platform) {
     final divisions = slider.divisions;
@@ -202,7 +206,7 @@ class ContainedSlider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final enabled = slider.onChanged != null;
+    final enabled = this.enabled ?? slider.onChanged != null;
     final current = _fraction(slider.value);
     final step = _step(Theme.of(context).platform);
     return Semantics(

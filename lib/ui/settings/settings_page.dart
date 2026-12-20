@@ -19,6 +19,7 @@ import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
 import '../widgets/page_header.dart';
+import '../widgets/tv_focus_sections.dart';
 import 'appearance_settings.dart';
 import 'settings_rows.dart';
 import 'settings_sections.dart';
@@ -1412,16 +1413,23 @@ class _SettingsPageState extends State<SettingsPage> {
 
   KeyEventResult _onDetailKey(KeyEvent event) {
     if (!_remote) return KeyEventResult.ignored;
-    // 设置详情四方向显式在本页内逐格走（倍速/画质 chips、
-    // 开关、滑杆），不依赖全局遍历；左边缘回分组列。
-    // 候选收窄到详情 scope：传整页 context 时右/上键最近
-    // 候选可能是左侧分组列，绕开左边缘回分组语义横跳
-    // （282 审计 P1）。
-    return remotePageKey(
-      _detailScope.context ?? context,
+    // 设置内容版式不动，只保证六键可达不跑偏：详情显式
+    // 行分区（设置行/chips 行/开关/滑杆逐行登记），行内
+    // 逐格、上下相邻行最近列，左边缘回分组列；候选收窄
+    // 详情 scope 不串分组列，表外焦点回落先滚再找。
+    final detailContext = _detailScope.context ?? context;
+    final result = tvSectionKey(
+      detailContext,
       event,
       onLeftEdge: () => focusSync(_groupFocus[_group.index]),
     );
+    return result == KeyEventResult.ignored
+        ? remotePageKey(
+            detailContext,
+            event,
+            onLeftEdge: () => focusSync(_groupFocus[_group.index]),
+          )
+        : result;
   }
 
   @override

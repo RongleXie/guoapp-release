@@ -23,6 +23,13 @@ import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
 
+/// TV/pad 遥控形态：弹窗首焦只给遥控，手机不自动弹键盘、
+/// PC 不抢鼠标焦点（autofocus 门控同口径）。
+bool _remoteForm(BuildContext context) {
+  final form = AppScope.formFactorOf(context);
+  return form == FormFactor.television || form == FormFactor.pad;
+}
+
 /// 影视配置（参考 FongMi 设置里的点播接口）：只有一个当前接口。
 /// 输入 FongMi 影视接口地址（或粘贴配置 JSON）载入，接口里的站点
 /// 由内置 Python / JS 引擎运行；下面是这个接口对应的站点，
@@ -1398,15 +1405,17 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
                     )
                   : ListView(
                       children: [
-                        for (final dir in _dirs)
+                        for (final (index, dir) in _dirs.indexed)
                           ListTile(
+                            autofocus: _remoteForm(context) && index == 0,
                             leading: const Icon(Icons.folder_rounded),
                             title: Text(dir.path.split('/').last),
                             trailing: const Icon(Icons.chevron_right_rounded),
                             onTap: () => _load(dir.path),
                           ),
-                        for (final file in _files)
+                        for (final (index, file) in _files.indexed)
                           CheckboxListTile(
+                            autofocus: _remoteForm(context) && _dirs.isEmpty && index == 0,
                             value: _selected.contains(file.path),
                             title: Text(file.path.split('/').last),
                             secondary: Icon(
@@ -1510,6 +1519,9 @@ class _SubscriptionPickerDialogState extends State<_SubscriptionPickerDialog> {
             const SizedBox(height: 8),
             FormTextField(
               controller: _search,
+              // 手机打开订阅选择不自动弹键盘遮列表；TV/pad
+              // 落搜索框可直接方向键/字母输入。
+              autofocus: _remoteForm(context),
               decoration: InputDecoration(
                 hintText: tr('搜索名称'),
                 prefixIcon: const Icon(Icons.search_rounded),

@@ -18,6 +18,7 @@ import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/explicit_zone_focus.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/status_view.dart';
@@ -240,10 +241,40 @@ class _CalendarPageState extends State<CalendarPage> {
   int _pagerDesiredIndex = 0;
   final _segmentScrolls = <_Segment, ScrollController>{};
 
-  /// 正文区（胶囊行+列表）元素锚点：遥控候选只限正文
-  /// 子树，AppBar 返回/刷新不在候选内，胶囊行右缘不跳
-  /// 刷新钮串区；回顶栏走 onUpEdge 出口。
-  final _bodyKey = GlobalKey();
+  /// 显式焦点段表（TV/pad）：顶栏[返回,刷新] → 段胶囊 →
+  /// 类型胶囊 → 汇总行[我的预约] → 列表行[行,行尾钮] /
+  /// 状态重试钮。上下落选中胶囊（记忆）、首行上回汇总/
+  /// 类型/段、行尾同列上下、边缘停住（pad 左边缘回侧栏），
+  /// 不再几何跨区。节点池预建屏外行，先滚再落焦；行键带
+  /// 段名，pad 分页邻段并存不共用节点。
+  final _pool = FocusNodePool();
+  bool _pageHadFocus = false;
+  FocusNode? _lastFocusNode;
+
+  bool get _remote {
+    final form = AppScope.formFactorOf(context);
+    return form == FormFactor.television || form == FormFactor.pad;
+  }
+
+  void _focusChanged() {
+    final primary = FocusManager.instance.primaryFocus;
+    final nodeContext = primary?.context;
+    if (primary == null || primary is FocusScopeNode || nodeContext == null) {
+      return;
+    }
+    var inside = false;
+    nodeContext.visitAncestorElements((element) {
+      if (element == context) {
+        inside = true;
+        return false;
+      }
+      return true;
+    });
+    if (inside) {
+      _pageHadFocus = true;
+      _lastFocusNode = primary;
+    }
+  }
 
   ReservationBook get _book => ReservationBook(
     widget.store.preferences,
@@ -254,10 +285,13 @@ class _CalendarPageState extends State<CalendarPage> {
   void initState() {
     super.initState();
     widget.store.addListener(_storeChanged);
+    FocusManager.instance.addListener(_focusChanged);
   }
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_focusChanged);
+    _pool.dispose();
     widget.store.removeListener(_storeChanged);
     // 在途结果代次失效，回来也不再 setState/合并；
     // 排队者立即放弃，不留永不完成的 acquire。
@@ -818,7 +852,7 @@ class _CalendarPageState extends State<CalendarPage> {
     return snapshot;
   }
 
-  Future<void> _reserve(_Entry entry) async {
+  Future<void> _reserve(_Entry entry, _Segment segment, int index) async {
     final store = widget.store;
     final drama = entry.drama;
     if (store.isIncognito(drama.source)) {
@@ -851,6 +885,13 @@ class _CalendarPageState extends State<CalendarPage> {
     // 已是追剧时 toggleFavorite 不通知，预约集合要手动失效快照。
     _snapshotDirty = true;
     setState(() {});
+    // 预约还焦不跳页首：权限弹窗/账本写入后焦点悬空时
+    // 落回本行预约钮（已预约保持可聚焦）。
+    rescueZoneFocus(
+      context,
+      pageHadFocus: _pageHadFocus,
+      target: () => _pool.node('cal|trailing|${segment.name}|$index'),
+    );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已预约「{0}」，更新后会提醒你', [drama.title]))),
     );
@@ -1022,37 +1063,228 @@ class _CalendarPageState extends State<CalendarPage> {
     _animatePagerTo(pager, index, page.round().clamp(0, count - 1));
   }
 
-  /// 正文上边缘出口：回顶栏（左胶囊回返回钮、右胶囊回
-  /// 刷新钮，几何最近），顶栏再下键回正文走全局遍历。
-  void _exitUp() {
-    FocusManager.instance.primaryFocus?.focusInDirection(TraversalDirection.up);
+  /// 当前段/类型/条目数（段表判定用，与 build 同口径）。
+  ({_Segment? segment, int segmentIndex, List<String> kinds, int kindIndex, int count})
+  get _zoneState {
+    final snapshot = _snapshot;
+    final segments = snapshot.segments;
+    final segment = segments.contains(_segment)
+        ? _segment
+        : segments.firstOrNull;
+    final kinds = segment == null
+        ? const <String>[]
+        : snapshot.kindCounts[segment]!.keys.toList();
+    final kind = kinds.contains(_kind) ? _kind : null;
+    final count = segment == null
+        ? 0
+        : kind == null
+        ? snapshot.bySegment[segment]!.length
+        : snapshot.bySegment[segment]!
+              .where((entry) => entry.kind == kind)
+              .length;
+    return (
+      segment: segment,
+      segmentIndex: segment == null ? -1 : segments.indexOf(segment),
+      kinds: kinds,
+      kindIndex: kind == null ? 0 : kinds.indexOf(kind) + 1,
+      count: count,
+    );
   }
 
-  /// TV/pad 遥控方向键只在正文子树内逐格走（段/类型
-  /// 胶囊、列表行、预约钮同一区，懒列表下键先滚再找由
-  /// remotePageKey 提供），候选不串顶栏、壳层侧栏与
-  /// 相邻 tab；左边缘 ignored 交壳层。手机/PC 窗口不
-  /// 接，行为不变。pageContext 传正文锚点元素：它是
-  /// 正文全部焦点节点的祖先，顶栏节点不在其子树内
-  /// （同设置详情收窄 scope 口径）；锚点未挂载时退回
-  /// build context。
-  Widget _remoteWrap(BuildContext context, Widget child) => KeyedSubtree(
-    key: _bodyKey,
-    child: Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: (_, event) {
-        final form = AppScope.formFactorOf(context);
-        return form == FormFactor.television || form == FormFactor.pad
-            ? remotePageKey(
-                _bodyKey.currentContext ?? context,
-                event,
-                onUpEdge: _exitUp,
-              )
-            : KeyEventResult.ignored;
-      },
-      child: child,
-    ),
+  bool get _hasSummaryButton {
+    final segment = _zoneState.segment;
+    return segment == _Segment.mine || segment == _Segment.upcoming;
+  }
+
+  /// 段胶囊下键落点：类型选中胶囊 → 汇总我的预约 → 首行。
+  String? get _belowSegmentKey {
+    final state = _zoneState;
+    if (state.kinds.length > 1) return 'cal|kind|${state.kindIndex}';
+    return _belowKindKey;
+  }
+
+  String? get _belowKindKey {
+    final state = _zoneState;
+    final segment = state.segment;
+    if (segment == null) return null;
+    if (_hasSummaryButton) return 'cal|summary|${segment.name}';
+    if (state.count > 0) return 'cal|row|${segment.name}|0';
+    return null;
+  }
+
+  /// 首行/汇总上键落点：类型选中 → 段选中。
+  String get _aboveListKey {
+    final state = _zoneState;
+    if (state.kinds.length > 1) return 'cal|kind|${state.kindIndex}';
+    return 'cal|segment|${state.segmentIndex < 0 ? 0 : state.segmentIndex}';
+  }
+
+  void _go(String key, FocusNode? current, {int? listIndex}) {
+    zoneFocus(
+      _pool.node(key),
+      scrollIntoView: listIndex == null
+          ? null
+          : () {
+              final segment = _zoneState.segment;
+              final scroll = segment == null
+                  ? null
+                  : _segmentScrolls[segment];
+              if (scroll == null || !scroll.hasClients) return;
+              final rowHeight =
+                  AppScope.of(context).television ? 148.0 : 124.0;
+              // 汇总行占首格，行下标 +1 估算滚动位置。
+              final target = ((listIndex + 1) * rowHeight).clamp(
+                scroll.position.minScrollExtent,
+                scroll.position.maxScrollExtent,
+              );
+              scroll.jumpTo(target);
+            },
+      fallback: current == null ? null : () => revealFocus(current),
+    );
+  }
+
+  void _exitLeft() {
+    if (AppScope.formFactorOf(context) == FormFactor.pad) {
+      AppShellState.of(context)?.focusSideHome();
+    }
+  }
+
+  /// TV/pad 显式段表方向键（见 _pool 注释）。手机/PC 不接；
+  /// 弹窗/详情盖住时让位；焦点悬空第一下落段选中胶囊
+  /// （无段落返回钮）。
+  KeyEventResult _onRemoteKey(KeyEvent event) {
+    if (event is KeyUpEvent || !_remote) return KeyEventResult.ignored;
+    final direction = arrowDirectionOf(event);
+    if (direction == null || textFieldKeepsKey(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    if (pageRouteCovered(context)) return KeyEventResult.ignored;
+    final current = zoneCurrentNode((node) => _pool.keyOf(node) != null);
+    if (current == null) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary == null || primary is FocusScopeNode) {
+        final state = _zoneState;
+        _go(
+          state.segmentIndex >= 0
+              ? 'cal|segment|${state.segmentIndex}'
+              : 'cal|back',
+          null,
+        );
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    final key = _pool.keyOf(current)!;
+    final parts = key.split('|');
+    final zone = parts[1];
+    final index = int.tryParse(parts.last) ?? 0;
+    final state = _zoneState;
+    final segment = state.segment;
+    void go(String? target, {int? listIndex}) {
+      if (target != null) _go(target, current, listIndex: listIndex);
+    }
+
+    switch (zone) {
+      case 'back':
+        if (direction == TraversalDirection.right) go('cal|refresh');
+        if (direction == TraversalDirection.down) {
+          go(
+            state.segmentIndex >= 0
+                ? 'cal|segment|${state.segmentIndex}'
+                : 'cal|retry',
+          );
+        }
+      case 'refresh':
+        if (direction == TraversalDirection.left) go('cal|back');
+        if (direction == TraversalDirection.down) {
+          go(
+            state.segmentIndex >= 0
+                ? 'cal|segment|${state.segmentIndex}'
+                : 'cal|retry',
+          );
+        }
+      case 'segment':
+        if (direction == TraversalDirection.left) {
+          index > 0 ? go('cal|segment|${index - 1}') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (index + 1 < _snapshot.segments.length) {
+            go('cal|segment|${index + 1}');
+          }
+        } else if (direction == TraversalDirection.up) {
+          go('cal|back');
+        } else {
+          go(_belowSegmentKey, listIndex: state.count > 0 ? 0 : null);
+        }
+      case 'kind':
+        if (direction == TraversalDirection.left) {
+          index > 0 ? go('cal|kind|${index - 1}') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (index < state.kinds.length) go('cal|kind|${index + 1}');
+        } else if (direction == TraversalDirection.up) {
+          go('cal|segment|${state.segmentIndex}');
+        } else {
+          go(_belowKindKey, listIndex: state.count > 0 ? 0 : null);
+        }
+      case 'summary':
+        if (direction == TraversalDirection.up) {
+          go(_aboveListKey);
+        } else if (direction == TraversalDirection.down) {
+          if (segment != null && state.count > 0) {
+            go('cal|row|${segment.name}|0', listIndex: 0);
+          }
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+      case 'row' || 'trailing':
+        final trailing = zone == 'trailing';
+        if (direction == TraversalDirection.left) {
+          trailing
+              ? go('cal|row|${segment?.name}|$index')
+              : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (!trailing) {
+            go('cal|trailing|${segment?.name}|$index', listIndex: index);
+          }
+        } else if (direction == TraversalDirection.up) {
+          if (index > 0) {
+            go(
+              'cal|${trailing ? 'trailing' : 'row'}|${segment?.name}|${index - 1}',
+              listIndex: index - 1,
+            );
+          } else {
+            go(
+              _hasSummaryButton && segment != null
+                  ? 'cal|summary|${segment.name}'
+                  : _aboveListKey,
+            );
+          }
+        } else {
+          if (index + 1 < state.count) {
+            go(
+              'cal|${trailing ? 'trailing' : 'row'}|${segment?.name}|${index + 1}',
+              listIndex: index + 1,
+            );
+          }
+        }
+      case 'retry':
+        if (direction == TraversalDirection.up) {
+          go(
+            state.segmentIndex >= 0
+                ? 'cal|segment|${state.segmentIndex}'
+                : 'cal|back',
+          );
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+    }
+    return KeyEventResult.handled;
+  }
+
+  Widget _remoteWrap(Widget child) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (_, event) => _onRemoteKey(event),
+    child: child,
   );
 
   @override
@@ -1084,8 +1316,36 @@ class _CalendarPageState extends State<CalendarPage> {
     if (paged && segment != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _followPager());
     }
-    return Scaffold(
+    if (_remote) {
+      rescueZoneFocus(
+        context,
+        pageHadFocus: _pageHadFocus,
+        target: () => focusNodeAttached(_lastFocusNode)
+            ? _lastFocusNode
+            : _pool.node(
+                _belowSegmentKey ??
+                    (segmentIndex >= 0
+                        ? 'cal|segment|$segmentIndex'
+                        : 'cal|back'),
+              ),
+        deferred: true,
+      );
+    }
+    return _remoteWrap(Scaffold(
       appBar: AppBar(
+        // 遥控形态显式返回钮进段表（白色细边）；
+        // 手机/PC 保持 AppBar 默认返回，界面不动。
+        leading: !_remote
+            ? null
+            : FocusRing(
+                radius: 999,
+                child: IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: tr('返回'),
+                  focusNode: _pool.node('cal|back'),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ),
         title: Text(tr('新剧日历')),
         actions: [
           FocusRing(
@@ -1093,14 +1353,14 @@ class _CalendarPageState extends State<CalendarPage> {
             child: IconButton(
               icon: const Icon(Icons.refresh_rounded),
               tooltip: tr('刷新'),
+              focusNode: _pool.node('cal|refresh'),
+              // busy 不禁用（_load 内守卫拦重复），保焦。
               onPressed: () => unawaited(_load(force: true)),
             ),
           ),
         ],
       ),
-      body: _remoteWrap(
-        context,
-        Column(
+      body: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (_busy && segments.isNotEmpty)
@@ -1116,7 +1376,12 @@ class _CalendarPageState extends State<CalendarPage> {
                   selected: segmentIndex,
                   inset: inset,
                   television: television,
-                  autofocusFirst: television,
+                  autofocusIndex: television ? segmentIndex : -1,
+                  selectOnFocus: _remote,
+                  focusNodes: [
+                    for (var i = 0; i < segments.length; i++)
+                      _pool.node('cal|segment|$i'),
+                  ],
                   onTap: (index) => _selectSegment(segments[index], segments),
                 ),
               ),
@@ -1133,6 +1398,11 @@ class _CalendarPageState extends State<CalendarPage> {
                         selected: kind == null ? 0 : kinds.indexOf(kind) + 1,
                         inset: inset,
                         television: television,
+                        selectOnFocus: _remote,
+                        focusNodes: [
+                          for (var i = 0; i <= kinds.length; i++)
+                            _pool.node('cal|kind|$i'),
+                        ],
                         onTap: (index) => setState(
                           () => _kind = index == 0 ? null : kinds[index - 1],
                         ),
@@ -1153,6 +1423,7 @@ class _CalendarPageState extends State<CalendarPage> {
                       icon: Icons.calendar_month_outlined,
                       action: tr('重试'),
                       autofocus: television,
+                      actionFocusNode: _pool.node('cal|retry'),
                       onAction: () => unawaited(_load(force: true)),
                     )
                   : segment == null
@@ -1162,6 +1433,7 @@ class _CalendarPageState extends State<CalendarPage> {
                       icon: Icons.calendar_month_outlined,
                       action: tr('刷新'),
                       autofocus: television,
+                      actionFocusNode: _pool.node('cal|retry'),
                       onAction: () => unawaited(_load(force: true)),
                     )
                   : paged
@@ -1209,8 +1481,7 @@ class _CalendarPageState extends State<CalendarPage> {
             ),
           ],
         ),
-      ),
-    );
+    ));
   }
 
   /// 排行榜同款纵向列表：汇总行 + 列表行（封面带集数角标、
@@ -1267,18 +1538,32 @@ class _CalendarPageState extends State<CalendarPage> {
                     ),
                   ),
                   if (segment == _Segment.mine || segment == _Segment.upcoming)
-                    TextButton.icon(
-                      icon: const Icon(Icons.event_available_rounded, size: 18),
-                      label: Text(tr('我的预约')),
-                      onPressed: () =>
-                          openPage(
-                            context,
-                            (_) => ReservePage(store: widget.store),
-                          ).then((_) {
-                            if (!mounted) return;
-                            _snapshotDirty = true;
-                            setState(() {});
-                          }),
+                    FocusRing(
+                      radius: 999,
+                      child: TextButton.icon(
+                        icon: const Icon(
+                          Icons.event_available_rounded,
+                          size: 18,
+                        ),
+                        label: Text(tr('我的预约')),
+                        focusNode: _pool.node('cal|summary|${segment.name}'),
+                        onPressed: () =>
+                            openPage(
+                              context,
+                              (_) => ReservePage(store: widget.store),
+                            ).then((_) {
+                              if (!mounted) return;
+                              _snapshotDirty = true;
+                              setState(() {});
+                              // 返回还焦落回我的预约钮，不跳段胶囊。
+                              rescueZoneFocus(
+                                context,
+                                pageHadFocus: _pageHadFocus,
+                                target: () =>
+                                    _pool.node('cal|summary|${segment.name}'),
+                              );
+                            }),
+                      ),
                     ),
                 ],
               );
@@ -1288,6 +1573,9 @@ class _CalendarPageState extends State<CalendarPage> {
             final remote =
                 form == FormFactor.pad || form == FormFactor.television;
             return _CalendarRow(
+              rowFocusNode: _pool.node('cal|row|${segment.name}|${index - 1}'),
+              trailingFocusNode:
+                  _pool.node('cal|trailing|${segment.name}|${index - 1}'),
               entry: entry,
               segment: segment,
               status: _statusLine(entry, segment),
@@ -1296,7 +1584,7 @@ class _CalendarPageState extends State<CalendarPage> {
                   snapshot.reservedIds.contains(entry.drama.id),
               television: television,
               store: widget.store,
-              onReserve: () => unawaited(_reserve(entry)),
+              onReserve: () => unawaited(_reserve(entry, segment, index - 1)),
               // 非预约段 pad/TV 行尾快速追剧；即将上线段已有
               // 预约钮不重复，手机/PC 不加钮。
               followed: widget.store.isFavorite(entry.drama.id),
@@ -1321,14 +1609,25 @@ class _ChipRow extends StatefulWidget {
     required this.inset,
     required this.television,
     required this.onTap,
-    this.autofocusFirst = false,
+    this.autofocusIndex = -1,
+    this.focusNodes,
+    this.selectOnFocus = false,
   });
   final List<String> labels;
   final int selected;
   final double inset;
   final bool television;
-  final bool autofocusFirst;
+
+  /// TV 入口落选中段胶囊（记忆），不再恒落首段。
+  final int autofocusIndex;
+
+  /// 段表登记节点（与 labels 一一对应）。
+  final List<FocusNode>? focusNodes;
   final ValueChanged<int> onTap;
+
+  /// 遥控焦点落胶囊即选中（同 TvTabRow 口径），焦点与
+  /// 选中不脱节；手机/PC 点按选中不变。
+  final bool selectOnFocus;
 
   @override
   State<_ChipRow> createState() => _ChipRowState();
@@ -1393,11 +1692,23 @@ class _ChipRowState extends State<_ChipRow> {
                   key: _keys.putIfAbsent(index, GlobalKey.new),
                   child: FocusRing(
                     radius: 999,
-                    child: ChoiceChip(
-                      label: Text(label),
-                      selected: index == widget.selected,
-                      autofocus: widget.autofocusFirst && index == 0,
-                      onSelected: (_) => widget.onTap(index),
+                    child: Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onFocusChange: (focused) {
+                        if (focused &&
+                            widget.selectOnFocus &&
+                            index != widget.selected) {
+                          widget.onTap(index);
+                        }
+                      },
+                      child: ChoiceChip(
+                        label: Text(label),
+                        selected: index == widget.selected,
+                        autofocus: index == widget.autofocusIndex,
+                        focusNode: widget.focusNodes?[index],
+                        onSelected: (_) => widget.onTap(index),
+                      ),
                     ),
                   ),
                 ),
@@ -1414,6 +1725,8 @@ class _ChipRowState extends State<_ChipRow> {
 /// 即将上线段行尾带预约按钮。TV 遥控靠 FocusRing+InkWell 可达。
 class _CalendarRow extends StatefulWidget {
   const _CalendarRow({
+    this.rowFocusNode,
+    this.trailingFocusNode,
     required this.entry,
     required this.segment,
     required this.status,
@@ -1425,6 +1738,8 @@ class _CalendarRow extends StatefulWidget {
     this.onFollow,
   });
   final _Entry entry;
+  final FocusNode? rowFocusNode;
+  final FocusNode? trailingFocusNode;
   final _Segment segment;
   final String status;
   final bool reserved;
@@ -1441,19 +1756,21 @@ class _CalendarRow extends StatefulWidget {
 }
 
 class _CalendarRowState extends State<_CalendarRow> {
-  final _rowFocus = FocusNode(debugLabel: 'calendar-row');
-  final _trailingFocus = FocusNode(debugLabel: 'calendar-trailing');
+  late final _ownRowFocus = FocusNode(debugLabel: 'calendar-row');
+  late final _ownTrailingFocus = FocusNode(debugLabel: 'calendar-trailing');
+  FocusNode get _rowFocus => widget.rowFocusNode ?? _ownRowFocus;
+  FocusNode get _trailingFocus => widget.trailingFocusNode ?? _ownTrailingFocus;
 
   @override
   void dispose() {
-    _rowFocus.dispose();
-    _trailingFocus.dispose();
+    if (widget.rowFocusNode == null) _ownRowFocus.dispose();
+    if (widget.trailingFocusNode == null) _ownTrailingFocus.dispose();
     super.dispose();
   }
 
   /// 行尾钮（追剧/预约）在整行矩形内，几何遍历会排除
   /// 内嵌候选、右键落不到——显式段表：行右键进钮、钮
-  /// 左键回行；钮上下冒泡页面 remotePageKey 走行列。
+  /// 左键回行；钮上下冒泡页面段表走同列。
   /// 已预约钮保持可聚焦（只拦重复动作），右键照常进钮、
   /// 左键回行，不让预约成功把焦点悬空（P1）。
   KeyEventResult _onKey(KeyEvent event) {

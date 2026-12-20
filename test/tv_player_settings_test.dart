@@ -20,8 +20,9 @@ void main() {
       ready: true,
       local: false,
     );
+    // 弹幕开关只留右侧弹钮/底栏弹幕钮，设置卡无第三入口；
+    // 弹幕设置行保留。
     expect(settingsOf(rows), [
-      TvPlaybackSetting.danmaku,
       TvPlaybackSetting.danmakuSettings,
       TvPlaybackSetting.skip,
       TvPlaybackSetting.speed,
@@ -44,8 +45,7 @@ void main() {
       settingsOf(noDanmaku),
       isNot(contains(TvPlaybackSetting.danmakuSettings)),
     );
-    // 无弹幕行仍启用：OK 给「当前站源没有弹幕」提示，不装死。
-    expect(noDanmaku.first.setting, TvPlaybackSetting.danmaku);
+    expect(noDanmaku.first.setting, TvPlaybackSetting.skip);
     expect(noDanmaku.first.enabled, isTrue);
 
     final audio = tvPlaybackSettingRows(

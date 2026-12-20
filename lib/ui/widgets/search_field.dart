@@ -5,6 +5,7 @@ import '../../native_text_input.dart';
 import '../app_scope.dart';
 import '../theme/app_skin.dart';
 import '../v3/v3_tokens.dart';
+import 'focus_ring.dart';
 import 'group_card.dart';
 import 'letter_keyboard.dart';
 
@@ -193,7 +194,10 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([_controller, _focus]),
-    builder: (context, _) => InkWell(
+    // TV 搜索框白色细边焦点环（与全站口径一致）。
+    builder: (context, _) => FocusRing(
+      radius: 999,
+      child: InkWell(
       focusNode: _focus,
       autofocus: widget.autofocus,
       focusColor: Colors.transparent,
@@ -224,6 +228,7 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 14),
         ),
+      ),
       ),
     ),
   );

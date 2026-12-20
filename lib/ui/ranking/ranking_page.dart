@@ -17,6 +17,7 @@ import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/explicit_zone_focus.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/status_view.dart';
@@ -87,10 +88,39 @@ class _RankingsPageState extends State<RankingsPage> {
   String? _pendingTopResetId;
   final _boardScrolls = <String, ScrollController>{};
 
-  /// 正文区（胶囊行+榜单）元素锚点：遥控候选只限正文
-  /// 子树，顶栏返回/刷新不在候选内，胶囊行右缘不跳
-  /// 刷新钮串区；回顶栏走 onUpEdge 出口。
-  final _bodyKey = GlobalKey();
+  /// 显式焦点段表（TV/pad）：顶栏[返回,刷新] → 内容组胶囊
+  /// → 榜单胶囊 → 榜单行[行,行尾钮] / 状态重试钮。方向键
+  /// 只按段表走：组/榜胶囊上下落选中项（记忆）、首行上回
+  /// 选中榜胶囊、行尾钮同列上下、边缘停住（pad 左边缘回
+  /// 侧栏），不再几何跨区。节点池预建屏外行节点，先滚再落。
+  final _pool = FocusNodePool();
+  bool _pageHadFocus = false;
+  FocusNode? _lastFocusNode;
+
+  bool get _remote {
+    final form = AppScope.formFactorOf(context);
+    return form == FormFactor.television || form == FormFactor.pad;
+  }
+
+  void _focusChanged() {
+    final primary = FocusManager.instance.primaryFocus;
+    final nodeContext = primary?.context;
+    if (primary == null || primary is FocusScopeNode || nodeContext == null) {
+      return;
+    }
+    var inside = false;
+    nodeContext.visitAncestorElements((element) {
+      if (element == context) {
+        inside = true;
+        return false;
+      }
+      return true;
+    });
+    if (inside) {
+      _pageHadFocus = true;
+      _lastFocusNode = primary;
+    }
+  }
 
   AppRepository get _repository => AppScope.of(context).repository;
 
@@ -111,6 +141,7 @@ class _RankingsPageState extends State<RankingsPage> {
   void initState() {
     super.initState();
     widget.store.addListener(_storeChanged);
+    FocusManager.instance.addListener(_focusChanged);
   }
 
   void _storeChanged() {
@@ -151,6 +182,8 @@ class _RankingsPageState extends State<RankingsPage> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeListener(_focusChanged);
+    _pool.dispose();
     widget.store.removeListener(_storeChanged);
     _generation++;
     _pager?.dispose();
@@ -315,7 +348,9 @@ class _RankingsPageState extends State<RankingsPage> {
   }
 
   void _selectGroup(int index) {
-    if (index < 0 || index >= _groups.length) return;
+    if (index < 0 || index >= _groups.length || index == _groupIndex) {
+      return;
+    }
     final current = _board;
     final currentName = current == null
         ? null
@@ -543,7 +578,7 @@ class _RankingsPageState extends State<RankingsPage> {
 
   /// 预约榜行：未上线剧不进详情报错，直接走本机预约+追剧提醒，
   /// 与新剧日历/预约页同一套账本。
-  Future<void> _reserve(Drama drama) async {
+  Future<void> _reserve(Drama drama, int index, String boardId) async {
     final store = widget.store;
     if (store.isIncognito(drama.source)) {
       ScaffoldMessenger.of(
@@ -573,47 +608,193 @@ class _RankingsPageState extends State<RankingsPage> {
     }
     if (!mounted) return;
     setState(() {});
+    // 预约还焦不跳页首：权限弹窗/账本写入后焦点若悬空，
+    // 落回发起时榜的本行预约钮（已预约保持可聚焦），不回
+    // 返回钮；boardId 发起时捕获，等待期切榜不串到新榜行。
+    rescueZoneFocus(
+      context,
+      pageHadFocus: _pageHadFocus,
+      target: () => _pool.node('rank|trailing|$boardId|$index'),
+    );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已预约「{0}」，上线后会提醒你', [drama.title]))),
     );
   }
 
-  /// 正文上边缘出口：回顶栏（左胶囊回返回钮、右胶囊回
-  /// 刷新钮，几何最近），顶栏再下键回正文走全局遍历。
-  void _exitUp() {
-    FocusManager.instance.primaryFocus?.focusInDirection(TraversalDirection.up);
+  int get _boardIndex {
+    final group = _group;
+    final board = _board;
+    if (group == null || board == null) return 0;
+    final index = group.boards.indexWhere((b) => b.id == board.id);
+    return index < 0 ? 0 : index;
   }
 
-  /// TV/pad 遥控方向键只在正文子树内逐格走（胶囊行/榜单
-  /// 行/预约钮同一区，懒列表下键先滚再找由 remotePageKey
-  /// 提供），候选不串顶栏、壳层侧栏与相邻 tab；左边缘
-  /// ignored 交壳层。手机/PC 窗口不接，行为不变。
-  /// pageContext 传正文锚点元素：它是正文全部焦点节点
-  /// 的祖先，顶栏节点不在其子树内（同设置详情收窄
-  /// scope 口径）；锚点未挂载时退回 build context。
-  Widget _remoteWrap(BuildContext context, Widget child) => KeyedSubtree(
-    key: _bodyKey,
-    child: Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: (_, event) {
-        final form = AppScope.formFactorOf(context);
-        return form == FormFactor.television || form == FormFactor.pad
-            ? remotePageKey(
-                _bodyKey.currentContext ?? context,
-                event,
-                onUpEdge: _exitUp,
-              )
-            : KeyEventResult.ignored;
-      },
-      child: child,
-    ),
+  /// 状态钮键带榜 id：pad 分页邻榜状态页并存不共用节点。
+  String get _retryKey => 'rank|retry|${_board?.id ?? 'page'}';
+
+  int get _itemCount {
+    final board = _board;
+    if (board == null) return 0;
+    return _pages[board.id]?.items.length ?? 0;
+  }
+
+  /// 段表落焦：屏外行先按行高估算滚向目标再重试落焦，
+  /// 落不成回当前格，不吞键装死。
+  void _go(String key, FocusNode? current, {int? listIndex}) {
+    zoneFocus(
+      _pool.node(key),
+      scrollIntoView: listIndex == null
+          ? null
+          : () {
+              final board = _board;
+              final scroll = board == null ? null : _boardScrolls[board.id];
+              if (scroll == null || !scroll.hasClients) return;
+              final rowHeight =
+                  AppScope.of(context).television ? 148.0 : 124.0;
+              final target = (listIndex * rowHeight).clamp(
+                scroll.position.minScrollExtent,
+                scroll.position.maxScrollExtent,
+              );
+              scroll.jumpTo(target);
+            },
+      fallback: current == null ? null : () => revealFocus(current),
+    );
+  }
+
+  /// 顶栏下键落点：内容组选中胶囊 → 榜单选中胶囊 →
+  /// 状态重试钮；都没有停住。
+  String? get _belowHeaderKey {
+    if (_groups.length > 1) return 'rank|group|$_groupIndex';
+    if (_board != null) return 'rank|board|$_boardIndex';
+    if (focusNodeAttached(_pool.existing(_retryKey))) return _retryKey;
+    return null;
+  }
+
+  /// 榜单胶囊下键落点：首行 → 状态重试钮 → 停住（空榜）。
+  String? get _listEntryKey {
+    if (_itemCount > 0) return 'rank|row|${_board!.id}|0';
+    if (focusNodeAttached(_pool.existing(_retryKey))) return _retryKey;
+    return null;
+  }
+
+  void _exitLeft() {
+    // pad 侧栏常驻：左边缘回侧栏；TV 本页整屏覆盖壳层，
+    // 左边缘停住，返回走返回钮/返回键，不串被盖住的侧栏。
+    if (AppScope.formFactorOf(context) == FormFactor.pad) {
+      AppShellState.of(context)?.focusSideHome();
+    }
+  }
+
+  /// TV/pad 显式段表方向键（见 _pool 注释）。手机/PC 不接；
+  /// 弹窗/详情盖住时让位；焦点悬空时第一下落返回钮入口。
+  KeyEventResult _onRemoteKey(KeyEvent event) {
+    if (event is KeyUpEvent || !_remote) return KeyEventResult.ignored;
+    final direction = arrowDirectionOf(event);
+    if (direction == null || textFieldKeepsKey(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    if (pageRouteCovered(context)) return KeyEventResult.ignored;
+    final current = zoneCurrentNode((node) => _pool.keyOf(node) != null);
+    if (current == null) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary == null || primary is FocusScopeNode) {
+        _go('rank|back', null);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    final key = _pool.keyOf(current)!;
+    final parts = key.split('|');
+    final zone = parts[1];
+    final index = int.tryParse(parts.last) ?? 0;
+    void go(String? target, {int? listIndex}) {
+      if (target != null) _go(target, current, listIndex: listIndex);
+    }
+
+    switch (zone) {
+      case 'back':
+        if (direction == TraversalDirection.right) go('rank|refresh');
+        if (direction == TraversalDirection.down) go(_belowHeaderKey);
+      case 'refresh':
+        if (direction == TraversalDirection.left) go('rank|back');
+        if (direction == TraversalDirection.down) go(_belowHeaderKey);
+      case 'group':
+        if (direction == TraversalDirection.left) {
+          index > 0 ? go('rank|group|${index - 1}') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (index + 1 < _groups.length) go('rank|group|${index + 1}');
+        } else if (direction == TraversalDirection.up) {
+          go('rank|back');
+        } else {
+          go('rank|board|$_boardIndex');
+        }
+      case 'board':
+        final count = _group?.boards.length ?? 0;
+        if (direction == TraversalDirection.left) {
+          index > 0 ? go('rank|board|${index - 1}') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (index + 1 < count) go('rank|board|${index + 1}');
+        } else if (direction == TraversalDirection.up) {
+          go(_groups.length > 1 ? 'rank|group|$_groupIndex' : 'rank|back');
+        } else {
+          go(_listEntryKey, listIndex: _itemCount > 0 ? 0 : null);
+        }
+      case 'row' || 'trailing':
+        final trailing = zone == 'trailing';
+        if (direction == TraversalDirection.left) {
+          trailing ? go('rank|row|${_board!.id}|$index') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (!trailing) go('rank|trailing|${_board!.id}|$index', listIndex: index);
+        } else if (direction == TraversalDirection.up) {
+          if (index > 0) {
+            go(
+              'rank|${trailing ? 'trailing' : 'row'}|${_board!.id}|${index - 1}',
+              listIndex: index - 1,
+            );
+          } else {
+            go('rank|board|$_boardIndex');
+          }
+        } else {
+          if (index + 1 < _itemCount) {
+            go(
+              'rank|${trailing ? 'trailing' : 'row'}|${_board!.id}|${index + 1}',
+              listIndex: index + 1,
+            );
+          }
+        }
+      case 'retry':
+        if (direction == TraversalDirection.up) {
+          go(_board != null ? 'rank|board|$_boardIndex' : 'rank|back');
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+    }
+    return KeyEventResult.handled;
+  }
+
+  Widget _remoteWrap(Widget child) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (_, event) => _onRemoteKey(event),
+    child: child,
   );
 
   @override
   Widget build(BuildContext context) {
     final inset = V3.pageInset(AppScope.formFactorOf(context));
-    return Scaffold(
+    // 异步换批/预约/弹窗返回后焦点悬空自救：落回上次落点，
+    // 上次落点已被换批拆掉则落返回钮入口，不跳页首乱跑。
+    if (_remote) {
+      rescueZoneFocus(
+        context,
+        pageHadFocus: _pageHadFocus,
+        target: () => focusNodeAttached(_lastFocusNode)
+            ? _lastFocusNode
+            : _pool.node(_listEntryKey ?? _belowHeaderKey ?? 'rank|back'),
+        deferred: true,
+      );
+    }
+    return _remoteWrap(Scaffold(
       backgroundColor: V3.bgPrimary,
       body: SafeArea(
         child: Column(
@@ -626,6 +807,7 @@ class _RankingsPageState extends State<RankingsPage> {
                   _CircleButton(
                     icon: Icons.arrow_back_rounded,
                     tooltip: tr('返回'),
+                    focusNode: _pool.node('rank|back'),
                     // TV 从左栏进来要有初始焦点，否则遥控第一下无落点。
                     autofocus: AppScope.of(context).television,
                     onTap: () => Navigator.of(context).maybePop(),
@@ -644,18 +826,24 @@ class _RankingsPageState extends State<RankingsPage> {
                   _CircleButton(
                     icon: Icons.refresh_rounded,
                     tooltip: tr('刷新'),
-                    onTap: _busy ? null : () => unawaited(_load(force: true)),
+                    focusNode: _pool.node('rank|refresh'),
+                    // busy 不禁用：禁用正聚焦的刷新钮会掉焦；
+                    // 在途连按只拦动作、弱化配色（同预约钮口径）。
+                    dimmed: _busy,
+                    onTap: () {
+                      if (!_busy) unawaited(_load(force: true));
+                    },
                   ),
                 ],
               ),
             ),
             if (_busy && _groups.isNotEmpty)
               const LinearProgressIndicator(minHeight: 2),
-            Expanded(child: _remoteWrap(context, _body(inset))),
+            Expanded(child: _body(inset)),
           ],
         ),
       ),
-    );
+    ));
   }
 
   Widget _body(double inset) {
@@ -667,6 +855,7 @@ class _RankingsPageState extends State<RankingsPage> {
         icon: Icons.leaderboard_outlined,
         action: tr('重试'),
         autofocus: AppScope.of(context).television,
+        actionFocusNode: _pool.node(_retryKey),
         onAction: () => unawaited(_load(force: true)),
       );
     }
@@ -740,6 +929,10 @@ class _RankingsPageState extends State<RankingsPage> {
         title: tr('当前站源没有排行榜'),
         message: tr('换个有榜单的站源再看'),
         icon: Icons.leaderboard_outlined,
+        // 遥控空态落点：刷新钮可达，上键回返回钮；手机/PC 不加钮。
+        action: _remote ? tr('刷新') : null,
+        actionFocusNode: _pool.node(_retryKey),
+        onAction: () => unawaited(_load(force: true)),
       );
     }
     final page = _pages[board.id];
@@ -768,6 +961,10 @@ class _RankingsPageState extends State<RankingsPage> {
             ],
             selected: _groupIndex,
             strong: true,
+            focusNodes: [
+              for (var i = 0; i < _groups.length; i++)
+                _pool.node('rank|group|$i'),
+            ],
             onTap: _selectGroup,
           ),
         _BoardChipRow(
@@ -777,6 +974,10 @@ class _RankingsPageState extends State<RankingsPage> {
               rankingBoardDisplayName(b, _pages[b.id]),
           ],
           selected: boardIndex < 0 ? 0 : boardIndex,
+          focusNodes: [
+            for (var i = 0; i < group.boards.length; i++)
+              _pool.node('rank|board|$i'),
+          ],
           onTap: (index) => _selectBoardIndex(index, group.boards),
         ),
         _basisLine(board, page, inset),
@@ -828,12 +1029,17 @@ class _RankingsPageState extends State<RankingsPage> {
           icon: Icons.leaderboard_outlined,
           action: tr('重试'),
           autofocus: AppScope.of(context).television,
+          actionFocusNode: _pool.node('rank|retry|${board.id}'),
           onAction: () => unawaited(_loadBoard(board, force: true)),
         );
       }
       return StatusView(
         title: tr('这个榜单还没有内容'),
         icon: Icons.leaderboard_outlined,
+        // 空榜遥控落点同无榜：刷新可达、上键回选中榜胶囊。
+        action: _remote ? tr('刷新') : null,
+        actionFocusNode: _pool.node('rank|retry|${board.id}'),
+        onAction: () => unawaited(_loadBoard(board, force: true)),
       );
     }
     return RefreshIndicator(
@@ -856,16 +1062,18 @@ class _RankingsPageState extends State<RankingsPage> {
             final remote =
                 form == FormFactor.pad || form == FormFactor.television;
             return _RankRow(
+              rowFocusNode: _pool.node('rank|row|${board.id}|$i'),
+              trailingFocusNode: _pool.node('rank|trailing|${board.id}|$i'),
               item: item,
               repository: _repository,
               television: AppScope.of(context).television,
               upcoming: upcoming,
               reserved: upcoming && _book.isReserved(item.drama.id),
               onTap: () => upcoming
-                  ? unawaited(_reserve(item.drama))
+                  ? unawaited(_reserve(item.drama, i, board.id))
                   : _open(item.drama),
               onReserve: upcoming
-                  ? () => unawaited(_reserve(item.drama))
+                  ? () => unawaited(_reserve(item.drama, i, board.id))
                   : null,
               // 非预约行 pad/TV 行尾快速追剧；预约行已有预约钮
               // 不重复，手机/PC 不加钮。
@@ -894,6 +1102,7 @@ class _BoardChipRow extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.strong = false,
+    this.focusNodes,
   });
   final double inset;
   final List<String> labels;
@@ -901,9 +1110,14 @@ class _BoardChipRow extends StatelessWidget {
   final bool strong;
   final ValueChanged<int> onTap;
 
+  /// 段表登记的胶囊节点（与 labels 一一对应）；不传自带节点。
+  final List<FocusNode>? focusNodes;
+
   @override
   Widget build(BuildContext context) {
     final television = AppScope.of(context).television;
+    final form = AppScope.formFactorOf(context);
+    final remote = form == FormFactor.television || form == FormFactor.pad;
     return SizedBox(
       height: (television ? V3.chipRowHeightTv : V3.chipRowHeight) + 12,
       child: CapsuleScrollRow(
@@ -920,6 +1134,12 @@ class _BoardChipRow extends StatelessWidget {
                 selected: i == selected,
                 strong: strong,
                 television: television,
+                focusNode: focusNodes?[i],
+                // 遥控焦点落胶囊即选中（同 TvTabRow 口径），
+                // 焦点与选中不脱节；同值守卫防重复触发加载。
+                onFocusSelect: remote && i != selected
+                    ? () => onTap(i)
+                    : null,
                 onTap: () => onTap(i),
               ),
             ),
@@ -935,29 +1155,43 @@ class _CircleButton extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.autofocus = false,
+    this.focusNode,
+    this.dimmed = false,
   });
   final IconData icon;
   final String tooltip;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
   final bool autofocus;
+  final FocusNode? focusNode;
+
+  /// busy 弱化但不禁用（禁用正聚焦钮会掉焦）。
+  final bool dimmed;
 
   @override
   Widget build(BuildContext context) => Tooltip(
     message: tooltip,
-    child: Material(
-      color: V3.circleButton,
-      shape: const CircleBorder(side: BorderSide(color: V3.glassCardBorder)),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        autofocus: autofocus,
-        onTap: onTap,
-        child: SizedBox(
-          width: V3.headerCircleSize,
-          height: V3.headerCircleSize,
-          child: Icon(
-            icon,
-            color: onTap == null ? V3.textSecondary : V3.textPrimary,
-            size: 18,
+    // 白色细边焦点环（此前圆钮只有默认高亮、无细边）。
+    child: FocusRing(
+      radius: 999,
+      child: Material(
+        color: V3.circleButton,
+        shape: const CircleBorder(
+          side: BorderSide(color: V3.glassCardBorder),
+        ),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          autofocus: autofocus,
+          focusNode: focusNode,
+          focusColor: Colors.transparent,
+          onTap: onTap,
+          child: SizedBox(
+            width: V3.headerCircleSize,
+            height: V3.headerCircleSize,
+            child: Icon(
+              icon,
+              color: dimmed ? V3.textSecondary : V3.textPrimary,
+              size: 18,
+            ),
           ),
         ),
       ),
@@ -972,10 +1206,16 @@ class _BoardChip extends StatelessWidget {
     required this.onTap,
     this.strong = false,
     this.television = false,
+    this.focusNode,
+    this.onFocusSelect,
   });
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final FocusNode? focusNode;
+
+  /// 遥控落焦即选中回调（已选中/非遥控时为 null）。
+  final VoidCallback? onFocusSelect;
 
   /// 第一排内容组字重更强，与第二排榜单分层，选中态同款白胶囊。
   final bool strong;
@@ -987,6 +1227,11 @@ class _BoardChip extends StatelessWidget {
     borderRadius: BorderRadius.circular(V3.radiusPill),
     child: InkWell(
       borderRadius: BorderRadius.circular(V3.radiusPill),
+      focusNode: focusNode,
+      focusColor: Colors.transparent,
+      onFocusChange: (focused) {
+        if (focused) onFocusSelect?.call();
+      },
       onTap: onTap,
       child: Container(
         height: television ? V3.chipHeightTv : V3.chipHeight,
@@ -1015,6 +1260,8 @@ class _BoardChip extends StatelessWidget {
 
 class _RankRow extends StatefulWidget {
   const _RankRow({
+    this.rowFocusNode,
+    this.trailingFocusNode,
     required this.item,
     required this.repository,
     required this.onTap,
@@ -1026,6 +1273,10 @@ class _RankRow extends StatefulWidget {
     this.onFollow,
   });
   final RankingItem item;
+
+  /// 段表登记节点（页面节点池持有，行重建/换批不丢落点）。
+  final FocusNode? rowFocusNode;
+  final FocusNode? trailingFocusNode;
   final AppRepository repository;
   final bool television;
   final VoidCallback onTap;
@@ -1042,19 +1293,22 @@ class _RankRow extends StatefulWidget {
 }
 
 class _RankRowState extends State<_RankRow> {
-  final _rowFocus = FocusNode(debugLabel: 'rank-row');
-  final _trailingFocus = FocusNode(debugLabel: 'rank-trailing');
+  // 外部段表节点由页面池持有不释放；未传时自建自释放。
+  late final _ownRowFocus = FocusNode(debugLabel: 'rank-row');
+  late final _ownTrailingFocus = FocusNode(debugLabel: 'rank-trailing');
+  FocusNode get _rowFocus => widget.rowFocusNode ?? _ownRowFocus;
+  FocusNode get _trailingFocus => widget.trailingFocusNode ?? _ownTrailingFocus;
 
   @override
   void dispose() {
-    _rowFocus.dispose();
-    _trailingFocus.dispose();
+    if (widget.rowFocusNode == null) _ownRowFocus.dispose();
+    if (widget.trailingFocusNode == null) _ownTrailingFocus.dispose();
     super.dispose();
   }
 
   /// 行尾钮（追剧/预约）在整行矩形内，几何遍历会排除
   /// 内嵌候选、右键落不到——显式段表：行右键进钮、钮
-  /// 左键回行；钮上下冒泡页面 remotePageKey 走行列。
+  /// 左键回行；钮上下冒泡页面段表走同列。
   /// 已预约钮保持可聚焦（只拦重复动作），右键照常进钮、
   /// 左键回行，不让预约成功把焦点悬空（P1）。
   KeyEventResult _onKey(KeyEvent event) {

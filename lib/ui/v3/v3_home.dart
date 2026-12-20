@@ -72,6 +72,17 @@ class V3HomeState extends State<V3Home> {
   final _headerRanking = FocusNode(debugLabel: 'home-ranking');
   final _heroPlay = FocusNode(debugLabel: 'home-hero-play');
   final _gridFirstFocus = FocusNode(debugLabel: 'home-grid-first');
+
+  /// 栅格页脚重试落点（加载更多失败）：末行下键进它、
+  /// 上键回原末行格，与分类页同口径；此前首页无页脚，
+  /// 加载更多失败后六键无重试入口。
+  final _footerRetryFocus = FocusNode(debugLabel: 'home-footer-retry');
+  final _gridHandle = DramaGridFocusHandle();
+  int _footerReturnIndex = 0;
+
+  /// 分类 OK 待落首图：切分类数据未到时先记下，栅格出
+  /// 内容且焦点仍在分类行/悬空才落首图，不事后抢焦。
+  bool _pendingGridFirst = false;
   final _heroFavorite = FocusNode(debugLabel: 'home-hero-favorite');
   final _categoryFocus = <String, FocusNode>{};
   FocusNode _categoryNode(String id) => _categoryFocus.putIfAbsent(
@@ -191,6 +202,7 @@ class V3HomeState extends State<V3Home> {
       _heroPlay,
       _heroFavorite,
       _gridFirstFocus,
+      _footerRetryFocus,
       ..._categoryFocus.values,
       ..._railTitleFocus.values,
       ..._railActionFocus.values,
@@ -227,6 +239,43 @@ class V3HomeState extends State<V3Home> {
       return true;
     }
     return false;
+  }
+
+  /// 分类胶囊 OK（遥控）：原地切分类后落栅格第一张图
+  /// （与分类页 OK 同口径）；数据未到先记待落，空/错态
+  /// 落重试钮（共用 home-grid-first 节点）。
+  void _categoryOk(CatalogCategory tab) {
+    _lastCategoryId = tab.id;
+    _explore.select(tab.id);
+    _pendingGridFirst = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pendingGridFirst) return;
+      if (focusNodeAttached(_gridFirstFocus)) {
+        _pendingGridFirst = false;
+        revealFocus(_gridFirstFocus);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// 栅格末行下键：页脚 error 态落重试钮（未构建先滚
+  /// 页脚出来再落焦，落不成回原格）；无 error 原地停。
+  bool _footerDown(int index) {
+    final feed = _explore.feed;
+    if (feed == null || feed.error.isEmpty || feed.loadingMore) {
+      return false;
+    }
+    _footerReturnIndex = index;
+    if (focusNodeAttached(_footerRetryFocus)) {
+      revealFocus(_footerRetryFocus);
+    } else {
+      ensureFocus(
+        _footerRetryFocus,
+        scrollIntoView: () => _gridHandle.scrollGrid(1),
+        fallback: () => _gridHandle.focusIndex(index),
+      );
+    }
+    return true;
   }
 
   Future<void> _refreshAll() async {
@@ -780,9 +829,24 @@ class V3HomeState extends State<V3Home> {
       }
       return KeyEventResult.handled;
     }
+    // 空/错态重试钮（共用栅格首图节点）：栅格有内容时
+    // 首图方向键由栅格 handler 先接、不到这里；到这里
+    // 说明是重试钮，上键回分类行、左键回侧栏、其余停住。
+    if (primary == _gridFirstFocus) {
+      if (up) {
+        final category = _categoryEntry;
+        if (category != null) revealFocus(category);
+      } else if (left) {
+        exitLeft();
+      }
+      return KeyEventResult.handled;
+    }
     final categoryAt = categories.indexOf(primary);
     if (categoryAt >= 0) {
       _lastCategoryId = categoryPairs[categoryAt].$1.id;
+      // 左右移分类是浏览切换，作废 OK 的待落首图，
+      // 数据晚到不把焦点从胶囊抢进栅格。
+      if (left || right) _pendingGridFirst = false;
       // 胶囊左右移动即原地切换栅格分类（糖葫芦口径），
       // 不再 OK 跳分类页；目标分类在移动后选中。
       if ((right && categoryAt + 1 < categories.length) ||
@@ -1084,6 +1148,24 @@ class V3HomeState extends State<V3Home> {
         ).take(12).toList();
 
         final remote = form == FormFactor.pad || form == FormFactor.television;
+        // 分类 OK 待落首图：栅格出内容后落首图；等待期间
+        // 焦点已移去顶栏/侧栏等别的区就不事后抢焦。
+        if (_pendingGridFirst &&
+            _explore.feed != null &&
+            !_explore.feed!.loading) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_pendingGridFirst) return;
+            _pendingGridFirst = false;
+            final primary = FocusManager.instance.primaryFocus;
+            final onCategory =
+                primary != null && _categoryFocus.values.contains(primary);
+            if ((primary == null || primary is FocusScopeNode || onCategory) &&
+                focusNodeAttached(_gridFirstFocus)) {
+              revealFocus(_gridFirstFocus);
+            }
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
+        }
         // 焦点分区按视觉顺序登记，与下方 slivers 一一对应：
         // 平板继续观看在热门前，电视继续观看在推荐后。
         _RailFocusGroup railGroup(
@@ -1123,26 +1205,30 @@ class V3HomeState extends State<V3Home> {
             );
           }
         }
-        _focusRails = [
-          if (form != FormFactor.television && history.isNotEmpty)
-            continueGroup,
-          if (!remote && rankItems.isNotEmpty && _rankTab != null)
-            railGroup('home:rank:${_rankTab!.id}', rankItems),
-          ...sectionGroups,
-          if (!remote && recommend.isNotEmpty)
-            railGroup(
-              'home:recommend:${source.id}',
-              recommend,
-              action: recommendAll.length > recommend.length,
-            ),
-          if (form == FormFactor.television && history.isNotEmpty)
-            continueGroup,
-          if (!remote && _tmdbTrends.isNotEmpty)
-            railGroup('home:tmdb', [
-              for (final trend in _tmdbTrends) trend.toDrama(),
-            ], title: false),
-          if (favorites.isNotEmpty) railGroup('home:favorites', favorites),
-        ];
+        // 遥控形态（TV/平板）首页是分类胶囊+单栅格，板块
+        // 横滑带不渲染（继续观看/追剧在「我的」，热门走顶栏
+        // 排行榜，分类板块走胶囊切换）：不登记未渲染的分区，
+        // 免得段表指向不在树上的标题/卡片节点吞键装死。
+        _focusRails = remote
+            ? const []
+            : [
+                if (history.isNotEmpty) continueGroup,
+                if (rankItems.isNotEmpty && _rankTab != null)
+                  railGroup('home:rank:${_rankTab!.id}', rankItems),
+                ...sectionGroups,
+                if (recommend.isNotEmpty)
+                  railGroup(
+                    'home:recommend:${source.id}',
+                    recommend,
+                    action: recommendAll.length > recommend.length,
+                  ),
+                if (_tmdbTrends.isNotEmpty)
+                  railGroup('home:tmdb', [
+                    for (final trend in _tmdbTrends) trend.toDrama(),
+                  ], title: false),
+                if (favorites.isNotEmpty)
+                  railGroup('home:favorites', favorites),
+              ];
 
         final homeScaffold = Scaffold(
           backgroundColor: V3.bgPrimary,
@@ -1264,12 +1350,7 @@ class V3HomeState extends State<V3Home> {
                             tabs: _categoryTabs,
                             inset: inset,
                             nodeOf: remote ? _categoryNode : null,
-                            onTap: remote
-                                ? (tab) {
-                                    _lastCategoryId = tab.id;
-                                    _explore.select(tab.id);
-                                  }
-                                : _openCategory,
+                            onTap: remote ? _categoryOk : _openCategory,
                             selectedId: remote ? _explore.tab.id : null,
                           ),
                         ),
@@ -1285,10 +1366,7 @@ class V3HomeState extends State<V3Home> {
                             television: true,
                             nodeOf: _categoryNode,
                             selectedId: _explore.tab.id,
-                            onTap: (tab) {
-                              _lastCategoryId = tab.id;
-                              _explore.select(tab.id);
-                            },
+                            onTap: _categoryOk,
                           ),
                         ),
                       ),
@@ -1305,11 +1383,37 @@ class V3HomeState extends State<V3Home> {
                                         ? const CircularProgressIndicator(
                                             color: Colors.white,
                                           )
-                                        : Text(
-                                            tr('这里还没有剧'),
-                                            style: const TextStyle(
-                                              color: Colors.white70,
-                                            ),
+                                        // 空/错态给六键落点：重试钮
+                                        // 共用栅格首图节点，分类下键
+                                        // 进它、上键回分类行；此前只有
+                                        // 一行文字，失败后遥控无重试入口。
+                                        : Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                (_explore.feed?.error ?? '')
+                                                        .isEmpty
+                                                    ? tr('这里还没有剧')
+                                                    : tr('暂时无法加载'),
+                                                style: const TextStyle(
+                                                  color: Colors.white70,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 16),
+                                              FilledButton(
+                                                focusNode: _gridFirstFocus,
+                                                onPressed: () {
+                                                  // 重试后按钮被转圈
+                                                  // 替换丢焦：记待落，
+                                                  // 加载完回重试/首图。
+                                                  _pendingGridFirst = true;
+                                                  _explore.feed?.reload(
+                                                    force: true,
+                                                  );
+                                                },
+                                                child: Text(tr('重试')),
+                                              ),
+                                            ],
                                           ),
                                   ),
                                 ),
@@ -1333,7 +1437,24 @@ class V3HomeState extends State<V3Home> {
                                 },
                                 onLeftEdge: () =>
                                     AppShellState.of(context)?.focusSideHome(),
+                                onDownEdge: _footerDown,
+                                focusHandle: _gridHandle,
                               ),
+                      ),
+                    // 栅格页脚：加载更多转圈/error 重试/到底提示，
+                    // 末行下键落重试、上键回原末行格（FeedFooter
+                    // 自带 error 消失还焦），六键闭环不缺口。
+                    if (remote && _explore.feed != null)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
+                        sliver: SliverToBoxAdapter(
+                          child: FeedFooter(
+                            feed: _explore.feed!,
+                            retryFocusNode: _footerRetryFocus,
+                            onRetryUp: () =>
+                                _gridHandle.focusIndex(_footerReturnIndex),
+                          ),
+                        ),
                       ),
                     if (!remote &&
                         form != FormFactor.television &&

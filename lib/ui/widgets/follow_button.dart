@@ -225,6 +225,7 @@ class FollowIcon extends StatelessWidget {
     required this.activeColor,
     this.size = 24,
     this.extent = 48,
+    this.focusNode,
   });
   final LocalStore store;
   final Drama drama;
@@ -232,6 +233,7 @@ class FollowIcon extends StatelessWidget {
   final Color activeColor;
   final double size;
   final double extent;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -244,6 +246,7 @@ class FollowIcon extends StatelessWidget {
         excludeSemantics: true,
         child: IconButton(
           key: const ValueKey('follow-toggle'),
+          focusNode: focusNode,
           onPressed: () => _toggle(context, store, drama),
           style: IconButton.styleFrom(fixedSize: Size.square(extent)),
           icon: ToggleIconSwitcher(

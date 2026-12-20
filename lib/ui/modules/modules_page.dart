@@ -29,6 +29,7 @@ import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/tv_focus_sections.dart';
 
 class ModulesPage extends StatefulWidget {
   const ModulesPage({super.key, required this.store});
@@ -2146,13 +2147,23 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   KeyEventResult _onDetailKey(KeyEvent event) {
-    // 详情四方向显式在本区内逐格走（240 放宽/先滚再找），
-    // 候选收窄详情 scope 不串分组列，左边缘回分组。
-    return remotePageKey(
-      _detailScope.context ?? context,
+    // 显式分区：详情头行（对比/刷新）→ 当前签内容逐行
+    // （运行时/已安装/影视配置/热加载各行控件），行内逐格、
+    // 上下相邻行最近列，左边缘回分组列；表外焦点回落
+    // remotePageKey 先滚再找，不串分组列。
+    final detailContext = _detailScope.context ?? context;
+    final result = tvSectionKey(
+      detailContext,
       event,
       onLeftEdge: () => focusSync(_groupFocus[_tabs.index]),
     );
+    return result == KeyEventResult.ignored
+        ? remotePageKey(
+            detailContext,
+            event,
+            onLeftEdge: () => focusSync(_groupFocus[_tabs.index]),
+          )
+        : result;
   }
 
   Widget _groupList() => Column(
@@ -2771,6 +2782,12 @@ class _FullTextDialogState extends State<_FullTextDialog> {
       return KeyEventResult.ignored;
     }
     final position = _scroll.position;
+    // 滚到顶/底再按交回外层移焦到关闭钮，不吞键困死
+    // （296 P2 日志公告滚不到底同类）。
+    if (step < 0 && position.pixels <= 0) return KeyEventResult.ignored;
+    if (step > 0 && position.pixels >= position.maxScrollExtent - 1) {
+      return KeyEventResult.ignored;
+    }
     _scroll.animateTo(
       (position.pixels + step).clamp(0, position.maxScrollExtent),
       duration: const Duration(milliseconds: 150),
@@ -2792,6 +2809,15 @@ class _FullTextDialogState extends State<_FullTextDialog> {
         ),
       ),
     ),
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('关闭')),
+        ),
+      ),
+    ],
   );
 }
 
@@ -3196,6 +3222,9 @@ class _CompareDialogState extends State<_CompareDialog> {
         FocusRing(
           radius: 20,
           child: TextButton(
+            // 两计数都为零时下载钮不 autofocus，首焦给关闭，
+            // 不让弹窗打开焦点悬空（296 P2 弹窗首焦）。
+            autofocus: downloadCount == 0,
             onPressed: () => Navigator.pop(context),
             child: Text(tr('关闭')),
           ),

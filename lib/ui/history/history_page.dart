@@ -20,6 +20,7 @@ import '../widgets/page_header.dart';
 import '../widgets/search_field.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/status_view.dart';
+import '../widgets/tv_focus_sections.dart';
 import '../v3/v3_header.dart';
 import '../v3/v3_tokens.dart';
 
@@ -56,8 +57,12 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   final _query = TextEditingController();
   late final _firstPoster = widget.entryFocus ?? FocusNode();
   late final _ownsFirstPoster = widget.entryFocus == null;
-  final _editButton = FocusNode();
-  final _searchField = FocusNode();
+  final _editButton = FocusNode(debugLabel: 'history-edit');
+  final _clearButton = FocusNode(debugLabel: 'history-clear');
+  final _selectAllFocus = FocusNode(debugLabel: 'history-select-all');
+  final _deleteFocus = FocusNode(debugLabel: 'history-delete');
+  final _doneFocus = FocusNode(debugLabel: 'history-done');
+  final _searchField = FocusNode(debugLabel: 'history-search');
   // 每条记录一个稳定焦点节点（首项走 _firstPoster 壳层
   // 入口节点）：跨时段组落焦认显式目标节点，不靠
   // nextFocus traversal——下一组首项在懒 sliver 屏外
@@ -94,6 +99,10 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     _query.dispose();
     if (_ownsFirstPoster) _firstPoster.dispose();
     _editButton.dispose();
+    _clearButton.dispose();
+    _selectAllFocus.dispose();
+    _deleteFocus.dispose();
+    _doneFocus.dispose();
     _searchField.dispose();
     for (final node in _posterNodes.values) {
       node.dispose();
@@ -413,6 +422,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       tr('清空'),
       view.shown.isEmpty ? null : () => _remove(_ids(view), clear: true),
       icon: icons ? Icons.delete_outline_rounded : null,
+      focusNode: _clearButton,
     ),
   ];
 
@@ -422,6 +432,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     return _textButton(
       everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
+      focusNode: _selectAllFocus,
     );
   }
 
@@ -431,6 +442,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     return FocusRing(
       radius: 20,
       child: FilledButton.icon(
+        focusNode: _deleteFocus,
         style: FilledButton.styleFrom(
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
@@ -448,7 +460,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   List<Widget> _editActions(_View view, {bool done = true}) => [
     _selectAll(view),
     _deleteButton(view),
-    if (done) _textButton(tr('完成'), _finishEditing),
+    if (done) _textButton(tr('完成'), _finishEditing, focusNode: _doneFocus),
   ];
 
   Widget _title(_View view, double size) => Semantics(
@@ -784,12 +796,19 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     );
   }
 
+  // 显式分区：头行（搜索/编辑/清空或编辑动作）→ 时段
+  // 网格逐行；海报左右内层 _gridKey 显式逐格/跨组先接，
+  // 上下与头行走分区表，左边缘交壳层回侧栏。
+  KeyEventResult _sectionKey(BuildContext context, KeyEvent event) {
+    return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+  }
+
   Widget _wide(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
     onKeyEvent: (node, event) => AppScope.formFactorOf(context) ==
             FormFactor.pad
-        ? remotePageKey(context, event)
+        ? _sectionKey(context, event)
         : KeyEventResult.ignored,
     child: _wideBody(context, view),
   );
@@ -867,7 +886,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   Widget _television(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: (_, event) => remotePageKey(context, event),
+    onKeyEvent: (_, event) => _sectionKey(context, event),
     child: Scaffold(
     backgroundColor: _v3 ? V3.bgPrimary : null,
     body: SafeArea(

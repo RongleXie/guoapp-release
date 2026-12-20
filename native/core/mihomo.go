@@ -1214,6 +1214,15 @@ func (m *mihomoManager) saveLocalConfig(ctx context.Context, text string) error 
 	return m.activateConfig(ctx, backup, running, stoppedByUser, "本地配置已保存")
 }
 
+// subscriptionURLText 只供管理员编辑弹窗预填：状态接口仍只
+// 回主机名，完整地址不进状态/日志；读不回时弹窗恒空会让
+// 打开直接保存覆盖清空已有订阅。
+func (m *mihomoManager) subscriptionURLText() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.settings.SubscriptionURL
+}
+
 func (m *mihomoManager) localConfigText() string {
 	m.mu.Lock()
 	source := m.settings.ConfigSource

@@ -20,6 +20,7 @@ import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/page_header.dart';
+import '../widgets/tv_focus_sections.dart';
 import 'music_player_page.dart';
 
 /// 听歌页：搜索（歌曲/网易歌单）、本地歌单与收藏、落雪音源导入管理。
@@ -46,6 +47,13 @@ class _MusicPageState extends State<MusicPage>
   final _newPlaylistFocus = FocusNode(debugLabel: 'music-new-playlist');
   final _playlistFocus = RemovalFocus();
   final _scriptFocus = RemovalFocus();
+  final _tabFocus = [
+    for (var i = 0; i < 3; i++) FocusNode(debugLabel: 'music-tab-$i'),
+  ];
+  final _nodes = <String, FocusNode>{};
+
+  FocusNode _node(String id) =>
+      _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'music-$id'));
   var _lastTab = 0;
 
   bool get _remote {
@@ -87,6 +95,12 @@ class _MusicPageState extends State<MusicPage>
     _newPlaylistFocus.dispose();
     _playlistFocus.dispose();
     _scriptFocus.dispose();
+    for (final node in _tabFocus) {
+      node.dispose();
+    }
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -153,8 +167,13 @@ class _MusicPageState extends State<MusicPage>
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
-      onKeyEvent: (_, event) =>
-          remote ? remotePageKey(context, event) : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        if (!remote) return KeyEventResult.ignored;
+        // 显式分区：页签行 → 当前签内容逐行（搜索行/胶囊
+        // 行/歌曲行、歌单行、音源行）→ 迷你播放条行；
+        // 左边缘交外层回侧栏。
+        return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+      },
       child: Scaffold(
         backgroundColor: V3.bgPrimary,
         body: SafeArea(
@@ -164,25 +183,38 @@ class _MusicPageState extends State<MusicPage>
         builder: (context, _) => Column(
           children: [
             PageHeader(title: tr('听歌')),
-            TabBar(
-              controller: _tabs,
-              labelStyle: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
+            // 遥控页签行焦点落哪签切哪签；手机/PC TabBar 不动。
+            if (remote)
+              TvTabRow(
+                labels: [tr('搜索'), tr('歌单'), tr('音源')],
+                index: _tabs.index,
+                focusNodes: _tabFocus,
+                expand: true,
+                labelColor: V3.textPrimary,
+                unselectedColor: V3.textTertiary,
+                indicatorColor: V3.accentSolid,
+                onSelect: (index) => _tabs.index = index,
+              )
+            else
+              TabBar(
+                controller: _tabs,
+                labelStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+                unselectedLabelStyle: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+                labelColor: V3.textPrimary,
+                unselectedLabelColor: V3.textTertiary,
+                indicatorColor: V3.accentSolid,
+                tabs: [
+                  Tab(text: tr('搜索')),
+                  Tab(text: tr('歌单')),
+                  Tab(text: tr('音源')),
+                ],
               ),
-              unselectedLabelStyle: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-              ),
-              labelColor: V3.textPrimary,
-              unselectedLabelColor: V3.textTertiary,
-              indicatorColor: V3.accentSolid,
-              tabs: [
-                Tab(text: tr('搜索')),
-                Tab(text: tr('歌单')),
-                Tab(text: tr('音源')),
-              ],
-            ),
             Expanded(
               child: TabBarView(
                 controller: _tabs,
@@ -216,6 +248,7 @@ class _MusicPageState extends State<MusicPage>
   Widget _miniBar() {
     final song = _player.current!;
     return InkWell(
+      focusNode: _node('mini-bar'),
       onTap: () => openPage<void>(
         context,
         (_) => MusicPlayerPage(store: widget.store, music: _music),
@@ -261,6 +294,7 @@ class _MusicPageState extends State<MusicPage>
             // loading 期不把正聚焦的播放钮换成 spinner 拆焦：
             // 同一按钮换图标、busy 拦动作保焦（296 P1）。
             IconButton(
+              focusNode: _node('mini-play'),
               icon: _player.loading
                   ? const SizedBox(
                       width: 24,
@@ -279,6 +313,7 @@ class _MusicPageState extends State<MusicPage>
                   : () => unawaited(_player.toggle()),
             ),
             IconButton(
+              focusNode: _node('mini-next'),
               icon: const Icon(Icons.skip_next, color: V3.textSecondary),
               onPressed: () => unawaited(_player.next()),
             ),
@@ -336,6 +371,7 @@ class _MusicPageState extends State<MusicPage>
             const SizedBox(width: 8),
             // busy 保焦：搜索中禁用正聚焦的搜索钮会掉焦。
             BusyButton(
+              focusNode: _node('search-button'),
               busy: _searching,
               onPressed: () => unawaited(_search()),
               child: Text(_searching ? tr('搜索中') : tr('搜索')),
@@ -350,17 +386,20 @@ class _MusicPageState extends State<MusicPage>
           spacing: 8,
           children: [
             V3Chip(
+              focusNode: _node('chip-songs'),
               label: tr('歌曲'),
               selected: !_playlistMode,
               onTap: () => setState(() => _playlistMode = false),
             ),
             V3Chip(
+              focusNode: _node('chip-playlists'),
               label: tr('歌单'),
               selected: _playlistMode,
               onTap: () => setState(() => _playlistMode = true),
             ),
             const SizedBox(width: 8),
             V3Chip(
+              focusNode: _node('chip-all'),
               label: tr('全部'),
               selected: _platform.isEmpty,
               onTap: () => setState(() => _platform = ''),
@@ -368,6 +407,7 @@ class _MusicPageState extends State<MusicPage>
             for (final entry in musicPlatforms.entries)
               if (entry.key != 'mg')
                 V3Chip(
+                  focusNode: _node('chip-${entry.key}'),
                   label: entry.value,
                   selected: _platform == entry.key,
                   onTap: () => setState(() => _platform = entry.key),
@@ -404,6 +444,7 @@ class _MusicPageState extends State<MusicPage>
           final playlist = _remotePlaylists[index];
           return ListTile(
             key: ValueKey('remote-playlist-${playlist.source}-${playlist.id}'),
+            focusNode: _node('remote-${playlist.source}-${playlist.id}'),
             leading: _cover(playlist.cover, 48),
             title: Text(
               playlist.name,
@@ -480,6 +521,7 @@ class _MusicPageState extends State<MusicPage>
     final active = _player.current?.key == song.key;
     return ListTile(
       key: ValueKey('song-${song.key}'),
+      focusNode: _node('song-${song.key}'),
       leading: _cover(song.img, 48),
       title: Text(
         song.name,
@@ -501,7 +543,8 @@ class _MusicPageState extends State<MusicPage>
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(color: V3.textTertiary, fontSize: 12),
       ),
-      trailing: PopupMenuButton<String>(
+      trailing: TvPopupMenuButton<String>(
+        focusNode: _node('song-menu-${song.key}'),
         icon: const Icon(Icons.more_vert, color: V3.textTertiary),
         onSelected: (value) {
           if (value == 'favorite') {
@@ -624,8 +667,9 @@ class _MusicPageState extends State<MusicPage>
       ),
     );
     debounce?.cancel();
-    // 关弹窗时把最后输入 flush 落盘，不等防抖。
-    if (controller.text.trim().isNotEmpty) onChanged?.call(controller.text);
+    // 关弹窗时把最后输入 flush 落盘，不等防抖；清空也要
+    // 落盘（296 P2 清空输入无法保存清除），不只存非空。
+    onChanged?.call(controller.text);
     return result;
   }
 
@@ -667,6 +711,7 @@ class _MusicPageState extends State<MusicPage>
             style: const TextStyle(color: V3.textTertiary, fontSize: 12),
           ),
           trailing: IconButton(
+            focusNode: _node('playlist-delete-${playlist.id}'),
             icon: const Icon(Icons.delete_outline, color: V3.textTertiary),
             onPressed: () {
               final ids = [for (final item in _music.playlists) item.id];
@@ -732,6 +777,7 @@ class _MusicPageState extends State<MusicPage>
             ),
             Expanded(
               child: OutlinedButton.icon(
+                focusNode: _node('import-link'),
                 icon: const Icon(Icons.link),
                 label: Text(tr('链接导入')),
                 onPressed: admin ? () => unawaited(_importUrl()) : null,
@@ -739,6 +785,7 @@ class _MusicPageState extends State<MusicPage>
             ),
             Expanded(
               child: OutlinedButton.icon(
+                focusNode: _node('import-file'),
                 icon: const Icon(Icons.folder_open),
                 label: Text(tr('文件导入')),
                 onPressed: admin ? () => unawaited(_importFile()) : null,
@@ -763,7 +810,9 @@ class _MusicPageState extends State<MusicPage>
               Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: V3Chip(
-                  focusNode: index == 0 ? _qualityFocus : null,
+                  focusNode: index == 0
+                      ? _qualityFocus
+                      : _node('quality-$quality'),
                   label: quality,
                   selected: _music.quality == quality,
                   onTap: () => _music.setQuality(quality),
@@ -808,11 +857,13 @@ class _MusicPageState extends State<MusicPage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Switch(
+                    focusNode: _node('script-switch-${script.id}'),
                     value: script.enabled,
                     onChanged: (value) =>
                         _music.setScriptEnabled(script.id, value),
                   ),
                   IconButton(
+                    focusNode: _node('script-delete-${script.id}'),
                     icon: const Icon(
                       Icons.delete_outline,
                       color: V3.textTertiary,
@@ -973,6 +1024,8 @@ class _PlaylistSongsPage extends StatefulWidget {
 
 class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
   final _songFocus = RemovalFocus();
+  final _playAllFocus = FocusNode(debugLabel: 'music-play-all');
+  final _removeNodes = <String, FocusNode>{};
   final _emptyFocus = FocusNode(debugLabel: 'music-playlist-empty');
   final _saveFocus = FocusNode(debugLabel: 'music-playlist-save');
 
@@ -993,6 +1046,10 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
     _songFocus.dispose();
     _emptyFocus.dispose();
     _saveFocus.dispose();
+    _playAllFocus.dispose();
+    for (final node in _removeNodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -1003,8 +1060,11 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
-      onKeyEvent: (_, event) =>
-          remote ? remotePageKey(context, event) : KeyEventResult.ignored,
+      onKeyEvent: (_, event) {
+        if (!remote) return KeyEventResult.ignored;
+        // 显式分区：头行（保存/播放全部）→ 歌曲逐行。
+        return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+      },
       child: Scaffold(
         backgroundColor: V3.bgPrimary,
         body: SafeArea(
@@ -1026,6 +1086,7 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
                         ),
                       if (songs.isNotEmpty)
                         IconButton(
+                          focusNode: _playAllFocus,
                           icon: const Icon(Icons.play_arrow),
                           tooltip: tr('播放全部'),
                           onPressed: () =>
@@ -1096,6 +1157,13 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
                                 trailing: widget.playlistId == null
                                     ? null
                                     : IconButton(
+                                        focusNode: _removeNodes.putIfAbsent(
+                                          song.key,
+                                          () => FocusNode(
+                                            debugLabel:
+                                                'music-remove-${song.key}',
+                                          ),
+                                        ),
                                         icon: const Icon(
                                           Icons.remove_circle_outline,
                                           color: V3.textTertiary,

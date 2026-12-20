@@ -11,6 +11,7 @@ import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
+import '../widgets/tv_focus_sections.dart';
 import 'download_actions.dart';
 
 class DownloadPickerPage extends StatefulWidget {
@@ -52,6 +53,23 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
   Set<int> _downloading = const {};
   bool _marked = false;
   bool _submitting = false;
+  final _backFocus = FocusNode(debugLabel: 'picker-back');
+  final _selectAllFocus = FocusNode(debugLabel: 'picker-select-all');
+  final _invertFocus = FocusNode(debugLabel: 'picker-invert');
+  final _moreFocus = FocusNode(debugLabel: 'picker-more');
+  final _submitFocus = FocusNode(debugLabel: 'picker-submit');
+  final _qualityFocus = FocusNode(debugLabel: 'picker-quality');
+
+  @override
+  void dispose() {
+    _backFocus.dispose();
+    _selectAllFocus.dispose();
+    _invertFocus.dispose();
+    _moreFocus.dispose();
+    _submitFocus.dispose();
+    _qualityFocus.dispose();
+    super.dispose();
+  }
 
   List<Episode> get _episodes => widget.detail.episodes;
   bool get _v3 => widget.store.v3Ui;
@@ -115,8 +133,14 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     }
   }
 
-  Widget _textAction(String label, VoidCallback? onPressed) => TextButton(
-    onPressed: _submitting ? null : onPressed,
+  Widget _textAction(
+    String label,
+    VoidCallback? onPressed, {
+    FocusNode? focusNode,
+  }) => TextButton(
+    focusNode: focusNode,
+    // submitting 保焦拦动作，不禁用正聚焦钮。
+    onPressed: _submitting ? () {} : onPressed,
     style: TextButton.styleFrom(
       foregroundColor: _v3 ? V3.textPrimary : null,
       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -131,7 +155,8 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     listenable: widget.store,
     builder: (context, _) {
       final preferences = widget.store.downloadPreferences;
-      return PopupMenuButton<String>(
+      return TvPopupMenuButton<String>(
+        focusNode: _moreFocus,
         tooltip: tr('更多'),
         color: _v3 ? V3.bgCard : null,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -201,7 +226,8 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
       shape: const StadiumBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: _selected.isEmpty || _submitting ? null : _submit,
+        focusNode: _submitFocus,
+        onTap: _selected.isEmpty ? null : _submitting ? () {} : _submit,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           spacing: 8,
@@ -241,7 +267,8 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
   Widget _wideSubmitButton() => FocusRing(
     radius: 20,
     child: FilledButton.icon(
-      onPressed: _selected.isEmpty || _submitting ? null : _submit,
+      focusNode: _submitFocus,
+      onPressed: _selected.isEmpty ? null : _submitting ? () {} : _submit,
       icon: ToggleIconSwitcher(
         child: _submitting
             ? const SizedBox.square(
@@ -275,7 +302,8 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
             tr('画质'),
             style: const TextStyle(fontSize: 14, color: V3.textSecondary),
           ),
-          PopupMenuButton<int>(
+          TvPopupMenuButton<int>(
+            focusNode: _qualityFocus,
             tooltip: tr('画质'),
             color: V3.bgCard,
             shape: RoundedRectangleBorder(
@@ -384,7 +412,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
             color: V3.textPrimary,
           ),
         ),
-        if (_legend() case final legend?) legend,
+        ?_legend(),
       ],
     ),
   );
@@ -463,8 +491,16 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                         ),
                       ),
                     ),
-                    _textAction(tr('全选'), _selectAll),
-                    _textAction(tr('反选'), _invert),
+                    _textAction(
+                      tr('全选'),
+                      _selectAll,
+                      focusNode: _selectAllFocus,
+                    ),
+                    _textAction(
+                      tr('反选'),
+                      _invert,
+                      focusNode: _invertFocus,
+                    ),
                     _moreMenu(),
                   ],
                 ),
@@ -490,7 +526,24 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
         ),
       );
     }
-    return Scaffold(
+    final remote = form == FormFactor.television || form == FormFactor.pad;
+    // 显式分区：头行（返回/全选/反选/更多/加入下载）→
+    // 画质行 → 集格网格逐行（集格节点由 EpisodeGrid 自带，
+    // 行分区按布局收集）；此前 TV 无页键 handler、焦点悬空。
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (!remote) return KeyEventResult.ignored;
+        // 选集网格已勾选=selected：上下同列落，不被勾选格劫持。
+        return tvSectionPageKey(
+          context,
+          event,
+          leftEdgeIgnored: true,
+          selectedPriority: false,
+        );
+      },
+      child: Scaffold(
       body: SafeArea(
         bottom: false,
         child: Column(
@@ -503,7 +556,18 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                 child: Row(
                   spacing: 8,
                   children: [
-                    const BackButton(),
+                    if (remote)
+                      IconButton(
+                        focusNode: _backFocus,
+                        autofocus: true,
+                        tooltip: MaterialLocalizations.of(
+                          context,
+                        ).backButtonTooltip,
+                        onPressed: () => Navigator.maybePop(context),
+                        icon: Icon(Icons.adaptive.arrow_back),
+                      )
+                    else
+                      const BackButton(),
                     Expanded(
                       child: Semantics(
                         header: true,
@@ -518,8 +582,16 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                         ),
                       ),
                     ),
-                    _textAction(tr('全选'), _selectAll),
-                    _textAction(tr('反选'), _invert),
+                    _textAction(
+                      tr('全选'),
+                      _selectAll,
+                      focusNode: _selectAllFocus,
+                    ),
+                    _textAction(
+                      tr('反选'),
+                      _invert,
+                      focusNode: _invertFocus,
+                    ),
                     _moreMenu(),
                     _wideSubmitButton(),
                   ],
@@ -554,7 +626,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      if (_legend() case final legend?) legend,
+                      ?_legend(),
                     ],
                   ),
                 ),
@@ -562,6 +634,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

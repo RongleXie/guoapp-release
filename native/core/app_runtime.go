@@ -570,6 +570,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 			return nil, err
 		}
 		return engine.mihomo().status(ctx), nil
+	case "mihomoSubscriptionUrl":
+		return map[string]any{"text": engine.mihomo().subscriptionURLText()}, nil
 	case "mihomoLocalConfig":
 		return map[string]any{"text": engine.mihomo().localConfigText()}, nil
 	case "mihomoSaveLocalConfig":

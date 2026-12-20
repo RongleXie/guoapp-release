@@ -381,6 +381,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 闭环不困死）。
   void focusTopFunctional() {
     if (!_shellCurrent) return;
+    // 从内容上键进顶功能区：左端回侧栏当前 tab 钮。
+    _topOriginSide = _tabFocus[_tab.index];
     for (final node in _topNodes) {
       if (focusNodeAttached(node)) {
         node.requestFocus();
@@ -460,6 +462,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _topRankingFocus = FocusNode(debugLabel: 'top-ranking');
   final _topCalendarFocus = FocusNode(debugLabel: 'top-calendar');
   final _topSearchFocus = FocusNode(debugLabel: 'top-search');
+
+  /// 进顶功能区的来源侧栏钮：顶功能区左端原路回它，
+  /// 不跳当前 tab（从设置右键进站源、左键应回设置）。
+  FocusNode? _topOriginSide;
 
   /// 顶功能区钮序（左→右）：站源、排行榜、新剧日历、搜索。
   List<FocusNode> get _topNodes => [
@@ -888,6 +894,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (AppScope.of(context).television) {
       for (final node in _topNodes) {
         if (focusNodeAttached(node)) {
+          _topOriginSide = primary;
           node.requestFocus();
           return KeyEventResult.handled;
         }
@@ -930,8 +937,15 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         if (at > 0) {
           nodes[at - 1].requestFocus();
         } else {
+          // 左端原路回来源侧栏钮（动作项也算），来源已
+          // 卸载才回当前 tab 钮。
+          final origin = _topOriginSide;
           final current = _tabFocus[_tab.index];
-          if (focusNodeAttached(current)) current.requestFocus();
+          if (focusNodeAttached(origin)) {
+            origin!.requestFocus();
+          } else if (focusNodeAttached(current)) {
+            current.requestFocus();
+          }
         }
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowRight:
@@ -957,18 +971,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (primary == null || primary is FocusScopeNode) {
       return KeyEventResult.ignored;
     }
-    // 首页/分类页段表 handled 的左键不会冒泡到这里；我的页
-    // 左边缘 ignored 冒泡上来即页内无左移，TV 直接回侧栏
-    // 当前 tab 钮，不靠几何猜落点串顶功能区/动作项。
-    if (AppScope.of(context).television) {
-      _tabFocus[_tab.index].requestFocus();
-      return KeyEventResult.handled;
-    }
-    final moved = primary.focusInDirection(TraversalDirection.left);
-    final now = FocusManager.instance.primaryFocus;
-    if (!moved || _shellFocusNodes.contains(now)) {
-      _tabFocus[_tab.index].requestFocus();
-    }
+    // 首页/分类页段表 handled 的左键不会冒泡到这里；内容页
+    // 左边缘 ignored 冒泡上来即页内无左移，TV/pad 都直接回
+    // 侧栏当前 tab 钮，不靠几何猜落点斜跳其它行/串顶功能区
+    // （pad 此前 focusInDirection 落非壳层钮就停在斜跳落点）。
+    _tabFocus[_tab.index].requestFocus();
     return KeyEventResult.handled;
   }
 

@@ -19,6 +19,7 @@ import '../theme/motion.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
+import '../widgets/explicit_zone_focus.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/letter_keyboard.dart';
@@ -78,6 +79,57 @@ class _SearchPageState extends State<SearchPage> {
   late final _controller = TextEditingController(text: widget.query);
   final _focus = FocusNode();
 
+  /// 显式焦点段表（TV/pad）：左字母键盘（键位表）↔ 右列
+  /// 输入框 → 模式胶囊 → 正文区（联想/最近+热搜列表/
+  /// 聚合行列/本站网格/状态钮）。区内逐格、边缘走段表
+  /// 出口（键盘右边缘进正文、正文左边缘回键盘记忆格、
+  /// 网格首行上回模式胶囊），不再几何跨区。手机/PC 不接。
+  final _pool = FocusNodePool();
+  bool _pageHadFocus = false;
+  FocusNode? _lastFocusNode;
+  String? _lastZoneKey;
+  int _lastKeyIndex = 5;
+  final _suggestScroll = ScrollController();
+  final _recentScroll = ScrollController();
+
+  /// 空态热搜独立控制器：与最近区共用会在 FadeSwitcher
+  /// 过渡期（手机/PC）双挂同一 controller 双 client。
+  final _emptyHotScroll = ScrollController();
+  final _aggScroll = ScrollController();
+
+  /// 聚合 TV 分组展开态（组标题为键，首组默认展开）：
+  /// 自写组头行进段表，不用 ExpansionTile 的不可登记焦点。
+  final _aggExpanded = <String>{};
+  bool _aggExpandInit = false;
+
+  /// pad 聚合网格列数/条目数（builder 写入，段表判定用）。
+  int _aggGridColumns = 1;
+  int _aggGridCount = 0;
+  int _aggRailCount = 1;
+  int _aggRailSelected = 0;
+  int _aggGridMemory = 0;
+
+  void _focusChanged() {
+    final primary = FocusManager.instance.primaryFocus;
+    final nodeContext = primary?.context;
+    if (primary == null || primary is FocusScopeNode || nodeContext == null) {
+      return;
+    }
+    var inside = false;
+    nodeContext.visitAncestorElements((element) {
+      if (element == context) {
+        inside = true;
+        return false;
+      }
+      return true;
+    });
+    if (!inside) return;
+    _pageHadFocus = true;
+    _lastFocusNode = primary;
+    final key = _pool.keyOf(primary);
+    if (key != null) _lastZoneKey = key;
+  }
+
   /// 页脚重试钮 TV 六键链：网格末行下键落重试钮，
   /// 上键/ error 消失回原末行格（见 FeedFooter）。
   final _footerRetryFocus = FocusNode(debugLabel: 'search-footer-retry');
@@ -126,6 +178,12 @@ class _SearchPageState extends State<SearchPage> {
       widget.store.sources.where((site) => site.pagedSearch).length > 1;
 
   @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_focusChanged);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_ready) return;
@@ -160,15 +218,52 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(_repository.cancelSuggestions());
     _results?.dispose();
     unawaited(_aggSub?.cancel());
+    FocusManager.instance.removeListener(_focusChanged);
+    _pool.dispose();
+    _suggestScroll.dispose();
+    _recentScroll.dispose();
+    _emptyHotScroll.dispose();
+    _aggScroll.dispose();
     _controller.dispose();
     _focus.dispose();
     _footerRetryFocus.dispose();
     super.dispose();
   }
 
-  void _forget(String query) {
+  void _forget(String query, [int? index]) {
     unawaited(HapticFeedback.selectionClick());
-    unawaited(widget.store.forgetSearch(query).catchError((Object _) {}));
+    unawaited(
+      widget.store.forgetSearch(query).then((_) {
+        if (!mounted || index == null || !_isRemote(context)) return;
+        // 删除正聚焦的最近词：落同下标下一词/上一词/清空/
+        // 热搜首词，不悬空到 scope。
+        final recent = widget.store.recentSearches;
+        final target = recent.isNotEmpty
+            ? 'recent|${index.clamp(0, recent.length - 1)}'
+            : _hotWords.isNotEmpty
+            ? 'hot|0'
+            : null;
+        rescueZoneFocus(
+          context,
+          pageHadFocus: _pageHadFocus,
+          target: () => target == null ? _focus : _pool.node(target),
+        );
+      }).catchError((Object _) {}),
+    );
+  }
+
+  void _clearRecent() {
+    unawaited(
+      widget.store.clearRecentSearches().then((_) {
+        if (!mounted || !_isRemote(context)) return;
+        rescueZoneFocus(
+          context,
+          pageHadFocus: _pageHadFocus,
+          target: () =>
+              _hotWords.isNotEmpty ? _pool.node('hot|0') : _focus,
+        );
+      }).catchError((Object _) {}),
+    );
   }
 
   void _submit(String text) {
@@ -189,6 +284,9 @@ class _SearchPageState extends State<SearchPage> {
     _aggSub = null;
     _aggProgress = null;
     _aggSource = '';
+    _aggExpanded.clear();
+    _aggExpandInit = false;
+    _aggGridMemory = 0;
     if (_aggregate && _canAggregate) {
       _aggSub = AggregateSearch(_repository, widget.store).search(query).listen(
         (progress) {
@@ -234,38 +332,367 @@ class _SearchPageState extends State<SearchPage> {
     (_) => DetailPage(store: widget.store, drama: drama),
   );
 
-  /// TV/pad 遥控方向键只在本页子树内逐格走：字母键盘、
-  /// 输入框、模式胶囊、联想/历史/结果同一区，候选不串
-  /// 壳层侧栏与相邻 tab；左边缘 ignored 交壳层，上边缘
-  /// 无出口停住（结果上键几何回胶囊/搜索框）。本站网格
-  /// 显式链在内层先接，边缘 ignored 才冒泡到这里，不
-  /// 破坏网格链；输入框光标左右由 textFieldKeepsKey
-  /// 在 remotePageKey 内让行。手机/PC 窗口不接。
-  /// pageContext 传 build context：它是本页全部焦点节点
-  /// 的祖先元素（同追剧/历史页口径）。
-  KeyEventResult _remoteKey(BuildContext context, KeyEvent event) {
-    final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad
-        ? remotePageKey(context, event)
-        : KeyEventResult.ignored;
+  bool get _keyboardPanel =>
+      AppScope.of(context).television && widget.store.televisionKeyboard;
+
+  bool get _suggesting =>
+      _suggestions.isNotEmpty && _controller.text.trim() != _submitted;
+
+  bool get _aggShowing =>
+      _aggregate &&
+      _submitted.isNotEmpty &&
+      _controller.text.trim() == _submitted;
+
+  /// 模式胶囊当前是否渲染（联想态不渲染，其余正文态渲染）。
+  bool get _modeChipsShown => _canAggregate && !_suggesting;
+
+  String get _modeKey => 'mode|${_aggregate ? 0 : 1}';
+
+  /// 聚合 TV 扁平条目：(是否组头, 组下标, 版本下标)。
+  List<(bool, int, int)> get _aggEntries {
+    final progress = _aggProgress;
+    if (progress == null) return const [];
+    final entries = <(bool, int, int)>[];
+    for (final (groupIndex, group) in progress.groups.indexed) {
+      if (group.variants.length == 1) {
+        entries.add((false, groupIndex, 0));
+      } else {
+        entries.add((true, groupIndex, -1));
+        if (_aggExpanded.contains(group.title)) {
+          for (var v = 0; v < group.variants.length; v++) {
+            entries.add((false, groupIndex, v));
+          }
+        }
+      }
+    }
+    return entries;
   }
 
-  /// 遥控形态（TV/pad，与 _remoteKey 接页键口径一致）：
-  /// 空态落点只给遥控形态，手机/PC 界面不动。
+  /// 正文区入口键；null 表示正文无落点（加载中/纯空态），
+  /// 'grid' 表示本站网格首格（走网格把手落焦）。
+  String? get _bodyEntryKey {
+    if (_suggesting) return 'suggest|0';
+    if (_aggShowing) {
+      final progress = _aggProgress;
+      if (progress == null ||
+          (progress.groups.isEmpty && !progress.finished)) {
+        return null;
+      }
+      if (progress.groups.isEmpty) return 'status';
+      if (AppScope.of(context).television) {
+        final entries = _aggEntries;
+        if (entries.isEmpty) return null;
+        return entries.first.$1 ? 'aggHeader|0' : 'aggRow|0';
+      }
+      return _aggGridCount > 0 ? 'aggGrid|0' : null;
+    }
+    final results = _results;
+    if (results == null) {
+      if (widget.store.recentSearches.isNotEmpty) return 'clear';
+      if (_hotWords.isNotEmpty) return 'hot|0';
+      return null;
+    }
+    if (results.items.isEmpty) {
+      return results.loading ? null : 'status';
+    }
+    return 'grid';
+  }
+
+  void _goKey(String? key, FocusNode? current) {
+    if (key == null) return;
+    if (key == 'grid') {
+      _gridFocusHandle.focusIndex(0);
+      return;
+    }
+    if (key == 'field') {
+      revealFocus(_focus);
+      return;
+    }
+    // 懒列表目标先滚向估算位置再重试落焦。
+    final parts = key.split('|');
+    final index = int.tryParse(parts.last) ?? 0;
+    void Function()? scroll;
+    switch (parts.first) {
+      case 'suggest':
+        scroll = () => _jump(_suggestScroll, index * 56);
+      case 'recent' || 'recentDel' || 'clear':
+        scroll = () => _jump(_recentScroll, index * 56);
+      case 'hot':
+        // 空态热搜与最近区热搜是两个列表/控制器，按当前
+        // 正文状态选（无结果空态走空态热搜控制器）。
+        final emptyHot =
+            _results != null && _results!.items.isEmpty && !_aggShowing;
+        scroll = () => _jump(
+          emptyHot ? _emptyHotScroll : _recentScroll,
+          index * 56,
+        );
+      case 'aggRow' || 'aggFollow' || 'aggHeader':
+        scroll = () => _jump(_aggScroll, index * 76);
+    }
+    zoneFocus(
+      _pool.node(key),
+      scrollIntoView: scroll,
+      fallback: current == null ? null : () => revealFocus(current),
+    );
+  }
+
+  void _jump(ScrollController controller, double offset) {
+    if (!controller.hasClients) return;
+    controller.jumpTo(
+      offset.clamp(
+        controller.position.minScrollExtent,
+        controller.position.maxScrollExtent,
+      ),
+    );
+  }
+
+  /// 正文左边缘出口：TV 键盘面板回记忆格；pad 回侧栏；
+  /// TV 无键盘停住（返回走返回键）。
+  void _exitLeft() {
+    if (_keyboardPanel) {
+      _goKey('key|$_lastKeyIndex', null);
+    } else if (AppScope.formFactorOf(context) == FormFactor.pad) {
+      AppShellState.of(context)?.focusSideHome();
+    }
+  }
+
+  /// 正文首行上键落点：模式选中胶囊 → 输入框。
+  String get _aboveBodyKey => _modeChipsShown ? _modeKey : 'field';
+
+  /// 遥控形态（TV/pad）：空态落点只给遥控形态，手机/PC 不动。
   bool _isRemote(BuildContext context) {
     final form = AppScope.formFactorOf(context);
     return form == FormFactor.television || form == FormFactor.pad;
   }
 
+  /// 正文切换：TV/pad 不用 FadeSwitcher——AnimatedSwitcher
+  /// 过渡期新旧子树同挂，池节点（hot|/mode| 等）与
+  /// _recentScroll 双挂会 detach 悬空/双 client assert，
+  /// 清空提交词回最近区焦点悬空；遥控形态直接换子树，
+  /// 手机/PC 保留淡入过渡。
+  Widget _bodySwitcher(BuildContext context, Widget child) =>
+      _isRemote(context) ? child : FadeSwitcher(child: child);
+
+  /// TV/pad 显式段表方向键（见 _pool 注释）。本站网格与
+  /// 卡内追剧钮的内层显式链先接，边缘冒泡到这里走段表
+  /// 出口；输入框光标左右让行。手机/PC 不接。
+  KeyEventResult _remoteKey(KeyEvent event) {
+    if (event is KeyUpEvent || !_isRemote(context)) {
+      return KeyEventResult.ignored;
+    }
+    final direction = arrowDirectionOf(event);
+    if (direction == null || textFieldKeepsKey(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    if (pageRouteCovered(context)) return KeyEventResult.ignored;
+    var current = zoneCurrentNode(
+      (node) =>
+        _pool.keyOf(node) != null || node == _focus || node == _footerRetryFocus,
+    );
+    // pad 聚合卡追剧钮节点在卡内自建：认上次段表落点
+    // （卡格）处理钮下/右，钮上/左已由卡内链回卡。
+    String? followGridKey;
+    if (current == null) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary?.debugLabel == 'poster-follow' &&
+          (_lastZoneKey?.startsWith('aggGrid|') ?? false)) {
+        followGridKey = _lastZoneKey;
+        current = _pool.node(followGridKey!);
+      } else if (primary == null || primary is FocusScopeNode) {
+        _goKey(_keyboardPanel ? 'key|0' : 'field', null);
+        return KeyEventResult.handled;
+      } else {
+        return KeyEventResult.ignored;
+      }
+    }
+    final key =
+        followGridKey ??
+        (current == _focus
+            ? 'field'
+            : current == _footerRetryFocus
+            ? 'footer'
+            : _pool.keyOf(current)!);
+    final parts = key.split('|');
+    final zone = parts.first;
+    final index = int.tryParse(parts.last) ?? 0;
+    void go(String? target) => _goKey(target, current);
+    final recentCount = widget.store.recentSearches.length;
+
+    switch (zone) {
+      case 'key':
+        final target = letterKeyboardTarget(index, direction);
+        if (target != null && target >= 0) {
+          _lastKeyIndex = target;
+          go('key|$target');
+        } else if (target == -1) {
+          _lastKeyIndex = index;
+          // 右边缘进正文入口；正文无落点（加载）进模式/输入框。
+          go(_bodyEntryKey ?? (_modeChipsShown ? _modeKey : 'field'));
+        }
+        // 左边缘/上下边缘停住。
+      case 'field':
+        if (direction == TraversalDirection.left) {
+          _exitLeft();
+        } else if (direction == TraversalDirection.down) {
+          go(_modeChipsShown ? _modeKey : _bodyEntryKey);
+        }
+      case 'mode':
+        if (direction == TraversalDirection.left) {
+          index > 0 ? go('mode|${index - 1}') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (index == 0) go('mode|1');
+        } else if (direction == TraversalDirection.up) {
+          go('field');
+        } else {
+          go(_bodyEntryKey);
+        }
+      case 'suggest':
+        if (direction == TraversalDirection.up) {
+          index > 0 ? go('suggest|${index - 1}') : go('field');
+        } else if (direction == TraversalDirection.down) {
+          if (index + 1 < _suggestions.length) go('suggest|${index + 1}');
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+      case 'clear':
+        if (direction == TraversalDirection.down) {
+          go(recentCount > 0 ? 'recent|0' : (_hotWords.isNotEmpty ? 'hot|0' : null));
+        } else if (direction == TraversalDirection.up) {
+          go(_aboveBodyKey);
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+      case 'recent' || 'recentDel':
+        final delete = zone == 'recentDel';
+        if (direction == TraversalDirection.left) {
+          delete ? go('recent|$index') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (!delete) go('recentDel|$index');
+        } else if (direction == TraversalDirection.up) {
+          if (index > 0) {
+            go('${delete ? 'recentDel' : 'recent'}|${index - 1}');
+          } else {
+            go('clear');
+          }
+        } else {
+          if (index + 1 < recentCount) {
+            go('${delete ? 'recentDel' : 'recent'}|${index + 1}');
+          } else if (_hotWords.isNotEmpty) {
+            go('hot|0');
+          }
+        }
+      case 'hot':
+        if (direction == TraversalDirection.up) {
+          if (index > 0) {
+            go('hot|${index - 1}');
+          } else if (_results != null) {
+            // 无结果空态热搜上回重试钮。
+            go('status');
+          } else if (recentCount > 0) {
+            go('recent|${recentCount - 1}');
+          } else {
+            go(_aboveBodyKey);
+          }
+        } else if (direction == TraversalDirection.down) {
+          if (index + 1 < _hotWords.length) go('hot|${index + 1}');
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+      case 'status':
+        if (direction == TraversalDirection.up) {
+          go(_aboveBodyKey);
+        } else if (direction == TraversalDirection.down) {
+          if (_hotWords.isNotEmpty && !_aggShowing) go('hot|0');
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+      case 'aggHeader' || 'aggRow' || 'aggFollow':
+        final entries = _aggEntries;
+        final follow = zone == 'aggFollow';
+        String entryKey(int i, {bool followCol = false}) {
+          final entry = entries[i];
+          if (entry.$1) return 'aggHeader|$i';
+          return followCol ? 'aggFollow|$i' : 'aggRow|$i';
+        }
+
+        if (direction == TraversalDirection.left) {
+          follow ? go('aggRow|$index') : _exitLeft();
+        } else if (direction == TraversalDirection.right) {
+          if (zone == 'aggRow') go('aggFollow|$index');
+        } else if (direction == TraversalDirection.up) {
+          index > 0
+              ? go(entryKey(index - 1, followCol: follow))
+              : go(_aboveBodyKey);
+        } else {
+          if (index + 1 < entries.length) {
+            go(entryKey(index + 1, followCol: follow));
+          }
+        }
+      case 'rail':
+        if (direction == TraversalDirection.up) {
+          index > 0 ? go('rail|${index - 1}') : go(_aboveBodyKey);
+        } else if (direction == TraversalDirection.down) {
+          if (index + 1 < _aggRailCount) go('rail|${index + 1}');
+        } else if (direction == TraversalDirection.right) {
+          if (_aggGridCount > 0) {
+            go('aggGrid|${_aggGridMemory.clamp(0, _aggGridCount - 1)}');
+          }
+        } else {
+          _exitLeft();
+        }
+      case 'aggGrid':
+        final columns = _aggGridColumns < 1 ? 1 : _aggGridColumns;
+        if (direction == TraversalDirection.left) {
+          index % columns == 0
+              ? go('rail|$_aggRailSelected')
+              : go('aggGrid|${index - 1}');
+        } else if (direction == TraversalDirection.right) {
+          if (index + 1 < _aggGridCount) go('aggGrid|${index + 1}');
+        } else if (direction == TraversalDirection.up) {
+          index >= columns
+              ? go('aggGrid|${index - columns}')
+              : go(_aboveBodyKey);
+        } else {
+          // 卡下键先由卡内链进追剧钮，冒泡到这里的是钮下键
+          // 或无钮卡：同列下一行。
+          if (index + columns < _aggGridCount) {
+            go('aggGrid|${index + columns}');
+          }
+        }
+        _aggGridMemory = index;
+      case 'footer':
+        if (direction == TraversalDirection.up) {
+          _gridFocusHandle.focusIndex(_footerReturnIndex);
+        } else if (direction == TraversalDirection.left) {
+          _exitLeft();
+        }
+    }
+    return KeyEventResult.handled;
+  }
+
   Widget _remoteWrap(BuildContext context, Widget child) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: (_, event) => _remoteKey(context, event),
+    onKeyEvent: (_, event) => _remoteKey(event),
     child: child,
   );
 
+
   @override
   Widget build(BuildContext context) {
+    if (_isRemote(context)) {
+      rescueZoneFocus(
+        context,
+        pageHadFocus: _pageHadFocus,
+        target: () {
+          if (focusNodeAttached(_lastFocusNode)) return _lastFocusNode;
+          final entry = _bodyEntryKey;
+          if (entry != null && entry != 'grid') return _pool.node(entry);
+          return _keyboardPanel ? _pool.node('key|0') : _focus;
+        },
+        deferred: true,
+      );
+    }
     final field = SearchField(
       hint: _aggregate && _canAggregate
           ? tr('聚合搜索全部站源')
@@ -298,7 +725,7 @@ class _SearchPageState extends State<SearchPage> {
             ),
             child: field,
           ),
-          Expanded(child: FadeSwitcher(child: _body(context))),
+          Expanded(child: _bodySwitcher(context, _body(context))),
         ],
       );
       return _remoteWrap(
@@ -322,6 +749,10 @@ class _SearchPageState extends State<SearchPage> {
                           builder: (context, _) => LetterKeyboardPanel(
                             text: _controller.text,
                             autofocus: widget.query.isEmpty,
+                            focusNodes: [
+                              for (var i = 0; i < 39; i++)
+                                _pool.node('key|$i'),
+                            ],
                             onChanged: (text) {
                               _controller.text = text;
                               _changed(text);
@@ -351,7 +782,7 @@ class _SearchPageState extends State<SearchPage> {
         body: SafeArea(
           top: false,
           bottom: false,
-          child: FadeSwitcher(child: _body(context)),
+          child: _bodySwitcher(context, _body(context)),
         ),
       ),
     );
@@ -374,6 +805,7 @@ class _SearchPageState extends State<SearchPage> {
                 radius: 999,
                 child: ChoiceChip(
                   label: Text(label),
+                  focusNode: _pool.node('mode|${aggregate ? 0 : 1}'),
                   selected: _aggregate == aggregate,
                   onSelected: (_) {
                     if (_aggregate == aggregate) return;
@@ -434,68 +866,85 @@ class _SearchPageState extends State<SearchPage> {
           // 有热搜时落点归首个热搜词，不双 autofocus 抢焦。
           action: _isRemote(context) ? tr('重试') : null,
           autofocus: _isRemote(context) && _hotWords.isEmpty,
+          actionFocusNode: _pool.node('status'),
           onAction: () => _submit(_submitted),
         ),
       );
     }
     if (television) {
+      // 首组默认展开（只初始化一次，流式到达新组不抢展开态）。
+      if (!_aggExpandInit && progress.groups.isNotEmpty) {
+        _aggExpandInit = true;
+        _aggExpanded.add(progress.groups.first.title);
+      }
+      final entries = _aggEntries;
       // 随 store 重建：行尾追剧胶囊切换后标签即时更新，
-      // 行 element 复用、焦点不丢。
+      // 行 element 复用、焦点不丢。组头自写行进段表
+      // （ExpansionTile 焦点不可登记、折叠子行丢焦），
+      // OK 展开/收起，子行逐条走段表。
       return ListenableBuilder(
         listenable: widget.store,
         builder: (context, _) => ListView.builder(
           key: ValueKey(('agg', _submitted)),
+          controller: _aggScroll,
           padding: const EdgeInsets.fromLTRB(
             televisionInset,
             8,
             televisionInset,
             24,
           ),
-          itemCount: progress.groups.length,
+          itemCount: entries.length,
           itemBuilder: (context, index) {
-            final group = progress.groups[index];
-            if (group.variants.length == 1) {
-              return AggregateDramaTile(
-                drama: group.first,
-                autofocus: index == 0,
-                followed: widget.store.isFavorite(group.first.id),
-                onFollow: () => quickFollow(context, widget.store, group.first),
-                onTap: () => _open(group.first),
+            final (isHeader, groupIndex, variantIndex) = entries[index];
+            final group = progress.groups[groupIndex];
+            if (isHeader) {
+              final expanded = _aggExpanded.contains(group.title);
+              return FocusRing(
+                radius: 12,
+                child: ListTile(
+                  focusNode: _pool.node('aggHeader|$index'),
+                  autofocus: index == 0,
+                  leading: SizedBox(
+                    width: 44,
+                    height: 60,
+                    child: DramaCover(
+                      drama: group.first,
+                      radius: 8,
+                      details: false,
+                    ),
+                  ),
+                  title: Text(
+                    group.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    tr('{0} 个站源可看', [group.variants.length]),
+                  ),
+                  trailing: Icon(
+                    expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                  ),
+                  onTap: () => setState(() {
+                    expanded
+                        ? _aggExpanded.remove(group.title)
+                        : _aggExpanded.add(group.title);
+                  }),
+                ),
               );
             }
-            return ExpansionTile(
-              initiallyExpanded: index == 0,
-              leading: SizedBox(
-                width: 44,
-                height: 60,
-                child: DramaCover(
-                  drama: group.first,
-                  radius: 8,
-                  details: false,
-                ),
-              ),
-              title: Text(
-                group.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(tr('{0} 个站源可看', [group.variants.length])),
-              children: [
-                for (final (variantIndex, drama) in group.variants.indexed)
-                  AggregateDramaTile(
-                    drama: drama,
-                    // 首组多版本时首个子行给落点：此前只有单
-                    // 版本首行 autofocus，多版本首组结果到达
-                    // 后焦点悬空在 scope、方向键无落点（P1）。
-                    // 首组默认展开，子行可见；已有键盘/输入框
-                    // 焦点时 autofocus 不抢，与本站网格口径
-                    // 一致；上键经组标题回模式胶囊。
-                    autofocus: index == 0 && variantIndex == 0,
-                    followed: widget.store.isFavorite(drama.id),
-                    onFollow: () => quickFollow(context, widget.store, drama),
-                    onTap: () => _open(drama),
-                  ),
-              ],
+            final drama = group.variants[variantIndex];
+            return AggregateDramaTile(
+              drama: drama,
+              // 首条结果给落点；已有键盘/输入框焦点时
+              // autofocus 不抢，与本站网格口径一致。
+              autofocus: index == 0,
+              rowFocusNode: _pool.node('aggRow|$index'),
+              followFocusNode: _pool.node('aggFollow|$index'),
+              followed: widget.store.isFavorite(drama.id),
+              onFollow: () => quickFollow(context, widget.store, drama),
+              onTap: () => _open(drama),
             );
           },
         ),
@@ -535,11 +984,13 @@ class _SearchPageState extends State<SearchPage> {
               ),
     ];
     final theme = Theme.of(context);
-    Widget railItem(String id, String label, int count) {
+    Widget railItem(int railIndex, String id, String label, int count) {
       final active = selected == id;
       return Padding(
         padding: const EdgeInsets.only(bottom: 4),
-        child: Semantics(
+        child: FocusRing(
+          radius: 12,
+          child: Semantics(
           button: true,
           selected: active,
           label: label,
@@ -550,6 +1001,7 @@ class _SearchPageState extends State<SearchPage> {
             borderRadius: BorderRadius.circular(12),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
+              focusNode: _pool.node('rail|$railIndex'),
               onTap: () => setState(() => _aggSource = id),
               child: ConstrainedBox(
                 // 单行站源名也要够单手点按高度。
@@ -588,10 +1040,13 @@ class _SearchPageState extends State<SearchPage> {
               ),
             ),
           ),
+          ),
         ),
       );
     }
 
+    _aggRailCount = sources.length + 1;
+    _aggRailSelected = selected.isEmpty ? 0 : sources.indexOf(selected) + 1;
     return Row(
       key: ValueKey(('agg', _submitted)),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -606,9 +1061,9 @@ class _SearchPageState extends State<SearchPage> {
               24 + MediaQuery.paddingOf(context).bottom,
             ),
             children: [
-              railItem('', tr('全部'), progress.groups.length),
-              for (final id in sources)
-                railItem(id, SourceSite.byId(id).name, counts[id]!),
+              railItem(0, '', tr('全部'), progress.groups.length),
+              for (final (i, id) in sources.indexed)
+                railItem(i + 1, id, SourceSite.byId(id).name, counts[id]!),
             ],
           ),
         ),
@@ -623,6 +1078,8 @@ class _SearchPageState extends State<SearchPage> {
                   : (constraints.maxWidth / 170).floor().clamp(3, 12);
               final tileWidth =
                   (constraints.maxWidth - 20 - (columns - 1) * 10) / columns;
+              _aggGridColumns = columns;
+              _aggGridCount = items.length;
               return ListenableBuilder(
                 listenable: widget.store,
                 builder: (context, _) => GridView.builder(
@@ -645,6 +1102,7 @@ class _SearchPageState extends State<SearchPage> {
                     final (drama, subtitle) = items[index];
                     return DramaTile(
                       key: ValueKey('${drama.source}-${drama.id}'),
+                      focusNode: _pool.node('aggGrid|$index'),
                       // pad 遥控重试/提交后结果首格落点；
                       // 手机/PC 不 autofocus，界面不动。
                       autofocus: _isRemote(context) && index == 0,
@@ -701,6 +1159,7 @@ class _SearchPageState extends State<SearchPage> {
     if (_suggestions.isNotEmpty && _controller.text.trim() != _submitted) {
       return ListView(
         key: const ValueKey('suggest'),
+        controller: _suggestScroll,
         padding: television
             ? const EdgeInsets.fromLTRB(televisionInset, 8, televisionInset, 27)
             : EdgeInsets.fromLTRB(
@@ -716,9 +1175,10 @@ class _SearchPageState extends State<SearchPage> {
               id: item,
               played: _shownSuggestions,
               index: index,
-              child: TileFocus(
-                builder: (focusNode) => ListTile(
-                  focusNode: focusNode,
+              child: FocusRing(
+                radius: 12,
+                child: ListTile(
+                  focusNode: _pool.node('suggest|$index'),
                   leading: const Icon(Icons.search_rounded),
                   title: _suggestionTitle(context, item),
                   onTap: () => _submit(item),
@@ -761,6 +1221,7 @@ class _SearchPageState extends State<SearchPage> {
             // 落到重试键才有可见落点；已有键盘/输入框焦点时
             // autofocus 不抢。pad 遥控形态同口径。
             autofocus: _isRemote(context),
+            actionFocusNode: _pool.node('status'),
           ),
         );
       }
@@ -776,6 +1237,7 @@ class _SearchPageState extends State<SearchPage> {
             // autofocus，上键回模式胶囊/搜索框换词。
             action: _isRemote(context) ? tr('重试') : null,
             autofocus: _isRemote(context) && _hotWords.isEmpty,
+            actionFocusNode: _pool.node('status'),
             onAction: () => results.reload(),
           ),
         ),
@@ -806,10 +1268,10 @@ class _SearchPageState extends State<SearchPage> {
                   watchedOf: (drama) => widget.store.watched(drama.id) != null,
                   followedOf: (drama) => widget.store.isFavorite(drama.id),
                   autofocus: _isRemote(context),
-                  // 首行上键回搜索框，首列左键停住，
-                  // 不落几何遍历乱跳。
-                  onUpEdge: () => revealFocus(_focus),
-                  onLeftEdge: () => revealFocus(_focus),
+                  // 首行上键回模式选中胶囊（无胶囊回搜索框），
+                  // 首列左键回键盘记忆格/侧栏，不跳搜索框串区。
+                  onUpEdge: () => _goKey(_aboveBodyKey, null),
+                  onLeftEdge: _exitLeft,
                   onDownEdge: (index) => _footerDown(results, index),
                   focusHandle: _gridFocusHandle,
                   onOpen: _open,
@@ -843,35 +1305,62 @@ class _SearchPageState extends State<SearchPage> {
     listenable: widget.store,
     builder: (context, _) {
       final recent = widget.store.recentSearches;
-      return FadeSwitcher(child: _recentContent(context, recent));
+      return _bodySwitcher(context, _recentContent(context, recent));
     },
   );
 
-  /// 热搜区：真有热搜词才渲染，点击直接搜索。
-  Widget _hotSection(BuildContext context) {
+  /// 热搜区：真有热搜词才渲染，点击直接搜索。遥控形态
+  /// 纵向列表逐条进段表（胶囊墙行列随宽变化、方向不可
+  /// 预测）；手机/PC 胶囊墙不变。
+  Widget _hotSection(BuildContext context, {bool inList = false}) {
     final theme = Theme.of(context);
+    final title = Text(
+      tr('热搜'),
+      style: theme.textTheme.titleLarge?.copyWith(
+        fontWeight: FontWeight.w800,
+      ),
+    );
+    if (_isRemote(context)) {
+      final rows = [
+        for (final (index, word) in _hotWords.indexed)
+          FocusRing(
+            radius: 12,
+            child: ListTile(
+              focusNode: _pool.node('hot|$index'),
+              leading: const Icon(Icons.trending_up_rounded),
+              title: Text(word, maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () => _submit(word),
+            ),
+          ),
+      ];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          title,
+          const SizedBox(height: 8),
+          if (inList)
+            ...rows
+          else
+            SizedBox(
+              height: 224,
+              child: ListView(controller: _emptyHotScroll, children: rows),
+            ),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          tr('热搜'),
-          style: theme.textTheme.titleLarge?.copyWith(
-            fontWeight: FontWeight.w800,
-          ),
-        ),
+        title,
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final (index, word) in _hotWords.indexed)
+            for (final word in _hotWords)
               FocusRing(
                 radius: 8,
                 child: ActionChip(
-                  // TV 无结果时给首个热搜词一个可见落点；
-                  // 初始进搜索页时键盘/输入框已占焦点，
-                  // autofocus 不抢，不会把落点从键盘偷走。
-                  autofocus: _isRemote(context) && index == 0,
                   avatar: const Icon(Icons.trending_up_rounded, size: 16),
                   label: Text(word),
                   onPressed: () => _submit(word),
@@ -929,6 +1418,82 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     final theme = Theme.of(context);
+    if (_isRemote(context)) {
+      // 遥控形态：最近词纵向列表（词行 + 行尾删除钮两列），
+      // 清空钮在首行，热搜列表接其后，全部进段表逐条走。
+      final television = AppScope.of(context).television;
+      return Column(
+        children: [
+          _modeChips(context),
+          Expanded(
+            child: ListView(
+              key: const ValueKey('recent'),
+              controller: _recentScroll,
+              padding: television
+                  ? const EdgeInsets.fromLTRB(
+                      televisionInset,
+                      8,
+                      televisionInset,
+                      27,
+                    )
+                  : const EdgeInsets.fromLTRB(16, 8, 16, 24),
+              children: [
+                if (recent.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          tr('最近搜索'),
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      FocusRing(
+                        radius: 999,
+                        child: TextButton(
+                          focusNode: _pool.node('clear'),
+                          onPressed: _clearRecent,
+                          child: Text(tr('清空')),
+                        ),
+                      ),
+                    ],
+                  ),
+                  for (final (index, query) in recent.indexed)
+                    FocusRing(
+                      radius: 12,
+                      child: ListTile(
+                        focusNode: _pool.node('recent|$index'),
+                        leading: const Icon(Icons.history_rounded),
+                        title: Text(
+                          query,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: FocusRing(
+                          radius: 999,
+                          child: IconButton(
+                            tooltip: tr('删除「{0}」', [query]),
+                            focusNode: _pool.node('recentDel|$index'),
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => _forget(query, index),
+                          ),
+                        ),
+                        onTap: () => _submit(query),
+                        onLongPress: () => _forget(query, index),
+                      ),
+                    ),
+                ],
+                if (_hotWords.isNotEmpty) ...[
+                  if (recent.isNotEmpty) const SizedBox(height: 24),
+                  _hotSection(context, inList: true),
+                ],
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     return ListView(
       key: const ValueKey('recent'),
       padding: AppScope.of(context).television
@@ -955,9 +1520,7 @@ class _SearchPageState extends State<SearchPage> {
               FocusRing(
                 radius: 999,
                 child: TextButton(
-                  onPressed: () => widget.store
-                      .clearRecentSearches()
-                      .catchError((Object _) {}),
+                  onPressed: _clearRecent,
                   child: Text(tr('清空')),
                 ),
               ),
@@ -972,11 +1535,11 @@ class _SearchPageState extends State<SearchPage> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final query in recent)
+                for (final (index, query) in recent.indexed)
                   _RecentChip(
                     query: query,
                     onTap: () => _submit(query),
-                    onForget: () => _forget(query),
+                    onForget: () => _forget(query, index),
                   ),
               ],
             ),

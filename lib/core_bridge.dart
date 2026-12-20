@@ -284,6 +284,7 @@ abstract class AppRepository {
   }) async => throw AppFailure(tr('当前环境不支持代理内核'));
   Future<List<MihomoGroup>> mihomoGroups() async => const [];
   Future<String> mihomoLocalConfig() async => '';
+  Future<String> mihomoSubscriptionUrl() async => '';
   final catalogUpdates = CatalogUpdates();
   final _downloadListeners = <VoidCallback>[];
   void addDownloadListener(VoidCallback listener) =>
@@ -608,6 +609,15 @@ class NativeRepository extends AppRepository {
   Future<String> mihomoLocalConfig() async {
     _adminPermission();
     final data = await _call({'action': 'mihomoLocalConfig'});
+    return data['text'] as String? ?? '';
+  }
+
+  /// 订阅地址完整值只给管理员编辑弹窗预填（状态只回主机名）：
+  /// 弹窗恒空时打开直接保存会覆盖清空已有订阅。
+  @override
+  Future<String> mihomoSubscriptionUrl() async {
+    _adminPermission();
+    final data = await _call({'action': 'mihomoSubscriptionUrl'});
     return data['text'] as String? ?? '';
   }
 

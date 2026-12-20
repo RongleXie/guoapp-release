@@ -8,6 +8,7 @@ import '../../review_models.dart';
 import '../app_scope.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
+import '../widgets/tv_focus_sections.dart';
 
 /// 剧评面板内容：真实评论列表（游标分页），与评分信息合并在
 /// 同一面板（[summary] 为评分/热度/播放 pills），不重复控件。
@@ -43,6 +44,40 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
   Object? _error;
   Object? _loadMoreError;
   int _generation = 0;
+  // TV/pad 显式节点：关闭/加载更多常驻节点 + 剧评行节点池。
+  // 加载更多 busy 时钮不卸载只换文案（此前换成转圈、焦点
+  // 掉 scope，加载完还要重新找钮，296 P2）。
+  final _closeFocus = FocusNode(debugLabel: 'reviews-close');
+  final _moreFocus = FocusNode(debugLabel: 'reviews-more');
+  final _retryFocus = FocusNode(debugLabel: 'reviews-retry');
+  final _rowNodes = <String, FocusNode>{};
+
+  FocusNode _rowNode(String id) =>
+      _rowNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'reviews-$id'));
+
+  bool get _remote {
+    final form = AppScope.formFactorOf(context);
+    return form == FormFactor.television || form == FormFactor.pad;
+  }
+
+  /// 异步换批后落焦：焦点悬空或还停在关闭钮（加载期首焦）
+  /// 时落目标；用户已自行落到真实行/钮时不抢。
+  void _landInitial(FocusNode? target) {
+    if (!_remote || target == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null &&
+          primary is! FocusScopeNode &&
+          primary != _closeFocus) {
+        return;
+      }
+      if (focusNodeAttached(target) && target.canRequestFocus) {
+        target.requestFocus();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   @override
   void initState() {
@@ -54,11 +89,27 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
   void dispose() {
     _generation++;
     _scroll.dispose();
+    _closeFocus.dispose();
+    _moreFocus.dispose();
+    _retryFocus.dispose();
+    for (final node in _rowNodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
   Future<void> _loadFirst() async {
     final generation = ++_generation;
+    // 重试时重试钮随加载态卸载：先落关闭钮，失败再回重试钮、
+    // 成功落首行（_landInitial），不悬空。
+    if (_remote && _retryFocus.hasPrimaryFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && focusNodeAttached(_closeFocus)) {
+          _closeFocus.requestFocus();
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -77,12 +128,15 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
         _hasMore = page.hasMore;
         _loading = false;
       });
+      // 首焦：加载期停关闭钮，剧评到达落首行（空态留关闭钮）。
+      if (_items.isNotEmpty) _landInitial(_rowNode(_items.first.id));
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() {
         _error = error;
         _loading = false;
       });
+      _landInitial(_retryFocus);
     }
   }
 
@@ -100,6 +154,7 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
         for (final item in page.items)
           if (_seen.add(item.id)) item,
       ];
+      final moreFocused = _moreFocus.hasPrimaryFocus;
       setState(() {
         _items.addAll(fresh);
         _cursor = page.cursor;
@@ -107,6 +162,16 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
         _hasMore = page.hasMore && fresh.isNotEmpty;
         _loadingMore = false;
       });
+      // 没有更多了钮卸载：正聚焦时落最后一行，不掉 scope。
+      if (!_hasMore && moreFocused && _items.isNotEmpty) {
+        final target = _rowNode(_items.last.id);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && focusNodeAttached(target)) {
+            revealFocus(target);
+          }
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -127,52 +192,59 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
   @override
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.sizeOf(context).height * .78;
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      tr('剧评'),
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: V3.textPrimary,
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) =>
+          _remote ? tvSectionKey(context, event) : KeyEventResult.ignored,
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 2, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr('剧评'),
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: V3.textPrimary,
+                        ),
                       ),
                     ),
-                  ),
-                  // TV 加载/空态/失败时关闭钮是初始落点，
-                  // 不出现弹层无焦点；有评论后方向键下到首行。
-                  if (AppScope.televisionOf(context))
-                    FocusRing(
-                      radius: 999,
-                      child: IconButton(
-                        autofocus: true,
-                        icon: const Icon(Icons.close_rounded),
-                        tooltip: tr('关闭'),
-                        onPressed: () => Navigator.of(context).pop(),
+                    // TV 加载/空态/失败时关闭钮是初始落点，
+                    // 不出现弹层无焦点；剧评到达后自动落首行。
+                    if (AppScope.televisionOf(context))
+                      FocusRing(
+                        radius: 999,
+                        child: IconButton(
+                          focusNode: _closeFocus,
+                          autofocus: true,
+                          icon: const Icon(Icons.close_rounded),
+                          tooltip: tr('关闭'),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
                       ),
-                    ),
-                ],
-              ),
-              Text(
-                widget.drama.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, color: V3.textSecondary),
-              ),
-              ?widget.summary,
-              Flexible(child: _body()),
-            ],
+                  ],
+                ),
+                Text(
+                  widget.drama.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 14, color: V3.textSecondary),
+                ),
+                ?widget.summary,
+                Flexible(child: _body()),
+              ],
+            ),
           ),
         ),
       ),
@@ -203,7 +275,11 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 14, color: V3.textSecondary),
             ),
-            _actionButton(tr('重试'), () => unawaited(_loadFirst())),
+            _actionButton(
+              tr('重试'),
+              () => unawaited(_loadFirst()),
+              focusNode: _retryFocus,
+            ),
           ],
         ),
       );
@@ -243,46 +319,52 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
             const Divider(height: 1, thickness: .5, color: V3.glassCardBorder),
         itemBuilder: (context, index) {
           if (index == _items.length) return _footer();
-          return _ReviewRow(review: _items[index], autofocus: index == 0);
+          return _ReviewRow(
+            review: _items[index],
+            focusNode: _rowNode(_items[index].id),
+          );
         },
       ),
     );
   }
 
   Widget _footer() {
-    if (_loadingMore) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 18),
-        child: Center(
-          child: SizedBox.square(
-            dimension: 22,
-            child: CircularProgressIndicator(strokeWidth: 2.2),
-          ),
-        ),
-      );
-    }
-    if (_loadMoreError case final error?) {
+    // busy/失败/还有更多共用同一钮与节点：busy 只换文案
+    // 加转圈、拦动作不卸载，正聚焦不掉焦；失败原地变重试。
+    if (_hasMore || _loadingMore || _loadMoreError != null) {
+      final busy = _loadingMore;
+      final error = _loadMoreError;
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           spacing: 10,
           children: [
-            Text(
-              '$error',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, color: V3.textSecondary),
+            // 错误文案槽常驻，出现/消失不换钮的树位置。
+            if (error != null)
+              Text(
+                '$error',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: V3.textSecondary,
+                ),
+              )
+            else
+              const SizedBox.shrink(),
+            Center(
+              child: _actionButton(
+                busy
+                    ? tr('加载中…')
+                    : error != null
+                    ? tr('重试')
+                    : tr('加载更多'),
+                busy ? () {} : () => unawaited(_loadMore()),
+                focusNode: _moreFocus,
+                busy: busy,
+              ),
             ),
-            _actionButton(tr('重试'), () => unawaited(_loadMore())),
           ],
-        ),
-      );
-    }
-    if (_hasMore) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        child: Center(
-          child: _actionButton(tr('加载更多'), () => unawaited(_loadMore())),
         ),
       );
     }
@@ -296,23 +378,40 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
     );
   }
 
-  Widget _actionButton(String label, VoidCallback onTap) => FocusRing(
+  Widget _actionButton(
+    String label,
+    VoidCallback onTap, {
+    FocusNode? focusNode,
+    bool busy = false,
+  }) => FocusRing(
     radius: 999,
     child: Material(
       color: V3.glassCard,
       borderRadius: BorderRadius.circular(999),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        focusNode: focusNode,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 9),
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: V3.textPrimary,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              if (busy)
+                const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: V3.textPrimary,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -321,25 +420,18 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
 }
 
 class _ReviewRow extends StatefulWidget {
-  const _ReviewRow({required this.review, this.autofocus = false});
+  const _ReviewRow({required this.review, required this.focusNode});
   final DramaReview review;
-  final bool autofocus;
+  final FocusNode focusNode;
 
   @override
   State<_ReviewRow> createState() => _ReviewRowState();
 }
 
 class _ReviewRowState extends State<_ReviewRow> {
-  final _focusNode = FocusNode();
   bool _focused = false;
 
   DramaReview get review => widget.review;
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
 
   void _onFocusChange(bool focused) {
     setState(() => _focused = focused);
@@ -361,10 +453,7 @@ class _ReviewRowState extends State<_ReviewRow> {
     // TV 遥控/PC 键盘逐行焦点：聚焦时高亮并滚入可见区；
     // 手机触摸滚动不受影响（行本身无点击动作）。
     return Focus(
-      autofocus:
-          widget.autofocus &&
-          AppScope.formFactorOf(context) != FormFactor.phone,
-      focusNode: _focusNode,
+      focusNode: widget.focusNode,
       onFocusChange: _onFocusChange,
       child: DecoratedBox(
         decoration: BoxDecoration(

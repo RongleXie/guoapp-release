@@ -1381,9 +1381,14 @@ class SettingsSection extends StatelessWidget {
           _ProxyDialog(initial: settings.sourceProxies[group]?.url ?? ''),
     );
     if (address == null || !context.mounted) return;
+    // 清空保存 = 解除该站源单独代理（296 P2 清空输入
+    // 无法保存清除）。
     await _saveResource(
       context,
-      settings.withSourceProxy(group, SourceProxy('manual', address)),
+      settings.withSourceProxy(
+        group,
+        address.isEmpty ? null : SourceProxy('manual', address),
+      ),
     );
   }
 
@@ -1398,7 +1403,9 @@ class SettingsSection extends StatelessWidget {
     if (address == null || !context.mounted) return;
     await _saveResource(
       context,
-      settings.copyWith(proxyMode: 'manual', proxyUrl: address),
+      address.isEmpty
+          ? settings.copyWith(proxyMode: 'auto', proxyUrl: '')
+          : settings.copyWith(proxyMode: 'manual', proxyUrl: address),
     );
   }
 
@@ -2071,8 +2078,8 @@ class _ProxyDialogState extends State<_ProxyDialog> {
   }
 
   void _submit() {
-    final address = _address.text.trim();
-    if (address.isNotEmpty) Navigator.pop(context, address);
+    // 空地址也保存（清空代理），取消才返回 null。
+    Navigator.pop(context, _address.text.trim());
   }
 
   @override
