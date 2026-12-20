@@ -86,22 +86,6 @@ void main() {
     },
   );
 
-  test('direct mode binds without a media-kit controller', () async {
-    final direct = OhosVideoSurface(direct: true);
-    player.properties['wid'] = '0';
-    player.properties['vo'] = 'null';
-    await direct.switchTo(player, '200');
-    expect(player.properties, {
-      'vo': 'gpu-next',
-      'wid': '200',
-      'hwdec': 'auto',
-      'vid': 'auto',
-      'force-window': 'yes',
-    });
-    await direct.switchTo(null, null);
-    expect(player.properties['wid'], '0');
-  });
-
   test('invalid or unready surfaces do not change video properties', () async {
     for (final id in ['', '0', '-1', 'NaN']) {
       await expectLater(output.switchTo(player, id), throwsStateError);
