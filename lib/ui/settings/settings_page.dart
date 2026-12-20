@@ -339,9 +339,11 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 详情焦点曾丢失到 scope（控件被拆/禁用等）：返回键先回
   /// 分组不直接退出设置，与详情持焦时同口径。
   var _detailLost = false;
+
+  /// 已放行退页（BACK 直退/PC 返回钮）：PopScope 据此放行，
+  /// 连按 BACK 不双退把下层页也退掉。
+  var _leavingSettings = false;
   Timer? _detailRetry;
-  var _resultsFocused = false;
-  var _clearFocused = false;
   final _search = TextEditingController();
   String _query = '';
 
@@ -451,10 +453,6 @@ class _SettingsPageState extends State<SettingsPage> {
       controller: _search,
       onChanged: (value) => setState(() {
         _query = value;
-        if (value.trim().isEmpty) {
-          _resultsFocused = false;
-          _clearFocused = false;
-        }
       }),
       decoration: InputDecoration(
         hintText: tr('搜索设置，如：倍速、详情页、重置'),
@@ -464,8 +462,6 @@ class _SettingsPageState extends State<SettingsPage> {
             : Focus(
                 canRequestFocus: false,
                 skipTraversal: true,
-                onFocusChange: (focused) =>
-                    setState(() => _clearFocused = focused),
                 child: FocusRing(
                   radius: 999,
                   scale: 1,
@@ -503,10 +499,6 @@ class _SettingsPageState extends State<SettingsPage> {
     setState(() {
       _search.clear();
       _query = '';
-      // 结果/清除钮随即拆掉，焦点观察的 onFocusChange 不保证
-      // 在拆树时回调，手动复位免得返回键被 canPop 永久拦住。
-      _resultsFocused = false;
-      _clearFocused = false;
     });
     // 焦点原在清除钮上（遥控 OK）时拆掉后回搜索框不停在
     // scope；触摸清除不抢焦点（平板不弹键盘，手机/PC 同）。
@@ -621,7 +613,6 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Focus(
         canRequestFocus: false,
         skipTraversal: true,
-        onFocusChange: (focused) => setState(() => _resultsFocused = focused),
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: (MediaQuery.sizeOf(context).height * 0.42)
@@ -695,9 +686,13 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  /// 离开设置（PC 返回钮）：子页有未保存同样先确认。
+  /// 离开设置（遥控 BACK 一次直退/PC 返回钮）：子页有未
+  /// 保存先确认，确认丢弃或干净才退整页，不先挪焦点回
+  /// 分组/搜索框让用户多按一次（豆包二轮 P1）。
   Future<void> _requestLeaveSettings() async {
+    if (_leavingSettings) return;
     if (await _confirmDiscardSubpage() && mounted) {
+      setState(() => _leavingSettings = true);
       Navigator.pop(context);
     }
   }
@@ -1262,7 +1257,7 @@ class _SettingsPageState extends State<SettingsPage> {
     // 搜索框跳首分组、结果行根本选不了（283 自审 P0 同类）。
     // 清除钮不在竖链里：搜索框光标到末尾按右到清除钮，左回
     // 搜索框，上下同搜索框位置进链。结果行左键回当前分组、
-    // 右键/OK 进该分组详情，返回键先回分组（见 PopScope）。
+    // 右键/OK 进该分组详情，BACK 一次退页（见 PopScope）。
     final results = _remote && _query.trim().isNotEmpty
         ? _searchResults
         : const <SettingsSearchEntry>[];
@@ -1514,23 +1509,17 @@ class _SettingsPageState extends State<SettingsPage> {
     final television = AppScope.of(context).television;
     final remote = _remote;
     return PopScope(
-      // 详情/搜索结果/清除钮上按返回先回当前分组，不直接
-      // 退出设置；分组上按返回才离开（与左键回分组同义）。
-      canPop:
-          _subpage == null &&
-          !(remote &&
-              (_detailFocused ||
-                  _detailLost ||
-                  _resultsFocused ||
-                  _clearFocused)),
+      // 遥控 BACK 一次直接退页（焦点在详情/搜索/分组都一样，
+      // 不先挪焦点回分组或搜索框弹输入法多按一次，豆包二轮
+      // P1）；子页有未保存先确认。非遥控保持原子页口径：
+      // 子页返回先关子页，无子页直接退。
+      canPop: _leavingSettings,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_subpage != null) {
-          // 子页有未保存文本先确认，不静默丢。
-          unawaited(_requestCloseSubpage());
+        if (remote || _subpage == null) {
+          unawaited(_requestLeaveSettings());
         } else {
-          setState(() => _detailLost = false);
-          focusSync(_groupFocus[_group.index]);
+          unawaited(_requestCloseSubpage());
         }
       },
       child: Theme(

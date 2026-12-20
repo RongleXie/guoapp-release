@@ -359,6 +359,9 @@ void main() {
       _app(repository, store, formFactor: FormFactor.television),
     );
     await _settle(tester);
+    // TV 默认栅格：追剧胶囊仅聚焦显形；切列表视图后行尾钮常显可点。
+    await tester.tap(find.byIcon(Icons.view_list_rounded));
+    await _settle(tester);
     expect(find.text('加入追剧'), findsWidgets);
     await tester.tap(find.text('加入追剧').first);
     await _settle(tester);

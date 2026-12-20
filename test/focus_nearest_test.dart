@@ -262,6 +262,74 @@ void main() {
     expect(nav.hasPrimaryFocus, isFalse);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
+  testWidgets('focusFirstInContent 屏外首项也落焦不退侧栏', (tester) async {
+    final nav = FocusNode(debugLabel: 'nav-offscreen');
+    final first = FocusNode(debugLabel: 'content-offscreen-first');
+    final second = FocusNode(debugLabel: 'content-offscreen-second');
+    addTearDown(() {
+      nav.dispose();
+      first.dispose();
+      second.dispose();
+    });
+    late BuildContext contentContext;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Row(
+            children: [
+              Focus(
+                focusNode: nav,
+                child: const SizedBox(
+                  width: 80,
+                  height: 40,
+                  child: Text('侧栏'),
+                ),
+              ),
+              Expanded(
+                child: Builder(
+                  builder: (context) {
+                    contentContext = context;
+                    return SingleChildScrollView(
+                      child: Column(
+                        children: [
+                          const SizedBox(height: 1200),
+                          Focus(
+                            focusNode: first,
+                            child: const SizedBox(
+                              width: 80,
+                              height: 40,
+                              child: Text('屏外首项'),
+                            ),
+                          ),
+                          Focus(
+                            focusNode: second,
+                            child: const SizedBox(
+                              width: 80,
+                              height: 40,
+                              child: Text('屏外次项'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // 内容首项在视口外（列表滚走/源海报回收）：仍落内容
+    // 首项并滚入，不返回 false 让壳层退回侧栏。
+    expect(focusFirstInContent(contentContext, exclude: {nav}), isTrue);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(first.hasPrimaryFocus, isTrue, reason: '落屏外内容首项');
+    expect(nav.hasPrimaryFocus, isFalse, reason: '不退侧栏');
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
   testWidgets('revealFocus 目标已在视口内同步落焦，连按逐格走', (tester) async {
     final a = FocusNode(debugLabel: 'sync-a');
     final b = FocusNode(debugLabel: 'sync-b');

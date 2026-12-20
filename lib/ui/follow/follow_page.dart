@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -117,28 +119,51 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     if (widget.updater != null) widget.updater!,
   ]);
 
+  Timer? _initialFocusTimer;
+
   @override
   void initState() {
     super.initState();
     // 搜索框聚焦时禁用横向滑切，拖选文字/移光标不误切 tab。
     _searchFocus.addListener(_searchFocusChanged);
     // push 形态（TV「我的」瓷砖进来）初始落焦首卡/搜索框/
-    // 空态落点；tab 形态焦点归壳层侧栏，不抢。
+    // 空态落点；tab 形态焦点归壳层侧栏，不抢。单次
+    // postFrame 落焦会被路由转场/壳层还焦竞态顶掉（进页
+    // 整页无高亮、按方向键才出环，豆包二轮 P2）：限时
+    // 重试到入口真持焦或用户已在本页移焦为止。
     if (widget.entryFocus == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !AppScope.of(context).television) return;
-        // 焦点还停在被盖住的「我的」瓷砖上也算没进本页，
-        // 不能只看 primary 是否真实节点就放行。
-        final primary = FocusManager.instance.primaryFocus;
-        var inside = false;
-        primary?.context?.visitAncestorElements((element) {
-          if (element == context) {
-            inside = true;
-            return false;
+        var attempts = 0;
+        void land() {
+          if (!mounted || pageRouteCovered(context)) return;
+          if (_entry.hasPrimaryFocus) return;
+          // 焦点还停在被盖住的「我的」瓷砖上也算没进本页，
+          // 不能只看 primary 是否真实节点就放行；已在本页
+          // 真实节点上（用户先移焦）不抢。
+          final primary = FocusManager.instance.primaryFocus;
+          var inside = false;
+          primary?.context?.visitAncestorElements((element) {
+            if (element == context) {
+              inside = true;
+              return false;
+            }
+            return true;
+          });
+          if (inside && primary is! FocusScopeNode) return;
+          ensureFocus(_entry);
+        }
+
+        land();
+        _initialFocusTimer = Timer.periodic(const Duration(milliseconds: 150), (
+          timer,
+        ) {
+          if (!mounted || ++attempts > 12 || _entry.hasPrimaryFocus) {
+            timer.cancel();
+            return;
           }
-          return true;
+          land();
         });
-        if (!inside) ensureFocus(_entry);
       });
     }
   }
@@ -158,6 +183,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
 
   @override
   void dispose() {
+    _initialFocusTimer?.cancel();
     _searchFocus.removeListener(_searchFocusChanged);
     _ownEntry.dispose();
     _searchFocus.dispose();
@@ -562,31 +588,31 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       child: Material(
         key: key,
         color: selected ? V3.pillWhite : V3.glassCard,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? Colors.transparent : V3.glassCardBorder,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: selected ? Colors.transparent : V3.glassCardBorder,
+          ),
         ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        focusNode: focusNode,
-        onTap: onTap,
-        splashColor: Colors.transparent,
-        child: Container(
-          height: V3.chipHeight,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
-          child: Text(
-            label,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: V3.fontChip,
-              fontWeight: FontWeight.w600,
-              color: selected ? V3.onPillWhite : V3.textSecondary,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          focusNode: focusNode,
+          onTap: onTap,
+          splashColor: Colors.transparent,
+          child: Container(
+            height: V3.chipHeight,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: V3.fontChip,
+                fontWeight: FontWeight.w600,
+                color: selected ? V3.onPillWhite : V3.textSecondary,
+              ),
             ),
           ),
         ),
-      ),
       ),
     ),
   );
@@ -951,7 +977,11 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   // 显式分区：头行（搜索/刷新/编辑或编辑动作）→ 状态
   // 页签行 → 海报网格逐行；网格行尾右键绕下一行首格
   // （内层 wrapGridRow 先接），左边缘交壳层回侧栏。
-  KeyEventResult _sectionKey(BuildContext context, KeyEvent event, {bool television = false}) {
+  KeyEventResult _sectionKey(
+    BuildContext context,
+    KeyEvent event, {
+    bool television = false,
+  }) {
     return tvSectionPageKey(
       context,
       event,
@@ -1098,13 +1128,17 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     ),
   );
 
-  /// 无追剧空态的 TV 焦点落点：头部搜索行此时不建，
-  /// 入口节点改挂空态，push 进来/壳层下键都有处可落；
-  /// 有追剧但筛选为空时入口在搜索框，不重复挂同一节点。
-  Widget _emptyLanding(_View view, Widget child) =>
-      view.follows.isEmpty && AppScope.of(context).television
-      ? Focus(focusNode: _entry, child: child)
-      : child;
+  /// 无追剧空态 TV 出口：头部搜索行此时不建，空态给
+  /// 「返回」动作钮挂入口节点（环可见、OK 可退），不再
+  /// 把入口挂在无环的整块空态上进页看不见焦点。
+  void _emptyBack() {
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      unawaited(navigator.maybePop());
+    } else {
+      AppShellState.of(context)?.selectTab(AppTab.explore);
+    }
+  }
 
   Widget _content(
     BuildContext context,
@@ -1137,10 +1171,29 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
         view.selection == null &&
         widget.updater?.supportsRefresh == true &&
         _hasRefreshTargets(view);
-    final delegate = AdaptivePosterGridDelegate.progress(
-      context,
-      columnsRef: _gridColumns,
-    );
+    // TV 栅格密度对齐糖葫芦卡宽（~150）：原 progress 固定
+    // 5 列，1920 屏卡宽 340+，3 项右侧大片留白像空态
+    // （豆包二轮 P2）。按内容宽算列数，3 项仍是 3 张小卡
+    // + 自然留白，不编数据填充。手机/平板/PC 不动。
+    final television = AppScope.of(context).television;
+    final SliverGridDelegate delegate;
+    if (television) {
+      final width = MediaQuery.sizeOf(context).width - inset * 2;
+      final columns = ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
+      _gridColumns.value = columns;
+      final tileWidth = (width - V3.cardGapTv * (columns - 1)) / columns;
+      delegate = SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columns,
+        crossAxisSpacing: V3.cardGapTv,
+        mainAxisSpacing: 24,
+        mainAxisExtent: ProgressPoster.extentFor(context, tileWidth),
+      );
+    } else {
+      delegate = AdaptivePosterGridDelegate.progress(
+        context,
+        columnsRef: _gridColumns,
+      );
+    }
     final scroll = CustomScrollView(
       physics: pullable ? const AlwaysScrollableScrollPhysics() : null,
       slivers: [
@@ -1170,30 +1223,36 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
             hasScrollBody: false,
             child: _v3 && AppScope.formFactorOf(context) == FormFactor.phone
                 ? _v3Empty(view)
-                : _emptyLanding(
-                    view,
-                    FadeSwitcher(
-                      scale: true,
-                      child: StatusView(
-                        key: ValueKey(view.follows.isEmpty),
-                        title: view.follows.isEmpty
-                            ? tr('还没有追剧')
-                            : tr('没有匹配的追剧'),
-                        message: view.follows.isEmpty
-                            ? missingSourceHint(
-                                    widget.store.missingSourceRecords().follows,
-                                    tr('部追剧'),
-                                  ) ??
-                                  (widget.store.canBrowse
-                                      ? null
-                                      : tr(
-                                          '当前用户已关闭发现与搜索，可由管理员在剧集详情页「为其他用户追剧」添加。',
-                                        ))
-                            : null,
-                        icon: view.follows.isEmpty
-                            ? Icons.bookmark_border_rounded
-                            : Icons.search_off_rounded,
-                      ),
+                : FadeSwitcher(
+                    scale: true,
+                    child: StatusView(
+                      key: ValueKey(view.follows.isEmpty),
+                      title: view.follows.isEmpty ? tr('还没有追剧') : tr('没有匹配的追剧'),
+                      message: view.follows.isEmpty
+                          ? missingSourceHint(
+                                  widget.store.missingSourceRecords().follows,
+                                  tr('部追剧'),
+                                ) ??
+                                (widget.store.canBrowse
+                                    ? null
+                                    : tr(
+                                        '当前用户已关闭发现与搜索，可由管理员在剧集详情页「为其他用户追剧」添加。',
+                                      ))
+                          : null,
+                      icon: view.follows.isEmpty
+                          ? Icons.bookmark_border_rounded
+                          : Icons.search_off_rounded,
+                      action:
+                          view.follows.isEmpty &&
+                              AppScope.of(context).television
+                          ? tr('返回')
+                          : null,
+                      actionFocusNode:
+                          view.follows.isEmpty &&
+                              AppScope.of(context).television
+                          ? _entry
+                          : null,
+                      onAction: _emptyBack,
                     ),
                   ),
           )

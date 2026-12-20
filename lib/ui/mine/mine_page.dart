@@ -481,7 +481,6 @@ class MinePage extends StatelessWidget {
   }
 }
 
-
 /// TV「我的」显式分区（糖葫芦版式自写）：最近观看行
 /// （≤6 海报 + 全部）/ 瓷砖行一（用户/[模块]/追剧/听歌）/
 /// 瓷砖行二（手机遥控/听剧/预约/观看统计）三段节点表，
@@ -522,7 +521,13 @@ class _TelevisionMineState extends State<_TelevisionMine> {
   Widget build(BuildContext context) {
     final page = widget.page;
     final store = page.store;
-    const columns = 7;
+    // 最近观看列数按内容宽算（卡宽目标 ~160，钳 5–10）：
+    // 侧栏变窄后 1280 逻辑宽 6 列、1920 逻辑宽 9 列，
+    // 不写死 7 列在宽屏留大卡/窄屏挤小卡。
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final contentWidth =
+        screenWidth - televisionSideBarWidth(screenWidth) - 116;
+    final columns = ((contentWidth + 20) / 175).floor().clamp(5, 10);
     const gap = 20.0;
     const padding = EdgeInsets.fromLTRB(
       televisionInset,

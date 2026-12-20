@@ -29,6 +29,14 @@ import '../widgets/tab_swipe.dart';
 /// （封面集数角标、指标原文）。只拉当前榜，切换才加载，不再
 /// 一次并行拉全部榜单。当前站源没有真实榜单时入口直接隐藏
 /// （见 source_features.dart），不拿目录热度冒充排行榜。
+///
+/// TV 形态照糖葫芦 Haw 版式自写（无 LICENSE 不搬代码）：标题
+/// 站源名+榜单、右列表/栅格切换+刷新；内容组与榜单合并成
+/// 单行横滚胶囊（全部组裸榜名、其他组「组名·榜名」前缀，
+/// 一榜不丢）红选中、落焦即选中；说明一行；默认 6 列海报
+/// 栅格（按宽度算列数）TOP 角标+集数徽标+标题下真实指标
+/// 原文（评分/收藏字段有才显示，不造数字），可切回名次行
+/// 列表。手机/PC/pad 保持两行胶囊+名次行不变。
 class RankingsPage extends StatefulWidget {
   const RankingsPage({super.key, required this.store, this.initialBoardId});
   final LocalStore store;
@@ -97,6 +105,18 @@ class _RankingsPageState extends State<RankingsPage> {
   bool _pageHadFocus = false;
   FocusNode? _lastFocusNode;
 
+  /// TV 视图：true 海报栅格（默认，糖葫芦口径）/ false 名次
+  /// 行列表，顶栏钮真实切换并记住选择。只影响 TV 形态。
+  bool _tvGrid = true;
+
+  /// TV 栅格几何（build 时按宽度算出写入）：段表逐格与屏外
+  /// 先滚估算共用，列数随窗口宽度变、不用写死 6。
+  int _tvCols = 6;
+  double _tvRowPitch = 326;
+
+  /// TV 名次行行高（列表视图滚动估算与行内尺寸同源）。
+  static const _tvListRowHeight = 132.0;
+
   /// pad 首键停靠节点（同日历页口径）：pad 进页不
   /// autofocus 控件，焦点停 scope 时首键走几何遍历落
   /// 返回钮、段表收不到键；wrapper 节点 autofocus 停靠
@@ -149,6 +169,7 @@ class _RankingsPageState extends State<RankingsPage> {
   @override
   void initState() {
     super.initState();
+    _tvGrid = widget.store.preferences.getBool('rankingTvGrid') ?? true;
     widget.store.addListener(_storeChanged);
     FocusManager.instance.addListener(_focusChanged);
   }
@@ -639,6 +660,101 @@ class _RankingsPageState extends State<RankingsPage> {
     return index < 0 ? 0 : index;
   }
 
+  bool get _tv => AppScope.formFactorOf(context) == FormFactor.television;
+
+  /// 当前站源显示名（标题用）：byId 未装载时 name 回退 id，
+  /// 那种情况返回空让标题回退「排行榜」。
+  String get _sourceName {
+    final site = SourceSite.byId(widget.store.source);
+    return site.name == site.id ? '' : site.name.trim();
+  }
+
+  /// TV 单行胶囊的扁平榜单表：全部组（无全部组时第一组）
+  /// 裸榜名在前，其他组按声明顺序以「组名·榜名」并入同一
+  /// 行（如漫剧·热播榜），两级声明一榜不丢、不合并同名榜
+  /// （全部·热播与真人·热播是站源声明的两个榜）。legacy
+  /// 兼容榜已在 groupRankingBoards 里隐藏，不进单行。
+  List<({int groupIndex, RankingBoard board, String label})> get _flatBoards {
+    if (_groups.isEmpty) return const [];
+    var primary = _groups.indexWhere(
+      (g) => g.id == 'all' || g.name.trim() == '全部',
+    );
+    if (primary < 0) primary = 0;
+    final order = [
+      primary,
+      for (var i = 0; i < _groups.length; i++)
+        if (i != primary) i,
+    ];
+    return [
+      for (final gi in order)
+        for (final board in _groups[gi].boards)
+          (
+            groupIndex: gi,
+            board: board,
+            label: gi == primary
+                ? rankingBoardDisplayName(board, _pages[board.id])
+                : '${rankingGroupDisplayName(_groups[gi], _pages)}·'
+                      '${rankingBoardDisplayName(board, _pages[board.id])}',
+          ),
+    ];
+  }
+
+  /// 当前榜在 TV 单行胶囊里的下标（选中记忆/还焦落点）。
+  int get _flatIndex {
+    final board = _board;
+    if (board == null) return 0;
+    final index = _flatBoards.indexWhere(
+      (entry) => entry.groupIndex == _groupIndex && entry.board.id == board.id,
+    );
+    return index < 0 ? 0 : index;
+  }
+
+  /// 榜胶囊段表下标：TV 扁平表下标，pad 组内下标。
+  int get _chipIndex => _tv ? _flatIndex : _boardIndex;
+
+  /// TV 落焦/点选单行胶囊：组与榜一起切（选中态仍是
+  /// _groupIndex+_boardId，手机/pad 两行口径共用同一状态，
+  /// 首页热门剧 initialBoardId 落热播榜不受影响）。
+  void _selectFlat(int index) {
+    final flat = _flatBoards;
+    if (index < 0 || index >= flat.length) return;
+    final entry = flat[index];
+    if (entry.groupIndex == _groupIndex && entry.board.id == _board?.id) {
+      final scroll = _boardScrolls[entry.board.id];
+      if (scroll != null && scroll.hasClients && scroll.offset > 0) {
+        unawaited(
+          scroll.animateTo(
+            0,
+            duration: Motion.of(context, Motion.long),
+            curve: Motion.enter,
+          ),
+        );
+      }
+      return;
+    }
+    setState(() {
+      _groupIndex = entry.groupIndex;
+      _boardId = entry.board.id;
+    });
+    _pendingTopResetId = entry.board.id;
+    if (!_pages.containsKey(entry.board.id) &&
+        !_boardErrors.containsKey(entry.board.id)) {
+      unawaited(_loadBoard(entry.board));
+    }
+  }
+
+  /// TV 列表/栅格真实切换：两种视图共用同一榜数据与滚动
+  /// 控制器，切换回顶、焦点留切换钮（不禁用不拆节点）。
+  void _toggleTvView() {
+    setState(() => _tvGrid = !_tvGrid);
+    unawaited(widget.store.preferences.setBool('rankingTvGrid', _tvGrid));
+    final board = _board;
+    final scroll = board == null ? null : _boardScrolls[board.id];
+    if (scroll != null && scroll.hasClients && scroll.offset != 0) {
+      scroll.jumpTo(0);
+    }
+  }
+
   /// 状态钮键带榜 id：pad 分页邻榜状态页并存不共用节点。
   String get _retryKey => 'rank|retry|${_board?.id ?? 'page'}';
 
@@ -659,9 +775,14 @@ class _RankingsPageState extends State<RankingsPage> {
               final board = _board;
               final scroll = board == null ? null : _boardScrolls[board.id];
               if (scroll == null || !scroll.hasClients) return;
-              final rowHeight =
-                  AppScope.of(context).television ? 148.0 : 124.0;
-              final target = (listIndex * rowHeight).clamp(
+              // TV 栅格按行距估算（列数 build 时算出），TV
+              // 列表按名次行高，pad 沿用原行高。
+              final offset = _tv
+                  ? _tvGrid
+                        ? (listIndex ~/ _tvCols) * _tvRowPitch
+                        : listIndex * _tvListRowHeight
+                  : listIndex * 124.0;
+              final target = offset.clamp(
                 scroll.position.minScrollExtent,
                 scroll.position.maxScrollExtent,
               );
@@ -671,11 +792,11 @@ class _RankingsPageState extends State<RankingsPage> {
     );
   }
 
-  /// 顶栏下键落点：内容组选中胶囊 → 榜单选中胶囊 →
-  /// 状态重试钮；都没有停住。
+  /// 顶栏下键落点：TV 单行选中榜胶囊；pad 内容组选中
+  /// 胶囊 → 榜单选中胶囊 → 状态重试钮；都没有停住。
   String? get _belowHeaderKey {
-    if (_groups.length > 1) return 'rank|group|$_groupIndex';
-    if (_board != null) return 'rank|board|$_boardIndex';
+    if (!_tv && _groups.length > 1) return 'rank|group|$_groupIndex';
+    if (_board != null) return 'rank|board|$_chipIndex';
     if (focusNodeAttached(_pool.existing(_retryKey))) return _retryKey;
     return null;
   }
@@ -724,12 +845,22 @@ class _RankingsPageState extends State<RankingsPage> {
       if (target != null) _go(target, current, listIndex: listIndex);
     }
 
+    final tv = _tv;
     switch (zone) {
       case 'back':
+        if (direction == TraversalDirection.right) {
+          go(tv ? 'rank|view' : 'rank|refresh');
+        }
+        if (direction == TraversalDirection.down) go(_belowHeaderKey);
+      case 'view':
+        // TV 顶栏中钮：左返回、右刷新、下选中榜胶囊。
+        if (direction == TraversalDirection.left) go('rank|back');
         if (direction == TraversalDirection.right) go('rank|refresh');
         if (direction == TraversalDirection.down) go(_belowHeaderKey);
       case 'refresh':
-        if (direction == TraversalDirection.left) go('rank|back');
+        if (direction == TraversalDirection.left) {
+          go(tv ? 'rank|view' : 'rank|back');
+        }
         if (direction == TraversalDirection.down) go(_belowHeaderKey);
       case 'group':
         if (direction == TraversalDirection.left) {
@@ -739,25 +870,76 @@ class _RankingsPageState extends State<RankingsPage> {
         } else if (direction == TraversalDirection.up) {
           go('rank|back');
         } else {
-          go('rank|board|$_boardIndex');
+          go('rank|board|$_chipIndex');
         }
       case 'board':
-        final count = _group?.boards.length ?? 0;
+        // TV 单行扁平表 / pad 组内表，左右逐胶囊落焦即
+        // 选中，选中胶囊由 CapsuleScrollRow 滚入可见
+        // （先滚再落焦的可见性由选中滚入保证）。
+        final count = tv ? _flatBoards.length : (_group?.boards.length ?? 0);
         if (direction == TraversalDirection.left) {
           index > 0 ? go('rank|board|${index - 1}') : _exitLeft();
         } else if (direction == TraversalDirection.right) {
           if (index + 1 < count) go('rank|board|${index + 1}');
         } else if (direction == TraversalDirection.up) {
-          go(_groups.length > 1 ? 'rank|group|$_groupIndex' : 'rank|back');
+          go(
+            !tv && _groups.length > 1 ? 'rank|group|$_groupIndex' : 'rank|back',
+          );
         } else {
           go(_listEntryKey, listIndex: _itemCount > 0 ? 0 : null);
         }
       case 'row' || 'trailing':
         final trailing = zone == 'trailing';
+        if (tv && _tvGrid) {
+          // TV 栅格段表：卡左右逐格（行边缘停住不绕行）、
+          // 上下逐行、首行上回选中榜胶囊；卡下键进追剧/
+          // 预约钮（294 快速追剧口径，钮仅聚焦显形，预约
+          // 钮常显）；钮上/左回本卡、右到下一格卡、下到
+          // 同列下一行卡，末行/末格边缘停住。屏外格先滚
+          // 再落焦（_go 按行距估算）。
+          final cols = _tvCols;
+          final count = _itemCount;
+          final boardId = _board!.id;
+          void goCard(int target) {
+            if (target >= 0 && target < count) {
+              go('rank|row|$boardId|$target', listIndex: target);
+            }
+          }
+
+          if (trailing) {
+            switch (direction) {
+              case TraversalDirection.up:
+              case TraversalDirection.left:
+                goCard(index);
+              case TraversalDirection.right:
+                goCard(index + 1);
+              case TraversalDirection.down:
+                goCard(index + cols);
+            }
+          } else {
+            switch (direction) {
+              case TraversalDirection.left:
+                if (index % cols > 0) goCard(index - 1);
+              case TraversalDirection.right:
+                if (index % cols < cols - 1) goCard(index + 1);
+              case TraversalDirection.up:
+                if (index - cols >= 0) {
+                  goCard(index - cols);
+                } else {
+                  go('rank|board|$_chipIndex');
+                }
+              case TraversalDirection.down:
+                go('rank|trailing|$boardId|$index', listIndex: index);
+            }
+          }
+          return KeyEventResult.handled;
+        }
         if (direction == TraversalDirection.left) {
           trailing ? go('rank|row|${_board!.id}|$index') : _exitLeft();
         } else if (direction == TraversalDirection.right) {
-          if (!trailing) go('rank|trailing|${_board!.id}|$index', listIndex: index);
+          if (!trailing) {
+            go('rank|trailing|${_board!.id}|$index', listIndex: index);
+          }
         } else if (direction == TraversalDirection.up) {
           if (index > 0) {
             go(
@@ -765,7 +947,7 @@ class _RankingsPageState extends State<RankingsPage> {
               listIndex: index - 1,
             );
           } else {
-            go('rank|board|$_boardIndex');
+            go('rank|board|$_chipIndex');
           }
         } else {
           if (index + 1 < _itemCount) {
@@ -777,7 +959,7 @@ class _RankingsPageState extends State<RankingsPage> {
         }
       case 'retry':
         if (direction == TraversalDirection.up) {
-          go(_board != null ? 'rank|board|$_boardIndex' : 'rank|back');
+          go(_board != null ? 'rank|board|$_chipIndex' : 'rank|back');
         } else if (direction == TraversalDirection.left) {
           _exitLeft();
         }
@@ -812,56 +994,79 @@ class _RankingsPageState extends State<RankingsPage> {
         deferred: true,
       );
     }
-    return _remoteWrap(Scaffold(
-      backgroundColor: V3.bgPrimary,
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(inset, 10, inset, 0),
-              child: Row(
-                children: [
-                  _CircleButton(
-                    icon: Icons.arrow_back_rounded,
-                    tooltip: tr('返回'),
-                    focusNode: _pool.node('rank|back'),
-                    // TV 从左栏进来要有初始焦点，否则遥控第一下无落点。
-                    autofocus: AppScope.of(context).television,
-                    onTap: () => Navigator.of(context).maybePop(),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Text(
-                      tr('排行榜'),
-                      style: const TextStyle(
-                        color: V3.textPrimary,
-                        fontSize: V3.fontRailTitle,
-                        fontWeight: FontWeight.w800,
+    return _remoteWrap(
+      Scaffold(
+        backgroundColor: V3.bgPrimary,
+        body: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(inset, 10, inset, 0),
+                child: Row(
+                  children: [
+                    _CircleButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: tr('返回'),
+                      focusNode: _pool.node('rank|back'),
+                      // TV 从左栏进来要有初始焦点，否则遥控第一下无落点。
+                      autofocus: AppScope.of(context).television,
+                      onTap: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Text(
+                        // TV 标题照糖葫芦：站源名+榜单（如红果
+                        // 榜单）；站源名拿不到（未装载/为空）回
+                        // 退「排行榜」，不拿 id 冒充站源名。
+                        _tv && _sourceName.isNotEmpty
+                            ? tr('{0}榜单', [_sourceName])
+                            : tr('排行榜'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: V3.textPrimary,
+                          fontSize: V3.fontRailTitle,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
-                  ),
-                  _CircleButton(
-                    icon: Icons.refresh_rounded,
-                    tooltip: tr('刷新'),
-                    focusNode: _pool.node('rank|refresh'),
-                    // busy 不禁用：禁用正聚焦的刷新钮会掉焦；
-                    // 在途连按只拦动作、弱化配色（同预约钮口径）。
-                    dimmed: _busy,
-                    onTap: () {
-                      if (!_busy) unawaited(_load(force: true));
-                    },
-                  ),
-                ],
+                    if (_tv) ...[
+                      // 列表/栅格真实切换钮（图标示当前可切去
+                      // 的视图同糖葫芦顶栏列表钮口径：栅格态
+                      // 显示列表图标）。
+                      _CircleButton(
+                        icon: _tvGrid
+                            ? Icons.view_list_rounded
+                            : Icons.grid_view_rounded,
+                        tooltip: _tvGrid ? tr('列表视图') : tr('栅格视图'),
+                        focusNode: _pool.node('rank|view'),
+                        onTap: _toggleTvView,
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    _CircleButton(
+                      icon: Icons.refresh_rounded,
+                      tooltip: tr('刷新'),
+                      focusNode: _pool.node('rank|refresh'),
+                      // busy 不禁用：禁用正聚焦的刷新钮会掉焦；
+                      // 在途连按只拦动作、弱化配色（同预约钮口径）。
+                      dimmed: _busy,
+                      onTap: () {
+                        if (!_busy) unawaited(_load(force: true));
+                      },
+                    ),
+                  ],
+                ),
               ),
-            ),
-            if (_busy && _groups.isNotEmpty)
-              const LinearProgressIndicator(minHeight: 2),
-            Expanded(child: _body(inset)),
-          ],
+              if (_busy && _groups.isNotEmpty)
+                const LinearProgressIndicator(minHeight: 2),
+              Expanded(child: _body(inset)),
+            ],
+          ),
         ),
       ),
-    ));
+    );
   }
 
   Widget _body(double inset) {
@@ -903,7 +1108,9 @@ class _RankingsPageState extends State<RankingsPage> {
           if (basis.isNotEmpty)
             Text(
               basis,
-              maxLines: 2,
+              // TV 说明一行（糖葫芦口径），不重复拼接；
+              // stale/warning 仍单独一行提示不混排。
+              maxLines: _tv ? 1 : 2,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 color: V3.textTertiary,
@@ -968,36 +1175,54 @@ class _RankingsPageState extends State<RankingsPage> {
       _pagerJumpPending = true;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) => _afterBuild());
+    final List<({int groupIndex, RankingBoard board, String label})> flat = _tv
+        ? _flatBoards
+        : const [];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showGroups)
+        if (_tv)
+          // TV 单行榜单胶囊横滚红选中（全部组裸名+其他组
+          // 前缀，一榜不丢），落焦即选中、选中滚入可见。
+          _BoardChipRow(
+            inset: inset,
+            labels: [for (final entry in flat) entry.label],
+            selected: _flatIndex,
+            redSelected: true,
+            focusNodes: [
+              for (var i = 0; i < flat.length; i++) _pool.node('rank|board|$i'),
+            ],
+            onTap: _selectFlat,
+          )
+        else ...[
+          if (showGroups)
+            _BoardChipRow(
+              inset: inset,
+              labels: [
+                for (final g in _groups) rankingGroupDisplayName(g, _pages),
+              ],
+              selected: _groupIndex,
+              strong: true,
+              focusNodes: [
+                for (var i = 0; i < _groups.length; i++)
+                  _pool.node('rank|group|$i'),
+              ],
+              onTap: _selectGroup,
+            ),
           _BoardChipRow(
             inset: inset,
             labels: [
-              for (final g in _groups) rankingGroupDisplayName(g, _pages),
+              for (final b in group.boards)
+                rankingBoardDisplayName(b, _pages[b.id]),
             ],
-            selected: _groupIndex,
-            strong: true,
+            selected: boardIndex < 0 ? 0 : boardIndex,
             focusNodes: [
-              for (var i = 0; i < _groups.length; i++)
-                _pool.node('rank|group|$i'),
+              for (var i = 0; i < group.boards.length; i++)
+                _pool.node('rank|board|$i'),
             ],
-            onTap: _selectGroup,
+            onTap: (index) => _selectBoardIndex(index, group.boards),
           ),
-        _BoardChipRow(
-          inset: inset,
-          labels: [
-            for (final b in group.boards)
-              rankingBoardDisplayName(b, _pages[b.id]),
-          ],
-          selected: boardIndex < 0 ? 0 : boardIndex,
-          focusNodes: [
-            for (var i = 0; i < group.boards.length; i++)
-              _pool.node('rank|board|$i'),
-          ],
-          onTap: (index) => _selectBoardIndex(index, group.boards),
-        ),
+        ],
         _basisLine(board, page, inset),
         Expanded(
           child: paged
@@ -1068,23 +1293,90 @@ class _RankingsPageState extends State<RankingsPage> {
       // 行 element 复用、焦点不丢。
       child: ListenableBuilder(
         listenable: widget.store,
-        builder: (context, _) => ListView.builder(
+        builder: (context, _) => _tv && _tvGrid
+            ? _tvGridView(board, items, inset)
+            : ListView.builder(
+                controller: _boardScroll(board),
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(inset, 6, inset, 32),
+                itemCount: items.length,
+                itemBuilder: (context, i) {
+                  final item = items[i];
+                  final upcoming = item.isUpcoming || board.isSubscribe;
+                  final form = AppScope.formFactorOf(context);
+                  final remote =
+                      form == FormFactor.pad || form == FormFactor.television;
+                  return _RankRow(
+                    rowFocusNode: _pool.node('rank|row|${board.id}|$i'),
+                    trailingFocusNode: _pool.node(
+                      'rank|trailing|${board.id}|$i',
+                    ),
+                    item: item,
+                    repository: _repository,
+                    television: AppScope.of(context).television,
+                    upcoming: upcoming,
+                    reserved: upcoming && _book.isReserved(item.drama.id),
+                    onTap: () => upcoming
+                        ? unawaited(_reserve(item.drama, i, board.id))
+                        : _open(item.drama),
+                    onReserve: upcoming
+                        ? () => unawaited(_reserve(item.drama, i, board.id))
+                        : null,
+                    // 非预约行 pad/TV 行尾快速追剧；预约行已有预约钮
+                    // 不重复，手机/PC 不加钮。
+                    followed: widget.store.isFavorite(item.drama.id),
+                    onFollow: upcoming || !remote
+                        ? null
+                        : () => quickFollow(context, widget.store, item.drama),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  /// TV 海报栅格：列数按可用宽度算（目标卡宽约 195，
+  /// 1280 宽落 6 列同糖葫芦，宽屏更多列、窄屏更少列，
+  /// 不写死）。卡高=海报 3:4+标题两行+指标一行，行距
+  /// 写入段表供屏外先滚估算。与列表共用滚动控制器，
+  /// 触底翻页口径不变。
+  Widget _tvGridView(
+    RankingBoard board,
+    List<RankingItem> items,
+    double inset,
+  ) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final avail = constraints.maxWidth - inset * 2;
+        final cols = (avail / 195).round().clamp(3, 12);
+        const spacing = 16.0;
+        const runSpacing = 18.0;
+        final cardWidth = (avail - (cols - 1) * spacing) / cols;
+        // 海报 3:4 + 间距 8 + 标题两行 39 + 指标行 20。
+        final extent = cardWidth * 4 / 3 + 67;
+        _tvCols = cols;
+        _tvRowPitch = extent + runSpacing;
+        return GridView.builder(
           controller: _boardScroll(board),
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(inset, 6, inset, 32),
+          // ignore: deprecated_member_use
+          cacheExtent: 600,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisSpacing: runSpacing,
+            crossAxisSpacing: spacing,
+            mainAxisExtent: extent,
+          ),
           itemCount: items.length,
           itemBuilder: (context, i) {
             final item = items[i];
             final upcoming = item.isUpcoming || board.isSubscribe;
-            final form = AppScope.formFactorOf(context);
-            final remote =
-                form == FormFactor.pad || form == FormFactor.television;
-            return _RankRow(
-              rowFocusNode: _pool.node('rank|row|${board.id}|$i'),
+            return _RankCard(
+              cardFocusNode: _pool.node('rank|row|${board.id}|$i'),
               trailingFocusNode: _pool.node('rank|trailing|${board.id}|$i'),
               item: item,
               repository: _repository,
-              television: AppScope.of(context).television,
               upcoming: upcoming,
               reserved: upcoming && _book.isReserved(item.drama.id),
               onTap: () => upcoming
@@ -1093,16 +1385,14 @@ class _RankingsPageState extends State<RankingsPage> {
               onReserve: upcoming
                   ? () => unawaited(_reserve(item.drama, i, board.id))
                   : null,
-              // 非预约行 pad/TV 行尾快速追剧；预约行已有预约钮
-              // 不重复，手机/PC 不加钮。
               followed: widget.store.isFavorite(item.drama.id),
-              onFollow: upcoming || !remote
+              onFollow: upcoming
                   ? null
                   : () => quickFollow(context, widget.store, item.drama),
             );
           },
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1120,12 +1410,16 @@ class _BoardChipRow extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.strong = false,
+    this.redSelected = false,
     this.focusNodes,
   });
   final double inset;
   final List<String> labels;
   final int selected;
   final bool strong;
+
+  /// TV 单行榜单胶囊红选中（糖葫芦口径）；其余形态白胶囊。
+  final bool redSelected;
   final ValueChanged<int> onTap;
 
   /// 段表登记的胶囊节点（与 labels 一一对应）；不传自带节点。
@@ -1151,13 +1445,12 @@ class _BoardChipRow extends StatelessWidget {
                 label: label,
                 selected: i == selected,
                 strong: strong,
+                redSelected: redSelected,
                 television: television,
                 focusNode: focusNodes?[i],
                 // 遥控焦点落胶囊即选中（同 TvTabRow 口径），
                 // 焦点与选中不脱节；同值守卫防重复触发加载。
-                onFocusSelect: remote && i != selected
-                    ? () => onTap(i)
-                    : null,
+                onFocusSelect: remote && i != selected ? () => onTap(i) : null,
                 onTap: () => onTap(i),
               ),
             ),
@@ -1193,9 +1486,7 @@ class _CircleButton extends StatelessWidget {
       radius: 999,
       child: Material(
         color: V3.circleButton,
-        shape: const CircleBorder(
-          side: BorderSide(color: V3.glassCardBorder),
-        ),
+        shape: const CircleBorder(side: BorderSide(color: V3.glassCardBorder)),
         child: InkWell(
           customBorder: const CircleBorder(),
           autofocus: autofocus,
@@ -1223,6 +1514,7 @@ class _BoardChip extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.strong = false,
+    this.redSelected = false,
     this.television = false,
     this.focusNode,
     this.onFocusSelect,
@@ -1232,6 +1524,9 @@ class _BoardChip extends StatelessWidget {
   final VoidCallback onTap;
   final FocusNode? focusNode;
 
+  /// 选中红底白字（TV 单行）；默认白胶囊黑字不变。
+  final bool redSelected;
+
   /// 遥控落焦即选中回调（已选中/非遥控时为 null）。
   final VoidCallback? onFocusSelect;
 
@@ -1239,9 +1534,11 @@ class _BoardChip extends StatelessWidget {
   final bool strong;
   final bool television;
 
+  static const _red = Color(0xFFE60023);
+
   @override
   Widget build(BuildContext context) => Material(
-    color: selected ? V3.pillWhite : V3.glassCard,
+    color: selected ? (redSelected ? _red : V3.pillWhite) : V3.glassCard,
     borderRadius: BorderRadius.circular(V3.radiusPill),
     child: InkWell(
       borderRadius: BorderRadius.circular(V3.radiusPill),
@@ -1260,13 +1557,17 @@ class _BoardChip extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(V3.radiusPill),
           border: Border.all(
-            color: selected ? V3.pillWhite : V3.glassCardBorder,
+            color: selected
+                ? (redSelected ? _red : V3.pillWhite)
+                : V3.glassCardBorder,
           ),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? V3.onPillWhite : V3.textSecondary,
+            color: selected
+                ? (redSelected ? Colors.white : V3.onPillWhite)
+                : V3.textSecondary,
             fontSize: television ? V3.fontChipTv : V3.fontChip,
             fontWeight: strong ? FontWeight.w800 : FontWeight.w600,
           ),
@@ -1274,6 +1575,33 @@ class _BoardChip extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// 指标文案：接口 metric 原文优先（如「评分9.6」「125万
+/// 收藏」「5020万热度」）；原文缺失时 TV 才回退真实字段
+/// score/heat/views，字段没有就不显示，绝不造数字。
+/// 手机/pad 不加 score 回退，保持原口径。
+String _rankingMetricText(RankingItem item, {required bool television}) {
+  if (item.metric.isNotEmpty) return item.metric;
+  final drama = item.drama;
+  if (television && drama.score.isNotEmpty) return tr('评分{0}', [drama.score]);
+  if (drama.heat.isNotEmpty) return tr('{0}热度', [drama.heat]);
+  return drama.views;
+}
+
+/// 指标配色：TV 评分/收藏红（糖葫芦口径），预约橙、社交
+/// 金、热度金；非 TV 沿用原配色。
+Color _rankingMetricColor(RankingItem item, {required bool television}) {
+  if (television &&
+      (item.metricType == 'score' || item.metricType == 'collect')) {
+    return const Color(0xFFFF4040);
+  }
+  return switch (item.metricType) {
+    'score' => V3.rating,
+    'expect' => V3.metricExpect,
+    'share' || 'collect' || 'like' => V3.metricSocial,
+    _ => V3.rating,
+  };
 }
 
 class _RankRow extends StatefulWidget {
@@ -1347,23 +1675,16 @@ class _RankRowState extends State<_RankRow> {
     return KeyEventResult.ignored;
   }
 
-  /// 指标按口径着色，文案始终接口原文。
-  Color get _metricColor => switch (widget.item.metricType) {
-    'score' => V3.rating,
-    'expect' => V3.metricExpect,
-    'share' || 'collect' || 'like' => V3.metricSocial,
-    _ => V3.rating,
-  };
+  /// 指标按口径着色，文案始终接口原文（TV 缺原文才回退
+  /// 真实 score/heat/views 字段）。
+  Color get _metricColor =>
+      _rankingMetricColor(widget.item, television: widget.television);
 
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
     final drama = item.drama;
-    final metric = item.metric.isNotEmpty
-        ? item.metric
-        : drama.heat.isNotEmpty
-        ? tr('{0}热度', [drama.heat])
-        : drama.views;
+    final metric = _rankingMetricText(item, television: widget.television);
     final rankColor = switch (item.rank) {
       1 => V3.rankGold,
       2 => V3.rankSilver,
@@ -1408,8 +1729,11 @@ class _RankRowState extends State<_RankRow> {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(V3.radiusPoster),
                       child: SizedBox(
-                        width: widget.television ? 96 : 76,
-                        height: widget.television ? 128 : 104,
+                        // TV 列表行收紧：海报 84x112+上下 10
+                        // =132 行高（原 148 大空白），信息列
+                        // 补简介行提高密度。
+                        width: widget.television ? 84 : 76,
+                        height: widget.television ? 112 : 104,
                         child: CoverImage(
                           drama: drama,
                           repository: widget.repository,
@@ -1458,13 +1782,36 @@ class _RankRowState extends State<_RankRow> {
                           height: 1.3,
                         ),
                       ),
-                      if (drama.category.isNotEmpty) ...[
+                      if (drama.category.isNotEmpty ||
+                          (widget.television && episodes.isNotEmpty)) ...[
                         const SizedBox(height: 6),
                         Text(
-                          drama.category,
+                          // TV 元信息行：分类·集数（真实字段，
+                          // 缺哪项少哪项）；非 TV 只分类不变。
+                          [
+                            if (drama.category.isNotEmpty) drama.category,
+                            if (widget.television && episodes.isNotEmpty)
+                              episodes,
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: V3.textTertiary,
                             fontSize: V3.fontCardSub,
+                          ),
+                        ),
+                      ],
+                      if (widget.television &&
+                          drama.description.trim().isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          drama.description.trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: V3.textSecondary,
+                            fontSize: V3.fontCardSub,
+                            height: 1.35,
                           ),
                         ),
                       ],
@@ -1497,9 +1844,7 @@ class _RankRowState extends State<_RankRow> {
                           ? FilledButton.styleFrom(
                               backgroundColor: V3.bgCard,
                               foregroundColor: V3.textSecondary,
-                              side: const BorderSide(
-                                color: V3.glassCardBorder,
-                              ),
+                              side: const BorderSide(color: V3.glassCardBorder),
                             )
                           : null,
                       icon: Icon(
@@ -1522,6 +1867,233 @@ class _RankRowState extends State<_RankRow> {
                 ],
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// TV 栅格海报卡（照糖葫芦版式自写）：TOP1 红/TOP2 橙/
+/// TOP3 蓝/#4… 角标、集数徽标（可信集数才显）、标题下
+/// 真实指标原文（评分/收藏红，字段缺失不显不造）。
+/// 卡 OK 进详情（预约榜走预约）；卡下键进追剧/预约钮
+/// （段表在页面，294 快速追剧口径：追剧钮仅卡/钮聚焦
+/// 显形，预约钮常显且已预约不禁用保焦）。
+class _RankCard extends StatefulWidget {
+  const _RankCard({
+    required this.cardFocusNode,
+    required this.trailingFocusNode,
+    required this.item,
+    required this.repository,
+    required this.onTap,
+    this.upcoming = false,
+    this.reserved = false,
+    this.onReserve,
+    this.followed,
+    this.onFollow,
+  });
+  final FocusNode cardFocusNode;
+  final FocusNode trailingFocusNode;
+  final RankingItem item;
+  final AppRepository repository;
+  final VoidCallback onTap;
+  final bool upcoming;
+  final bool reserved;
+  final VoidCallback? onReserve;
+  final bool? followed;
+  final VoidCallback? onFollow;
+
+  @override
+  State<_RankCard> createState() => _RankCardState();
+}
+
+class _RankCardState extends State<_RankCard> {
+  bool _cardFocused = false;
+  bool _trailingFocused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final drama = item.drama;
+    final metric = _rankingMetricText(item, television: true);
+    final episodes = drama.episodeLabel;
+    final capsuleVisible = _cardFocused || _trailingFocused;
+    final (badgeText, badgeColor) = switch (item.rank) {
+      1 => ('TOP 1', const Color(0xFFE60023)),
+      2 => ('TOP 2', const Color(0xFFFF9500)),
+      3 => ('TOP 3', const Color(0xFF0096E6)),
+      _ => ('#${item.rank}', Colors.black54),
+    };
+    return Semantics(
+      label: drama.title,
+      child: FocusRing(
+        radius: V3.radiusPoster,
+        child: InkWell(
+          focusNode: widget.cardFocusNode,
+          onTap: widget.onTap,
+          borderRadius: BorderRadius.circular(V3.radiusPoster),
+          focusColor: Colors.transparent,
+          onFocusChange: (focused) {
+            if (_cardFocused != focused) {
+              setState(() => _cardFocused = focused);
+            }
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AspectRatio(
+                aspectRatio: 3 / 4,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(V3.radiusPoster),
+                      child: CoverImage(
+                        drama: drama,
+                        repository: widget.repository,
+                        placeholder: const ColoredBox(color: V3.bgCard),
+                      ),
+                    ),
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeColor,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          badgeText,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (episodes.isNotEmpty)
+                      Positioned(
+                        left: 6,
+                        bottom: 6,
+                        // 追剧胶囊显形时让位，避免压住集数徽标。
+                        child: Opacity(
+                          opacity: capsuleVisible && !widget.upcoming ? 0 : 1,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(
+                                V3.radiusBadge,
+                              ),
+                            ),
+                            child: Text(
+                              episodes,
+                              style: const TextStyle(
+                                fontSize: V3.fontBadge,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onFocusChange: (focused) {
+                          if (_trailingFocused != focused) {
+                            setState(() => _trailingFocused = focused);
+                          }
+                        },
+                        child: widget.upcoming
+                            ? FilledButton.icon(
+                                focusNode: widget.trailingFocusNode,
+                                style: widget.reserved
+                                    ? FilledButton.styleFrom(
+                                        backgroundColor: V3.bgCard,
+                                        foregroundColor: V3.textSecondary,
+                                        side: const BorderSide(
+                                          color: V3.glassCardBorder,
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                      )
+                                    : FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                icon: Icon(
+                                  widget.reserved
+                                      ? Icons.event_available_rounded
+                                      : Icons.event_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  widget.reserved ? tr('已预约') : tr('预约'),
+                                ),
+                                onPressed: widget.onReserve,
+                              )
+                            : AnimatedOpacity(
+                                opacity: capsuleVisible ? 1 : 0,
+                                duration: const Duration(milliseconds: 120),
+                                child: IgnorePointer(
+                                  ignoring: !capsuleVisible,
+                                  child: ExcludeSemantics(
+                                    excluding: !capsuleVisible,
+                                    child: FollowCapsuleButton(
+                                      followed: widget.followed ?? false,
+                                      onPressed: widget.onFollow!,
+                                      focusNode: widget.trailingFocusNode,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 39,
+                child: Text(
+                  drama.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: V3.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    height: 1.3,
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 20,
+                child: metric.isEmpty
+                    ? null
+                    : Text(
+                        metric,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _rankingMetricColor(item, television: true),
+                          fontSize: V3.fontCardSubTv,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+              ),
+            ],
           ),
         ),
       ),

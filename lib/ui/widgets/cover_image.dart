@@ -83,6 +83,12 @@ class DramaCover extends StatelessWidget {
             repository: AppScope.of(context).repository,
             placeholder: placeholder,
             decodeWidth: decodeWidth,
+            // 遥控形态（TV/pad）封面失败不摆重试钮：它会
+            // 劫走栅格方向键逐格落点（卡→重试钮→下一卡），
+            // 且遥控无点按重试路径；手机/PC 保留点按重试。
+            retryable:
+                AppScope.formFactorOf(context) != FormFactor.television &&
+                AppScope.formFactorOf(context) != FormFactor.pad,
           )
         : placeholder;
     final blurred =

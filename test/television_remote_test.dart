@@ -7,6 +7,8 @@ import 'package:duanju_app/ui/downloads/downloads_page.dart';
 import 'package:duanju_app/ui/follow/follow_page.dart';
 import 'package:duanju_app/ui/ranking/ranking_page.dart';
 import 'package:duanju_app/ui/search/search_page.dart';
+import 'package:duanju_app/ui/shell/app_shell.dart';
+import 'package:duanju_app/ui/v3/v3_home.dart';
 import 'package:duanju_app/ui/settings/settings_page.dart';
 import 'package:duanju_app/ui/swipe/swipe_feed_page.dart';
 import 'package:duanju_app/ui/terms_page.dart';
@@ -365,13 +367,23 @@ void main() {
     });
   });
 
-  group('TV 栅格列数：164 侧栏后卡宽约 150', () {
+  group('TV 栅格列数：窄侧栏后卡宽约 150', () {
+    test('侧栏宽占比钳制：960/1067/1280/1920/3840 逻辑宽', () {
+      // 糖葫芦实测 120px/1600px=7.5%，密度 1.5 换算
+      // 80 逻辑单位；公式逻辑宽 7.5% 钳 72–120dp。
+      expect(televisionSideBarWidth(960), 72);
+      expect(televisionSideBarWidth(1067), closeTo(80, 0.1));
+      expect(televisionSideBarWidth(1280), 96);
+      expect(televisionSideBarWidth(1920), 120);
+      expect(televisionSideBarWidth(3840), 120);
+    });
+
     test('1920/1280/960 内容宽列数与卡宽', () {
-      // 内容宽 = 屏宽 - 164 侧栏 - 40*2 首页 inset。
+      // 内容宽 = 屏宽 - 侧栏（7.5% 钳制）- 40*2 首页 inset。
       final cases = <(double, int, double)>[
-        (1920 - 164 - 80, 10, 151),
-        (1280 - 164 - 80, 6, 158),
-        (960 - 164 - 80, 4, 166),
+        (1920 - 120 - 80, 10, 156),
+        (1280 - 96 - 80, 7, 142),
+        (960 - 72 - 80, 5, 147),
       ];
       for (final (width, columns, tile) in cases) {
         final (actual, gap, _) = dramaGridLayoutFor(
@@ -390,6 +402,74 @@ void main() {
       expect(dramaGridLayoutFor(FormFactor.pad, 1280).$1, 7);
     });
   });
+
+  testWidgets(
+    'TV 三档尺寸：720p/1080p/4K 侧栏宽/列数/无溢出',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      addTearDown(tester.view.reset);
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      await tester.runAsync(() => store.setAcceptedTerms(termsVersion));
+      await tester.runAsync(() => store.setDisplayMode('television'));
+      // (物理宽, 物理高, density, 期望侧栏逻辑宽, 发现列数)
+      final cases = <(double, double, double, double, int)>[
+        (1280, 720, 1, 96, 5),
+        (1920, 1080, 1, 120, 5),
+        (3840, 2160, 2, 120, 5),
+        (3840, 2160, 1, 120, 9),
+        (1600, 900, 1.5, 80, 5),
+      ];
+      for (final (width, height, dpr, sideWidth, discoverCols) in cases) {
+        tester.view.physicalSize = Size(width, height);
+        tester.view.devicePixelRatio = dpr;
+        await tester.pumpWidget(
+          DuanjuApp(
+            repository: FakeRepository(),
+            store: store,
+            television: true,
+            touchscreen: false,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: '${width}x$height@$dpr 无溢出',
+        );
+        expect(
+          tester.getSize(find.byKey(const ValueKey('side-bar'))).width,
+          sideWidth,
+          reason: '${width}x$height@$dpr 侧栏宽',
+        );
+        final logicalWidth = width / dpr;
+        final gridWidth = logicalWidth - sideWidth - 80;
+        expect(
+          V3HomeState.tvDiscoverColumns(gridWidth),
+          discoverCols,
+          reason: '${width}x$height@$dpr 发现列数',
+        );
+        // 五入口都在且焦点可达：下键到推荐。
+        for (final text in ['发现', '推荐', '我的', '下载', '设置']) {
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('side-bar')),
+              matching: find.text(text),
+            ),
+            findsOneWidget,
+            reason: '${width}x$height@$dpr $text',
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
+      await tester.pump(const Duration(seconds: 3));
+    },
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
 
   testWidgets(
     '盒子误判平板：按遥控确认键切回电视形态并持久化，顶栏可达',
@@ -431,9 +511,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
 
       expect(store.displayMode, 'television');
-      // TV 壳层是 164 左侧栏（对齐糖葫芦），不再是顶胶囊。
+      // TV 壳层是窄左侧栏（1280 逻辑宽 7.5%=96，对齐
+      // 糖葫芦），不再是顶胶囊。
       expect(find.byKey(const ValueKey('side-bar')), findsOneWidget);
-      expect(tester.getSize(find.byKey(const ValueKey('side-bar'))).width, 164);
+      expect(tester.getSize(find.byKey(const ValueKey('side-bar'))).width, 96);
       expect(find.byKey(const ValueKey('nav-explore')), findsOneWidget);
       // 自救后初始焦点落在侧栏发现钮，不是只有整页
       // FocusScope 的悬空焦点（画面无可见落点）。
@@ -472,6 +553,69 @@ void main() {
   );
 
   testWidgets(
+    'TV shell 焦点：切 tab 焦点同步、焦点丢失自救落内容首键不吞',
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+    (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final store = (await tester.runAsync(
+        () => openStore({}, null, null, false),
+      ))!;
+      addTearDown(store.dispose);
+      await tester.runAsync(() => store.setAcceptedTerms(termsVersion));
+      await tester.pumpWidget(
+        DuanjuApp(
+          repository: FakeRepository(),
+          store: store,
+          television: true,
+          touchscreen: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      String? label() => FocusManager.instance.primaryFocus?.debugLabel;
+      expect(label(), 'nav-explore');
+
+      // 焦点在推荐动作钮时点选「我的」切 tab：焦点同步
+      // 到我的钮，选中与焦点不脱节。
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(label(), 'side-recommend');
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('side-bar')),
+          matching: find.text('我的'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(label(), 'nav-mine', reason: '切 tab 焦点同步新 tab 钮');
+
+      // 焦点丢失（只剩 scope）按方向键：自救排除侧栏/
+      // 顶栏壳层钮落内容区，且首键不吞交段表移格，
+      // 不落回侧栏当前 tab。
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final rescued = label() ?? '';
+      expect(
+        FocusManager.instance.primaryFocus,
+        isNot(isA<FocusScopeNode>()),
+        reason: '自救落真实节点',
+      );
+      expect(rescued.startsWith('nav-'), isFalse, reason: '不落侧栏 $rescued');
+      expect(rescued.startsWith('side-'), isFalse, reason: '不落侧栏 $rescued');
+      expect(rescued.startsWith('top-'), isFalse, reason: '不落顶栏 $rescued');
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(seconds: 1));
+    },
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets(
     'TV 形态启动即左侧栏五项，下键移焦不切页、确认键分发',
     variant: TargetPlatformVariant.only(TargetPlatform.android),
     (tester) async {
@@ -496,10 +640,26 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       String? label() => FocusManager.instance.primaryFocus?.debugLabel;
-      // 164 侧栏五项连续排列：发现/推荐/我的/下载/设置，
+      // 窄侧栏五项竖排：发现/推荐/我的/下载/设置，
       // 无菜单钮；初始焦点侧栏发现钮（可见落点）。
+      // 1920 逻辑宽侧栏钳上限 120。
       expect(find.byKey(const ValueKey('side-bar')), findsOneWidget);
-      expect(tester.getSize(find.byKey(const ValueKey('side-bar'))).width, 164);
+      expect(tester.getSize(find.byKey(const ValueKey('side-bar'))).width, 120);
+      // 选中发现红字，未选中推荐非红（无白色大胶囊）。
+      final discoverText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('side-bar')),
+          matching: find.text('发现'),
+        ),
+      );
+      expect(discoverText.style?.color, const Color(0xFFF50F23));
+      final recommendText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('side-bar')),
+          matching: find.text('推荐'),
+        ),
+      );
+      expect(recommendText.style?.color, isNot(const Color(0xFFF50F23)));
       for (final key in [
         'nav-explore',
         'side-recommend',
@@ -757,11 +917,7 @@ void main() {
       // 卡片下键先进追剧钮（六键快速追剧），再下键走同列下一行。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
-      expect(
-        find.textContaining('追剧'),
-        findsWidgets,
-        reason: '卡片下键进追剧钮',
-      );
+      expect(find.textContaining('追剧'), findsWidgets, reason: '卡片下键进追剧钮');
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await pumpUntil(
         tester,
@@ -795,7 +951,7 @@ void main() {
   );
 
   testWidgets(
-    'TV 首页：分类首个左键与栅格首列左键回侧栏，胶囊高64圆角14',
+    'TV 首页：分类首个左键与栅格首列左键回侧栏，胶囊高64全圆角',
     variant: TargetPlatformVariant.only(TargetPlatform.android),
     (tester) async {
       tester.view.physicalSize = const Size(1920, 1080);
@@ -830,14 +986,14 @@ void main() {
       String? label() => FocusManager.instance.primaryFocus?.debugLabel;
       expect(label(), 'nav-explore');
 
-      // 分类胶囊 TV 尺寸：高 64、底圆角 14（局部覆盖，
-      // 不改全局 chip token）。
+      // 分类胶囊 TV 尺寸：高 64、全圆角（301 糖葫芦
+      // 胶囊行，局部覆盖不改全局 chip token）。
       final capsules = find.byWidgetPredicate(
         (widget) =>
             widget is DecoratedBox &&
             widget.decoration is BoxDecoration &&
             (widget.decoration as BoxDecoration).borderRadius ==
-                BorderRadius.circular(14),
+                BorderRadius.circular(999),
       );
       expect(capsules, findsWidgets);
       expect(tester.getSize(capsules.first).height, 64);
@@ -866,8 +1022,8 @@ void main() {
       }
       expect(label(), 'nav-explore', reason: '分类首个左键回侧栏发现钮');
 
-      // 再进分类、下键进栅格第一张图（卡宽约 151），
-      // 首列左键回侧栏发现钮。
+      // 再进分类、下键进发现栅格第一张图（301 五列大
+      // 海报，1920 逻辑宽卡宽约 328），首列左键回侧栏。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       expect(label(), 'top-source');
@@ -887,7 +1043,7 @@ void main() {
       final tileBox =
           FocusManager.instance.primaryFocus!.context!.findRenderObject()!
               as RenderBox;
-      expect(tileBox.size.width, closeTo(151, 14));
+      expect(tileBox.size.width, closeTo(328, 14));
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pump();
       expect(label(), 'nav-explore', reason: '栅格首列左键回侧栏发现钮');

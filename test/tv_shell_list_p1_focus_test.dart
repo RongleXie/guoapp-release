@@ -213,7 +213,7 @@ class _EmptySearchRepository extends FakeRepository {
 }
 
 void main() {
-  testWidgets('排行榜预约成功：已预约钮保焦，左回行/右进钮/下走行列', (tester) async {
+  testWidgets('排行榜预约成功：栅格下键进预约钮，已预约保焦/上回卡/下再进钮', (tester) async {
     _tv(tester);
     final store = await _store(tester);
     await tester.pumpWidget(
@@ -222,9 +222,18 @@ void main() {
     await _settle(tester);
     expect(find.text('预约剧1'), findsOneWidget);
 
-    Focus.of(tester.element(find.text('预约').first)).requestFocus();
-    await tester.pump();
-    _expectFocusOn(tester, find.text('预约').first, '首焦在预约钮');
+    // 301 栅格口径：首焦返回钮，下下到首卡，卡下键进
+    // 预约钮（不再是列表行右键进钮）。
+    expect(
+      FocusManager.instance.primaryFocus?.debugLabel,
+      'rank|back',
+      reason: '首焦返回钮',
+    );
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectFocusOn(tester, find.text('预约剧1'), '下下到首卡');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectFocusOn(tester, find.text('预约').first, '卡下键进预约钮');
 
     await _key(tester, LogicalKeyboardKey.select);
     await _waitText(tester, '已预约');
@@ -233,13 +242,13 @@ void main() {
     // 修复前已预约钮禁用、焦点掉回 scope 四方向全死。
     _expectFocusOn(tester, find.text('已预约'), '预约成功焦点保在已预约钮');
 
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectFocusOn(tester, find.text('预约剧1'), '左键回行主体');
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectFocusOn(tester, find.text('已预约'), '右键再进已预约钮');
+    // 钮上键回本卡，卡下键再进已预约钮，钮右键到下一格卡。
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    _expectFocusOn(tester, find.text('预约剧1'), '钮上键回本卡');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_primaryRect().top, greaterThan(0));
-    _expectFocusOn(tester, find.text('预约').first, '下键落下一行预约钮');
+    _expectFocusOn(tester, find.text('已预约'), '卡下键再进已预约钮');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectFocusOn(tester, find.text('预约剧2'), '钮右键到下一格卡');
     await tester.pump(const Duration(seconds: 5));
   }, timeout: const Timeout(Duration(seconds: 90)));
 

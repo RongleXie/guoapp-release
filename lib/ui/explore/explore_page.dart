@@ -87,11 +87,6 @@ class ExplorePageState extends State<ExplorePage> {
   final _statusActionFocus = FocusNode(debugLabel: 'explore-status-action');
   bool _pendingFirstTile = false;
 
-  /// 返回拦截已用过一次：第一次返回只回分类列（哪怕焦点
-  /// 已经在分类列也停住），第二次才退页。焦点离开分类列
-  /// 后复位，下次返回重新先回分类列。只看当前焦点判断会
-  /// 在「上键已回分类列」时第一次返回就直接退页。
-  bool _backToCategoryUsed = false;
   // TV/平板分类页显式焦点链：顶栏 → 分类胶囊 → 筛选 →
   // Hero → 网格，逐区走，不靠几何遍历乱跳（第二图问题）。
   final _headerSource = FocusNode(debugLabel: 'explore-source');
@@ -170,10 +165,7 @@ class ExplorePageState extends State<ExplorePage> {
   /// 筛选组落点：组内记住的下标（钳位），节点未构建返回 null。
   FocusNode? _filterEntry(CategoryFilter group) {
     if (group.values.isEmpty) return null;
-    final at = (_filterIndex[group.key] ?? 0).clamp(
-      0,
-      group.values.length - 1,
-    );
+    final at = (_filterIndex[group.key] ?? 0).clamp(0, group.values.length - 1);
     final node = _filterFocus['${group.key}=${group.values[at].value}'];
     return focusNodeAttached(node) ? node : null;
   }
@@ -376,15 +368,10 @@ class ExplorePageState extends State<ExplorePage> {
     return KeyEventResult.ignored;
   }
 
-  void _selectedTabFocusChanged() {
-    if (!_selectedTabFocus.hasFocus) _backToCategoryUsed = false;
-  }
-
   @override
   void initState() {
     super.initState();
     _scroll.addListener(_recordScrollOffset);
-    _selectedTabFocus.addListener(_selectedTabFocusChanged);
   }
 
   void _recordScrollOffset() {
@@ -416,7 +403,6 @@ class ExplorePageState extends State<ExplorePage> {
     _scroll.removeListener(_recordScrollOffset);
     _scroll.dispose();
     _search.dispose();
-    _selectedTabFocus.removeListener(_selectedTabFocusChanged);
     _selectedTabFocus.dispose();
     _firstTileFocus.dispose();
     _statusActionFocus.dispose();
@@ -945,28 +931,10 @@ class ExplorePageState extends State<ExplorePage> {
               ),
             )
           : page;
-      // 分类页返回先回分类列，再返回才退页（TV/平板）。
-      final remoteCategory =
-          widget.initialTabId != null && (television || form == FormFactor.pad);
-      if (!remoteCategory) return remotePage;
-      return PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          if (_backToCategoryUsed &&
-              FocusManager.instance.primaryFocus == _selectedTabFocus) {
-            Navigator.of(context).pop();
-          } else if (focusNodeAttached(_selectedTabFocus)) {
-            // 第一次返回只回分类列停住，第二次才退页；
-            // 焦点已在分类列时同样先停一次，不直接退。
-            _backToCategoryUsed = true;
-            _selectedTabFocus.requestFocus();
-          } else {
-            Navigator.of(context).pop();
-          }
-        },
-        child: remotePage,
-      );
+      // 301 BACK 直接退：分类页遥控形态一次退页，不再
+      // 先回分类列两段返回（批量/弹窗等浮层关层保留，
+      // 它们是上层路由或页内状态拦截，不走这里）。
+      return remotePage;
     },
   );
 

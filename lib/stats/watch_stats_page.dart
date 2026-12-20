@@ -50,22 +50,15 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
   };
   final _barNodes = <FocusNode>[];
 
-  /// TV 当前落焦的柱下标（null = 焦点不在柱上）：返回键
-  /// 据此先还焦分段、再按才退页（钻入/钻出口径）。柱间
-  /// 移动（含长按快选）只改值不 setState，只有 null 与
-  /// 非 null 之间变化才重建 PopScope（见 _syncBarFocusSoon）。
+  /// TV 当前落焦的柱下标（null = 焦点不在柱上）：长按
+  /// 快选据此续走。301 BACK 直接退，柱上也一次退页，
+  /// 不再先还焦分段两段返回。
   int? _focusedBar;
 
   /// 上次落焦的柱：画像段上键、分段下键都显式回这根，
   /// 不按几何落到同列的任意一根；没落过柱则回已选中的、
   /// 再没有回今天。切周期重置（柱数与含义都变了）。
   int? _lastBar;
-
-  /// _focusedBar 上次已通知重建的 null 性与合并调度标记：
-  /// 失焦/得焦通知一前一后，微任务合并后 null 性没变
-  /// 就不 setState，长按逐柱移动不整页重建。
-  bool _barFocusNotifiedNull = true;
-  bool _barFocusSyncScheduled = false;
 
   /// 画像段显式焦点节点：柱下键直达这里，段上键直达
   /// _lastBar 目标柱，上下都不走几何最近邻。
@@ -130,8 +123,10 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
 
   /// 进柱区的显式目标：上次落焦的柱优先，其次已选中
   /// 的，最后今天；分段下键与画像段上键共用同一目标。
-  int get _barTarget => (_lastBar ?? _selectedBar ?? _currentBarIndex())
-      .clamp(0, _barTotal() - 1);
+  int get _barTarget => (_lastBar ?? _selectedBar ?? _currentBarIndex()).clamp(
+    0,
+    _barTotal() - 1,
+  );
 
   /// 落焦到某柱并记为上次落焦：乐观更新 _focusedBar，
   /// 失焦通知随后到达时下标已变、不会误清成 null。
@@ -139,23 +134,6 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
     _focusedBar = index;
     _lastBar = index;
     focusSync(_barNode(index));
-    _syncBarFocusSoon();
-  }
-
-  /// _focusedBar 的 null 性变化才 setState（PopScope 的
-  /// canPop 只依赖它）：微任务合并失焦+得焦一对通知，
-  /// 柱间移动 null 性不变、不重建整页。
-  void _syncBarFocusSoon() {
-    if (_barFocusSyncScheduled) return;
-    _barFocusSyncScheduled = true;
-    scheduleMicrotask(() {
-      _barFocusSyncScheduled = false;
-      if (!mounted) return;
-      final isNull = _focusedBar == null;
-      if (isNull == _barFocusNotifiedNull) return;
-      _barFocusNotifiedNull = isNull;
-      setState(() {});
-    });
   }
 
   void _stopBarRepeat() {
@@ -181,7 +159,11 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
       _stopBarRepeat();
       return;
     }
-    final step = _barRepeatCount < 2 ? 1 : _barRepeatCount < 4 ? 3 : 5;
+    final step = _barRepeatCount < 2
+        ? 1
+        : _barRepeatCount < 4
+        ? 3
+        : 5;
     _barRepeatCount++;
     final target = (current + direction * step).clamp(0, total - 1);
     if (target == current) {
@@ -262,68 +244,59 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
     );
   }
 
+  // 301 BACK 直接退：TV 焦点在趋势柱上也一次退页，
+  // 不再先钻出柱区两段返回。
   Widget _page(BuildContext context) => Theme(
     data: glassOverlayTheme(context),
-    // TV 焦点在趋势柱上时返回键先钻出柱区、还焦周期
-    // 分段（选中当天保留），再按返回才退页；焦点不在
-    // 柱上、以及手机/PC，返回照常退页不拦截。
-    child: PopScope<void>(
-      canPop: !(AppScope.televisionOf(context) && _focusedBar != null),
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        final node = _segmentNodes[_focusedSegment]!;
-        if (focusNodeAttached(node)) focusSync(node);
-      },
-      child: Scaffold(
-        appBar: GlassAppBar(title: tr('观看统计')),
-        body: ListenableBuilder(
-          listenable: store,
-          builder: (context, _) {
-            final stats = WatchStats.of(
-              history: store.historyAll,
-              followingCount: store.favoritesAll.length,
-            );
-            final log = WatchLog(store.preferences, profileId: store.profile.id);
-            return ListView(
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 14,
-                  children: [
-                    _summary(context, log),
-                    _displaySection(context, 'stats-trend', _trend(context, log)),
-                    _displaySection(
-                      context,
-                      'stats-portrait',
-                      _portrait(context, stats, log),
-                      node: _portraitNode,
-                      onKeyEvent: _portraitKey,
+    child: Scaffold(
+      appBar: GlassAppBar(title: tr('观看统计')),
+      body: ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final stats = WatchStats.of(
+            history: store.historyAll,
+            followingCount: store.favoritesAll.length,
+          );
+          final log = WatchLog(store.preferences, profileId: store.profile.id);
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 32),
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 14,
+                children: [
+                  _summary(context, log),
+                  _displaySection(context, 'stats-trend', _trend(context, log)),
+                  _displaySection(
+                    context,
+                    'stats-portrait',
+                    _portrait(context, stats, log),
+                    node: _portraitNode,
+                    onKeyEvent: _portraitKey,
+                  ),
+                  if (stats.top.isNotEmpty) _top(context, stats),
+                  _displaySection(
+                    context,
+                    'stats-calendar',
+                    _calendar(context, log),
+                  ),
+                  _displaySection(
+                    context,
+                    'stats-hours',
+                    _hours(context, stats),
+                  ),
+                  Text(
+                    tr('总时长按观看进度估算；每日时长从本功能上线起真实记录，之前的日子不补算。统计只存本机。'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
-                    if (stats.top.isNotEmpty) _top(context, stats),
-                    _displaySection(
-                      context,
-                      'stats-calendar',
-                      _calendar(context, log),
-                    ),
-                    _displaySection(
-                      context,
-                      'stats-hours',
-                      _hours(context, stats),
-                    ),
-                    Text(
-                      tr('总时长按观看进度估算；每日时长从本功能上线起真实记录，之前的日子不补算。统计只存本机。'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     ),
   );
@@ -613,8 +586,7 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
   /// 下键同一目标），不按几何落到同列任意一根；下键
   /// 交页键去常看/日历段，左右由展示段通用口径停住。
   KeyEventResult _portraitKey(KeyEvent event) {
-    if (event is KeyUpEvent ||
-        event.logicalKey != LogicalKeyboardKey.arrowUp) {
+    if (event is KeyUpEvent || event.logicalKey != LogicalKeyboardKey.arrowUp) {
       return KeyEventResult.ignored;
     }
     final target = _barTarget;
@@ -769,8 +741,7 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
     ) {
       // TV 已选中的柱提亮（与今天柱同档），移开焦点后仍
       // 看得出选的是哪天；手机/PC 视觉不变。
-      final bright =
-          bar.current || (television && _selectedBar == index);
+      final bright = bar.current || (television && _selectedBar == index);
       return Column(
         mainAxisAlignment: MainAxisAlignment.end,
         spacing: 6,
@@ -790,9 +761,7 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
               _Period.month => 7,
               _Period.year => 18,
             },
-            height: maxSeconds == 0
-                ? 4
-                : 4 + 118.0 * bar.seconds / maxSeconds,
+            height: maxSeconds == 0 ? 4 : 4 + 118.0 * bar.seconds / maxSeconds,
             decoration: BoxDecoration(
               gradient: bright
                   ? const LinearGradient(
@@ -817,9 +786,7 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: bar.current ? FontWeight.w700 : FontWeight.w400,
-                color: bar.current
-                    ? null
-                    : (dark ? V3.textTertiary : null),
+                color: bar.current ? null : (dark ? V3.textTertiary : null),
               ),
             ),
           ),
@@ -862,7 +829,6 @@ class _WatchStatsPageState extends State<WatchStatsPage> {
               // 旧柱失焦不误清、不触发重建调度。
               return;
             }
-            _syncBarFocusSoon();
           },
           onKeyEvent: (_, event) {
             final key = event.logicalKey;

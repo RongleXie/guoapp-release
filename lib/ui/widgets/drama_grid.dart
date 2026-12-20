@@ -19,13 +19,12 @@ import 'motion/motion_widgets.dart';
 (int, double, double) _gridLayoutFor(FormFactor form, double width) =>
     switch (form) {
       FormFactor.phone => (3, V3.cardGap, 22.0),
-      // TV 对齐糖葫芦：164 侧栏后内容宽 1676（1920 屏），
-      // 卡宽目标 ~150：(1676+18)/168=10 列、卡 151；
-      // 1280→6 列卡 158，960→4 列卡 166。首页/分类页/
-      // 搜索页/骨架屏共用此公式，一处改三页对齐；
-      // 追剧/历史走 _posterGridLayoutFor 固定 5 列不动。
+      // TV 对齐糖葫芦：窄侧栏（逻辑宽 7.5% 钳 72–120）
+      // 后卡宽目标 ~150，按内容宽算列钳 3–16（4K 低
+      // 密度逻辑宽加列防卡宽失控）。首页/分类页/搜索页/
+      // 骨架屏共用此公式；追剧/历史同公式在各自页面。
       FormFactor.television => (
-        ((width + V3.cardGapTv) / 168).floor().clamp(3, 12),
+        ((width + V3.cardGapTv) / 168).round().clamp(3, 16),
         V3.cardGapTv,
         24.0,
       ),

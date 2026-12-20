@@ -251,6 +251,12 @@ class _CalendarPageState extends State<CalendarPage> {
   bool _pageHadFocus = false;
   FocusNode? _lastFocusNode;
 
+  /// 首段初始落焦是否已安排：加载期只有「我的追剧」段时
+  /// 不先落焦/选中它，站源数据到达后选中跳回首段、焦点
+  /// 还停在我的追剧胶囊（豆包二轮 P2）。加载完钉住首段
+  /// 为默认选中并落焦一次，用户已自行移焦则不抢。
+  bool _initialSegmentLanded = false;
+
   /// pad 首键停靠节点：pad 进页不 autofocus 任何控件（触摸
   /// 优先），焦点停在路由 scope 时方向键走框架几何遍历、
   /// 第一下落左上返回钮，段表 handler 根本收不到键。故
@@ -1077,7 +1083,13 @@ class _CalendarPageState extends State<CalendarPage> {
   }
 
   /// 当前段/类型/条目数（段表判定用，与 build 同口径）。
-  ({_Segment? segment, int segmentIndex, List<String> kinds, int kindIndex, int count})
+  ({
+    _Segment? segment,
+    int segmentIndex,
+    List<String> kinds,
+    int kindIndex,
+    int count,
+  })
   get _zoneState {
     final snapshot = _snapshot;
     final segments = snapshot.segments;
@@ -1139,12 +1151,9 @@ class _CalendarPageState extends State<CalendarPage> {
           ? null
           : () {
               final segment = _zoneState.segment;
-              final scroll = segment == null
-                  ? null
-                  : _segmentScrolls[segment];
+              final scroll = segment == null ? null : _segmentScrolls[segment];
               if (scroll == null || !scroll.hasClients) return;
-              final rowHeight =
-                  AppScope.of(context).television ? 148.0 : 124.0;
+              final rowHeight = AppScope.of(context).television ? 148.0 : 124.0;
               // 汇总行占首格，行下标 +1 估算滚动位置。
               final target = ((listIndex + 1) * rowHeight).clamp(
                 scroll.position.minScrollExtent,
@@ -1253,9 +1262,7 @@ class _CalendarPageState extends State<CalendarPage> {
       case 'row' || 'trailing':
         final trailing = zone == 'trailing';
         if (direction == TraversalDirection.left) {
-          trailing
-              ? go('cal|row|${segment?.name}|$index')
-              : _exitLeft();
+          trailing ? go('cal|row|${segment?.name}|$index') : _exitLeft();
         } else if (direction == TraversalDirection.right) {
           if (!trailing) {
             go('cal|trailing|${segment?.name}|$index', listIndex: index);
@@ -1318,6 +1325,14 @@ class _CalendarPageState extends State<CalendarPage> {
     final snapshot = _snapshot;
     final segments = snapshot.segments;
     _pagerSegments = segments;
+    // 默认选中口径：首轮加载完成后钉住第一个有数据的段
+    // （今日上新优先，站源无日期数据时才是我的追剧）。
+    // 加载期不钉——此时只有本地我的追剧段（且 _loading
+    // 因它有数据为 false，不能拿它当加载完成判据），
+    // 钉了数据到达后选中与焦点脱节（豆包二轮 P2）。
+    if (!_busy && _segment == null && segments.isNotEmpty) {
+      _segment = segments.first;
+    }
     final segment = segments.contains(_segment)
         ? _segment!
         : segments.firstOrNull;
@@ -1336,6 +1351,29 @@ class _CalendarPageState extends State<CalendarPage> {
     if (paged && segment != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _followPager());
     }
+    // 加载完首段落焦一次：加载期不 autofocus 临时段胶囊
+    // （见 _initialSegmentLanded），数据到达后焦点落默认
+    // 选中段；用户已在页内移焦（返回/刷新）则不抢。
+    if (television && !_busy && segmentIndex >= 0 && !_initialSegmentLanded) {
+      _initialSegmentLanded = true;
+      final index = segmentIndex;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || pageRouteCovered(context)) return;
+        final primary = FocusManager.instance.primaryFocus;
+        var inside = false;
+        primary?.context?.visitAncestorElements((element) {
+          if (element == context) {
+            inside = true;
+            return false;
+          }
+          return true;
+        });
+        if (inside && primary is! FocusScopeNode) return;
+        final node = _pool.node('cal|segment|$index');
+        if (focusNodeAttached(node)) node.requestFocus();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
     if (_remote) {
       rescueZoneFocus(
         context,
@@ -1351,36 +1389,37 @@ class _CalendarPageState extends State<CalendarPage> {
         deferred: true,
       );
     }
-    return _remoteWrap(Scaffold(
-      appBar: AppBar(
-        // 遥控形态显式返回钮进段表（白色细边）；
-        // 手机/PC 保持 AppBar 默认返回，界面不动。
-        leading: !_remote
-            ? null
-            : FocusRing(
-                radius: 999,
-                child: IconButton(
-                  icon: const Icon(Icons.arrow_back_rounded),
-                  tooltip: tr('返回'),
-                  focusNode: _pool.node('cal|back'),
-                  onPressed: () => Navigator.of(context).maybePop(),
+    return _remoteWrap(
+      Scaffold(
+        appBar: AppBar(
+          // 遥控形态显式返回钮进段表（白色细边）；
+          // 手机/PC 保持 AppBar 默认返回，界面不动。
+          leading: !_remote
+              ? null
+              : FocusRing(
+                  radius: 999,
+                  child: IconButton(
+                    icon: const Icon(Icons.arrow_back_rounded),
+                    tooltip: tr('返回'),
+                    focusNode: _pool.node('cal|back'),
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
                 ),
+          title: Text(tr('新剧日历')),
+          actions: [
+            FocusRing(
+              radius: 999,
+              child: IconButton(
+                icon: const Icon(Icons.refresh_rounded),
+                tooltip: tr('刷新'),
+                focusNode: _pool.node('cal|refresh'),
+                // busy 不禁用（_load 内守卫拦重复），保焦。
+                onPressed: () => unawaited(_load(force: true)),
               ),
-        title: Text(tr('新剧日历')),
-        actions: [
-          FocusRing(
-            radius: 999,
-            child: IconButton(
-              icon: const Icon(Icons.refresh_rounded),
-              tooltip: tr('刷新'),
-              focusNode: _pool.node('cal|refresh'),
-              // busy 不禁用（_load 内守卫拦重复），保焦。
-              onPressed: () => unawaited(_load(force: true)),
             ),
-          ),
-        ],
-      ),
-      body: Column(
+          ],
+        ),
+        body: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (_busy && segments.isNotEmpty)
@@ -1396,8 +1435,7 @@ class _CalendarPageState extends State<CalendarPage> {
                   selected: segmentIndex,
                   inset: inset,
                   television: television,
-                  autofocusIndex: television ? segmentIndex : -1,
-                  selectOnFocus: _remote,
+                  autofocusIndex: television && !_busy ? segmentIndex : -1,
                   focusNodes: [
                     for (var i = 0; i < segments.length; i++)
                       _pool.node('cal|segment|$i'),
@@ -1418,7 +1456,6 @@ class _CalendarPageState extends State<CalendarPage> {
                         selected: kind == null ? 0 : kinds.indexOf(kind) + 1,
                         inset: inset,
                         television: television,
-                        selectOnFocus: _remote,
                         focusNodes: [
                           for (var i = 0; i <= kinds.length; i++)
                             _pool.node('cal|kind|$i'),
@@ -1501,7 +1538,8 @@ class _CalendarPageState extends State<CalendarPage> {
             ),
           ],
         ),
-    ));
+      ),
+    );
   }
 
   /// 排行榜同款纵向列表：汇总行 + 列表行（封面带集数角标、
@@ -1594,8 +1632,9 @@ class _CalendarPageState extends State<CalendarPage> {
                 form == FormFactor.pad || form == FormFactor.television;
             return _CalendarRow(
               rowFocusNode: _pool.node('cal|row|${segment.name}|${index - 1}'),
-              trailingFocusNode:
-                  _pool.node('cal|trailing|${segment.name}|${index - 1}'),
+              trailingFocusNode: _pool.node(
+                'cal|trailing|${segment.name}|${index - 1}',
+              ),
               entry: entry,
               segment: segment,
               status: _statusLine(entry, segment),
@@ -1620,8 +1659,9 @@ class _CalendarPageState extends State<CalendarPage> {
 }
 
 /// 横滑胶囊行（照发现页 CategoryTabs 范式）：单行可滚、
-/// 选中自动滚入居中；TV 首胶囊可 autofocus，遥控左右移
-/// 焦点时滚动行跟随焦点露出（Scrollable 默认行为）。
+/// 选中自动滚入居中；TV 首胶囊可 autofocus。遥控移焦
+/// 不改选中，OK/点按才切（豆包二轮 P2：焦点下移一格
+/// 选中回退、内容跟着换）。
 class _ChipRow extends StatefulWidget {
   const _ChipRow({
     required this.labels,
@@ -1631,7 +1671,6 @@ class _ChipRow extends StatefulWidget {
     required this.onTap,
     this.autofocusIndex = -1,
     this.focusNodes,
-    this.selectOnFocus = false,
   });
   final List<String> labels;
   final int selected;
@@ -1644,10 +1683,6 @@ class _ChipRow extends StatefulWidget {
   /// 段表登记节点（与 labels 一一对应）。
   final List<FocusNode>? focusNodes;
   final ValueChanged<int> onTap;
-
-  /// 遥控焦点落胶囊即选中（同 TvTabRow 口径），焦点与
-  /// 选中不脱节；手机/PC 点按选中不变。
-  final bool selectOnFocus;
 
   @override
   State<_ChipRow> createState() => _ChipRowState();
@@ -1715,13 +1750,6 @@ class _ChipRowState extends State<_ChipRow> {
                     child: Focus(
                       canRequestFocus: false,
                       skipTraversal: true,
-                      onFocusChange: (focused) {
-                        if (focused &&
-                            widget.selectOnFocus &&
-                            index != widget.selected) {
-                          widget.onTap(index);
-                        }
-                      },
                       child: ChoiceChip(
                         label: Text(label),
                         selected: index == widget.selected,
@@ -1959,9 +1987,7 @@ class _CalendarRowState extends State<_CalendarRow> {
                           ? FilledButton.styleFrom(
                               backgroundColor: V3.bgCard,
                               foregroundColor: V3.textSecondary,
-                              side: const BorderSide(
-                                color: V3.glassCardBorder,
-                              ),
+                              side: const BorderSide(color: V3.glassCardBorder),
                             )
                           : null,
                       icon: Icon(

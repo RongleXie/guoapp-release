@@ -59,7 +59,8 @@ void _expectOn(WidgetTester tester, String text, String reason) {
   expect(
     _primaryRect().contains(center),
     isTrue,
-    reason: '$reason（当前 label=$_label rect=${_primaryRect()} '
+    reason:
+        '$reason（当前 label=$_label rect=${_primaryRect()} '
         '目标「$text」中心=$center）',
   );
 }
@@ -181,13 +182,14 @@ void main() {
     expect(_label, 'follow-tab-0');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectOn(tester, '追剧剧1', '下1下回首卡');
-    // 网格右 4 下到行尾第 5 格，再右绕下一行首格第 6 格。
-    await _keys(tester, LogicalKeyboardKey.arrowRight, 4);
-    _expectOn(tester, '追剧剧5', '右4下到行尾');
+    // 301 TV 密度卡宽 ~150 算列：1920 宽 10 列，6 张
+    // 同行。右 5 下到第 6 格，再右停住，左回第 5 格。
+    await _keys(tester, LogicalKeyboardKey.arrowRight, 5);
+    _expectOn(tester, '追剧剧6', '右5下到第6格');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectOn(tester, '追剧剧6', '行尾右1下绕下一行首格');
+    _expectOn(tester, '追剧剧6', '末格右停住不绕行');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectOn(tester, '追剧剧5', '左1下回行尾');
+    _expectOn(tester, '追剧剧5', '左1下回第5格');
     expect(exits, 0);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
@@ -215,17 +217,19 @@ void main() {
     expect(_label, 'history-clear', reason: '右2下到清空');
     await _keys(tester, LogicalKeyboardKey.arrowLeft, 2);
     expect(_label, 'history-search', reason: '左2下回搜索框');
-    // 下回网格：搜索框右对齐（宽 260 + 编辑/清空在右），
-    // 中心最近的是第 5 列，落第 5 格，左 4 下回首项。
+    // 下回网格：301 密度 1920 宽 10 列，搜索框中心最近
+    // 第 6 列，落第 6 格，左 5 下回首项。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectOn(tester, '历史剧5', '下1下按列落第5格');
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 4);
-    _expectOn(tester, '历史剧1', '左4下回首项');
-    // 下到第二行首格（第 6 格），上回首项。
+    _expectOn(tester, '历史剧6', '下1下按列落第6格');
+    await _keys(tester, LogicalKeyboardKey.arrowLeft, 5);
+    _expectOn(tester, '历史剧1', '左5下回首项');
+    // 6 张同行无第二行：下键停住，上键回搜索框。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectOn(tester, '历史剧6', '下1下到第二行');
+    _expectOn(tester, '历史剧1', '无第二行下键停住');
+    await _keys(tester, LogicalKeyboardKey.arrowRight, 5);
+    _expectOn(tester, '历史剧6', '右5下到第6格');
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectOn(tester, '历史剧1', '上1下回首项');
+    expect(_label, 'history-search', reason: '上1下回搜索框');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
   testWidgets('下载 TV：头行/页签行/内容逐边 + 行异步消失落相邻行', (tester) async {
@@ -261,20 +265,16 @@ void main() {
       ),
       repository: repository,
     );
-    expect(_label, 'downloads-back', reason: '首焦落返回钮');
-    // 下到页签行首签，右 2 下到合并签（焦点切签），左 2 下回下载中。
+    // 301 新版式：首焦全部页签，下搜索框，再下首行
+    // （最新任务在前：下载中剧3/2/1 后已下载剧1/2/3）。
+    expect(_label, 'tv-downloads-tab-all', reason: '首焦落全部页签');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'downloads-tab-0', reason: '下1下到下载中页签');
-    await _keys(tester, LogicalKeyboardKey.arrowRight, 2);
-    expect(_label, 'downloads-tab-2', reason: '右2下到合并页签');
-    expect(find.text('没有合并任务'), findsOneWidget, reason: '焦点切签内容跟随');
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 2);
-    expect(_label, 'downloads-tab-0');
-    // 下到第一行控制钮，下 1 下第二行；该行异步消失落相邻行。
+    expect(_label, 'tv-downloads-search', reason: '下1下到搜索框');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'downloads-${pending[0].id}:1', reason: '下1下到首行控制钮');
+    expect(_label, 'tv-downloads-${pending[2].id}', reason: '下1下到首行');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'downloads-${pending[1].id}:1', reason: '下1下到第二行');
+    expect(_label, 'tv-downloads-${pending[1].id}', reason: '下1下到第二行');
+    // 正聚焦行异步消失落原位置相邻行，不掉 scope。
     repository.jobs = [
       for (final job in repository.jobs!)
         if (job.drama.id != pending[1].id) job,
@@ -284,21 +284,28 @@ void main() {
     await _pump(tester);
     expect(
       _label,
-      'downloads-${pending[2].id}:1',
+      'tv-downloads-${pending[0].id}',
       reason: '正聚焦行消失落原位置相邻行，不掉 scope',
     );
-    // 上上回页签行，右到已下载，下到搜索框，下到海报网格。
-    await _keys(tester, LogicalKeyboardKey.arrowUp, 2);
-    expect(_label, 'downloads-tab-0', reason: '上2下回页签行');
+    // 上上上回页签行，右逐签：下载中→已下载→已保留→合并。
+    await _keys(tester, LogicalKeyboardKey.arrowUp, 3);
+    expect(_label, 'tv-downloads-tab-all', reason: '上3下回全部页签');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    expect(_label, 'downloads-tab-1');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'downloads-search', reason: '下1下到已下载搜索框');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_primary, isNot(isA<FocusScopeNode>()), reason: '下1下进海报网格');
-    // 海报节点 label 是 downloads-<drama.id>，id 带站源前缀
-    // （hongguo:d3），按列落第 3 张已下载海报。
-    expect(_label, startsWith('downloads-hongguo:d'), reason: '落已下载海报');
+    expect(_label, 'tv-downloads-tab-downloading', reason: '右1下下载中签');
+    expect(find.text('已下载剧1'), findsNothing, reason: '下载中签过滤已下载');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    expect(_label, 'tv-downloads-tab-downloaded', reason: '右1下已下载签');
+    expect(find.text('下载中剧3'), findsNothing, reason: '已下载签过滤下载中');
+    await _keys(tester, LogicalKeyboardKey.arrowRight, 2);
+    expect(_label, 'tv-downloads-tab-merges', reason: '右2下到合并签');
+    expect(find.text('没有合并任务'), findsOneWidget, reason: '合并签内容');
+    await _keys(tester, LogicalKeyboardKey.arrowLeft, 4);
+    expect(_label, 'tv-downloads-tab-all', reason: '左4下回全部签');
+    // 上到头行筛选钮，右右到更多钮。
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    expect(_label, 'tv-downloads-filter', reason: '上1下到筛选钮');
+    await _keys(tester, LogicalKeyboardKey.arrowRight, 2);
+    expect(_label, 'tv-downloads-more', reason: '右2下到更多钮');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
   testWidgets('音乐 TV：页签行焦点切签，三签内容逐边', (tester) async {
@@ -398,9 +405,7 @@ void main() {
     for (var i = 0; i < 24 && !exited; i++) {
       await _key(tester, LogicalKeyboardKey.arrowDown);
       expect(_primary, isNot(isA<FocusScopeNode>()), reason: '滚动中焦点不掉');
-      exited = _primaryRect().contains(
-        tester.getCenter(find.text('日志下方钮')),
-      );
+      exited = _primaryRect().contains(tester.getCenter(find.text('日志下方钮')));
       if (!exited) {
         expect(_label, 'diary-log', reason: '未到底仍在日志区滚动');
       }

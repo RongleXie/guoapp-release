@@ -237,14 +237,13 @@ void main() {
     await _pump(tester);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
-  testWidgets('真实设置页：mihomo 子页初始落点，返回还焦入口', (tester) async {
+  testWidgets('真实设置页：mihomo 子页初始落点，BACK 一次直退设置', (tester) async {
     await _openSettings(tester);
     for (var i = 0; i < 6; i++) {
       await _key(tester, LogicalKeyboardKey.arrowDown);
     }
     await _key(tester, LogicalKeyboardKey.arrowRight); // 连接方式
     await _key(tester, LogicalKeyboardKey.arrowDown); // 代理内核 mihomo
-    final opener = FocusManager.instance.primaryFocus;
     await _key(tester, LogicalKeyboardKey.enter);
     await _pump(tester);
     await _pump(tester);
@@ -254,10 +253,14 @@ void main() {
       isNot(isA<FocusScopeNode>()),
       reason: '子页加载完有初始落点',
     );
+    // 豆包二轮口径：子页 BACK 一次直接退设置，不先关子页
+    // 还焦入口（未保存才先确认，mihomo 子页干净直退）。
     final navigator = Navigator.of(tester.element(find.byType(SettingsPage)));
     await navigator.maybePop();
     await _pump(tester);
-    expect(FocusManager.instance.primaryFocus, opener, reason: '子页返回还焦入口 tile');
+    await tester.pump(const Duration(milliseconds: 500));
+    await _pump(tester);
+    expect(find.byType(SettingsPage), findsNothing, reason: 'BACK 一次退设置');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
   testWidgets('真实设置页：外观滑杆上下逃逸、左右调值', (tester) async {

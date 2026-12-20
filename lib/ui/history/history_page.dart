@@ -225,14 +225,22 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
         if (index < entries.length - 1) {
           _focusAcrossGroup(entries[index + 1], first, 1);
         } else if (periodIndex < periodGroups.length - 1) {
-          _focusAcrossGroup(periodGroups[periodIndex + 1].value.first, first, 1);
+          _focusAcrossGroup(
+            periodGroups[periodIndex + 1].value.first,
+            first,
+            1,
+          );
         }
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowLeft:
         if (index > 0) {
           _focusAcrossGroup(entries[index - 1], first, -1);
         } else if (periodIndex > 0) {
-          _focusAcrossGroup(periodGroups[periodIndex - 1].value.last, first, -1);
+          _focusAcrossGroup(
+            periodGroups[periodIndex - 1].value.last,
+            first,
+            -1,
+          );
         } else {
           // 全表首项左键交外层（壳层回侧栏）。
           return KeyEventResult.ignored;
@@ -806,8 +814,8 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   Widget _wide(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: (node, event) => AppScope.formFactorOf(context) ==
-            FormFactor.pad
+    onKeyEvent: (node, event) =>
+        AppScope.formFactorOf(context) == FormFactor.pad
         ? _sectionKey(context, event)
         : KeyEventResult.ignored,
     child: _wideBody(context, view),
@@ -888,46 +896,46 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     skipTraversal: true,
     onKeyEvent: (_, event) => _sectionKey(context, event),
     child: Scaffold(
-    backgroundColor: _v3 ? V3.bgPrimary : null,
-    body: SafeArea(
-      child: _content(
-        context,
-        view,
-        inset: televisionInset,
-        top: 27,
-        header: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              televisionInset,
-              0,
-              televisionInset,
-              8,
-            ),
-            child: SizedBox(
-              height: 48,
-              child: Row(
-                spacing: 12,
-                children: [
-                  Expanded(child: _title(view, 24)),
-                  _trailing(
-                    view,
-                    SizedBox(
-                      width: 260,
-                      child: _search(
-                        focusNode: view.shown.isEmpty
-                            ? _firstPoster
-                            : _searchField,
+      backgroundColor: _v3 ? V3.bgPrimary : null,
+      body: SafeArea(
+        child: _content(
+          context,
+          view,
+          inset: televisionInset,
+          top: 27,
+          header: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                televisionInset,
+                0,
+                televisionInset,
+                8,
+              ),
+              child: SizedBox(
+                height: 48,
+                child: Row(
+                  spacing: 12,
+                  children: [
+                    Expanded(child: _title(view, 24)),
+                    _trailing(
+                      view,
+                      SizedBox(
+                        width: 260,
+                        child: _search(
+                          focusNode: view.shown.isEmpty
+                              ? _firstPoster
+                              : _searchField,
+                        ),
                       ),
+                      spacing: 12,
                     ),
-                    spacing: 12,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
-    ),
     ),
   );
 
@@ -947,10 +955,26 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     }
     final first = view.shown.firstOrNull;
     final periodGroups = periods.entries.toList();
-    final delegate = AdaptivePosterGridDelegate.progress(
-      context,
-      columnsRef: _gridColumns,
-    );
+    // TV 栅格密度跟进追剧口径（301）：卡宽 ~150 按内容宽
+    // 算列，不再固定 5 列大卡留白。手机/平板/PC 不动。
+    final SliverGridDelegate delegate;
+    if (AppScope.of(context).television) {
+      final width = MediaQuery.sizeOf(context).width - inset * 2;
+      final columns = ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
+      _gridColumns.value = columns;
+      final tileWidth = (width - V3.cardGapTv * (columns - 1)) / columns;
+      delegate = SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columns,
+        crossAxisSpacing: V3.cardGapTv,
+        mainAxisSpacing: 24,
+        mainAxisExtent: ProgressPoster.extentFor(context, tileWidth),
+      );
+    } else {
+      delegate = AdaptivePosterGridDelegate.progress(
+        context,
+        columnsRef: _gridColumns,
+      );
+    }
     return CustomScrollView(
       controller: _scrollController,
       slivers: [

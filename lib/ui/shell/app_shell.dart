@@ -344,6 +344,19 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   static AppShellState? of(BuildContext context) =>
       context.findAncestorStateOfType<AppShellState>();
 
+  /// 焦点代际：用户移焦/OK/还焦（侧栏、顶栏、内容左边缘、
+  /// push 动作还焦、focusContentFirst 等显式落焦）都递增。
+  /// _landTelevisionFocus 的 postFrame 检查捕获调度时代际，
+  /// 代际已变说明用户/还焦已接管，迟到的 land 作废，
+  /// 不把焦点抢回侧栏当前 tab（301 shell 焦点竞态）。
+  var _focusGeneration = 0;
+
+  void _bumpFocusGeneration() => _focusGeneration++;
+
+  /// 页面级还焦成功后通知壳层：递增代际作废迟到的 land，
+  /// 还焦落点不被 land 覆盖（v3_home 详情返回还焦用）。
+  void noteFocusRestore() => _bumpFocusGeneration();
+
   /// 供首页板块标题/「全部」等入口切到追剧等 tab。
   /// 不可见的 tab（如关掉的历史）不切，免得 build 把它重置跳发现。
   void selectTab(AppTab tab) {
@@ -359,6 +372,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 无发现 tab 时回我的钮，不落空）。
   void focusSideHome() {
     if (!_shellCurrent) return;
+    _bumpFocusGeneration();
     final explore = _tabFocus[AppTab.explore.index];
     if (focusNodeAttached(explore)) {
       explore.requestFocus();
@@ -370,6 +384,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 首页顶栏右端续到日历钮：平板在侧栏，TV 在顶功能区。
   void focusSideCalendar() {
     if (!_shellCurrent) return;
+    _bumpFocusGeneration();
     final node = AppScope.of(context).television
         ? _topCalendarFocus
         : _sideCalendarFocus;
@@ -381,6 +396,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 闭环不困死）。
   void focusTopFunctional() {
     if (!_shellCurrent) return;
+    _bumpFocusGeneration();
     // 从内容上键进顶功能区：左端回侧栏当前 tab 钮。
     _topOriginSide = _tabFocus[_tab.index];
     for (final node in _topNodes) {
@@ -401,6 +417,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (!_shellCurrent || !focusNodeAttached(_sideSettingsFocus)) {
       return false;
     }
+    _bumpFocusGeneration();
     _sideSettingsFocus.requestFocus();
     return true;
   }
@@ -413,12 +430,17 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 可落点才回当前 tab，不停在 _ModalScope 整页按键失效。
   /// ensureFocus 重试耗尽直接调 fallback，此前无条件同步
   /// 抢焦会把刚进内容的焦点拉回顶部。
-  void _entryFallback() {
+  /// 还焦/进内容失败时落内容区首项（301）：只找内容，
+  /// 绝不退侧栏/顶栏；内容真空（无可落点）返回 false，
+  /// 调用方才决定退侧栏。焦点已在内容真实节点上算已落，
+  /// 不抢。成功递增代际，作废迟到的 _landTelevisionFocus。
+  bool focusContentFirst() {
     final primary = FocusManager.instance.primaryFocus;
     if (primary != null &&
         primary is! FocusScopeNode &&
         !_shellFocusNodes.contains(primary)) {
-      return;
+      _bumpFocusGeneration();
+      return true;
     }
     final navigatorContext = _navigator?.context;
     if (navigatorContext != null &&
@@ -426,8 +448,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           navigatorContext,
           exclude: {_header, ..._shellFocusNodes},
         )) {
-      return;
+      _bumpFocusGeneration();
+      return true;
     }
+    return false;
+  }
+
+  void _entryFallback() {
+    if (focusContentFirst()) return;
     final current = _tabFocus[_tab.index];
     if (focusNodeAttached(current)) {
       current.requestFocus();
@@ -459,7 +487,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _sideRecommendFocus = FocusNode(debugLabel: 'side-recommend');
   final _sideDownloadsFocus = FocusNode(debugLabel: 'side-downloads');
   final _topSourceFocus = FocusNode(debugLabel: 'top-source');
+  final _topFilterFocus = FocusNode(debugLabel: 'top-filter');
   final _topRankingFocus = FocusNode(debugLabel: 'top-ranking');
+  final _topBatchFocus = FocusNode(debugLabel: 'top-batch');
   final _topCalendarFocus = FocusNode(debugLabel: 'top-calendar');
   final _topSearchFocus = FocusNode(debugLabel: 'top-search');
 
@@ -467,13 +497,18 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 不跳当前 tab（从设置右键进站源、左键应回设置）。
   FocusNode? _topOriginSide;
 
-  /// 顶功能区钮序（左→右）：站源、排行榜、新剧日历、搜索。
-  List<FocusNode> get _topNodes => [
-    _topSourceFocus,
-    _topRankingFocus,
-    _topCalendarFocus,
-    _topSearchFocus,
-  ];
+  /// 顶功能区钮序（左→右）：发现页对齐糖葫芦四图标
+  /// 站源/筛选/排行榜/批量/搜索（日历移胶囊行尾「新剧
+  /// 预约」）；我的页保留站源/排行榜/新剧日历/搜索原路径。
+  List<FocusNode> get _topNodes => _tab == AppTab.explore
+      ? [
+          _topSourceFocus,
+          _topFilterFocus,
+          _topRankingFocus,
+          _topBatchFocus,
+          _topSearchFocus,
+        ]
+      : [_topSourceFocus, _topRankingFocus, _topCalendarFocus, _topSearchFocus];
 
   /// 壳层全部导航节点：进内容兜底/左边缘判定共用排除集，
   /// 新增壳层钮必须登记进来，否则兜底会把焦点抢回壳层。
@@ -484,6 +519,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _sideSettingsFocus,
     _sideRecommendFocus,
     _sideDownloadsFocus,
+    _topFilterFocus,
+    _topBatchFocus,
+    _topCalendarFocus,
     ..._topNodes,
   ];
   var _wasPad = false;
@@ -593,6 +631,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _sideRecommendFocus.dispose();
     _sideDownloadsFocus.dispose();
     _topSourceFocus.dispose();
+    _topFilterFocus.dispose();
+    _topBatchFocus.dispose();
     _topRankingFocus.dispose();
     _topCalendarFocus.dispose();
     _topSearchFocus.dispose();
@@ -654,7 +694,19 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool get _v3Ui => widget.store.v3Ui;
 
   void _tap(AppTab tab) {
-    if (tab != _tab) return _select(tab);
+    if (tab != _tab) {
+      _select(tab);
+      // TV 侧栏 OK 切 tab：焦点同步到新 tab 钮，选中与
+      // 焦点不脱节（此前焦点留旧钮、选中已切走，下一键
+      // 方向从旧钮算、OK 还会切回去）。代际递增作废
+      // 切 tab 触发的迟到 land，不被它覆盖。
+      if (AppScope.of(context).television) {
+        _bumpFocusGeneration();
+        final node = _tabFocus[tab.index];
+        if (focusNodeAttached(node)) node.requestFocus();
+      }
+      return;
+    }
     final navigator = _navigator;
     if (navigator != null && navigator.canPop()) {
       return navigator.popUntil((route) => route.isFirst);
@@ -698,10 +750,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 显式落到侧栏当前 tab；已有真实焦点（如设置页里
   /// 切形态、push 页返回还焦）不抢。
   void _landTelevisionFocus() {
+    // 代际守卫：调度后用户移焦/OK/还焦已递增代际的，
+    // 本次 land 作废（还焦优先，不被 land 覆盖抢回侧栏）。
+    final generation = _focusGeneration;
     // 连查两帧：切 tab 时新 Navigator 的 route scope 是
     // 下一帧才抢焦的，只查当帧会看到旧焦点还在、放行，
     // 下一帧就悬空了（实测右移切追剧）。
     void check() {
+      if (generation != _focusGeneration) return;
       if (!mounted || !AppScope.of(context).television) return;
       final primary = FocusManager.instance.primaryFocus;
       if (primary != null && primary is! FocusScopeNode) return;
@@ -772,6 +828,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   ) async {
     await open();
     if (!mounted || !AppScope.of(context).television) return;
+    // 还焦优先：递增代际作废返回时 build 调度的 land，
+    // 焦点停在触发的侧栏动作钮，不被 land 拉回当前 tab。
+    _bumpFocusGeneration();
     if (focusNodeAttached(node)) node.requestFocus();
   }
 
@@ -843,18 +902,35 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   KeyEventResult _onSideKey(FocusNode _, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
-    final primary = FocusManager.instance.primaryFocus;
+    // 用户移焦/OK 递增代际，作废迟到的 land。
+    _bumpFocusGeneration();
+    var primary = FocusManager.instance.primaryFocus;
     final nodes = _sideNodes;
-    final at = primary == null ? -1 : nodes.indexOf(primary);
-    // 焦点悬空/不在侧栏钮上时方向键先落当前 tab 钮，不让
-    // 上下左右全部没反应（焦点丢失自救的侧栏版）。
+    var at = primary == null ? -1 : nodes.indexOf(primary);
+    // 焦点悬空/不在侧栏钮上时方向键以当前 tab 钮为起点
+    // 同键位移（301 首键不吞）：上/下直接落相邻侧栏钮、
+    // 右继续走右键逻辑进顶栏/内容、左为侧栏左边缘停在
+    // 当前 tab。此前只落当前 tab 就 handled，第一键白按。
     if (at < 0 &&
         (event.logicalKey == LogicalKeyboardKey.arrowUp ||
             event.logicalKey == LogicalKeyboardKey.arrowDown ||
             event.logicalKey == LogicalKeyboardKey.arrowLeft ||
             event.logicalKey == LogicalKeyboardKey.arrowRight)) {
-      _tabFocus[_tab.index].requestFocus();
-      return KeyEventResult.handled;
+      primary = _tabFocus[_tab.index];
+      at = nodes.indexOf(primary);
+      if (at < 0) {
+        primary.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+        primary.requestFocus();
+        return KeyEventResult.handled;
+      }
+      // 上/下/右落到下方统一逻辑同键位移，不在此吞键；
+      // 右键先把焦点实落当前 tab，平板几何兜底才有起点。
+      if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+        primary.requestFocus();
+      }
     }
     // 上下键只在侧栏钮内循环移动焦点，不切页；OK 才进入。
     if (at >= 0 &&
@@ -928,6 +1004,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 当前项、右端停住、下键进内容、上键停住不乱跳。
   KeyEventResult _onTopKey(FocusNode _, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
+    _bumpFocusGeneration();
     final primary = FocusManager.instance.primaryFocus;
     final nodes = _topNodes.where(focusNodeAttached).toList();
     final at = primary == null ? -1 : nodes.indexOf(primary);
@@ -971,6 +1048,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (primary == null || primary is FocusScopeNode) {
       return KeyEventResult.ignored;
     }
+    _bumpFocusGeneration();
     // 首页/分类页段表 handled 的左键不会冒泡到这里；内容页
     // 左边缘 ignored 冒泡上来即页内无左移，TV/pad 都直接回
     // 侧栏当前 tab 钮，不靠几何猜落点斜跳其它行/串顶功能区
@@ -990,6 +1068,12 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   Future<void> _back() async {
+    // TV 发现批量态：返回先退批量，不退页/不跳侧栏。
+    if (_tab == AppTab.explore &&
+        AppScope.of(context).television &&
+        (_v3Home.currentState?.exitDiscoverBatchIfActive() ?? false)) {
+      return;
+    }
     final navigator = _navigator;
     if (navigator != null && await navigator.maybePop()) return;
     if (!mounted) return;
@@ -1248,7 +1332,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           ),
         ),
         FormFactor.pad || FormFactor.window => _wide(pages),
-        // TV 壳层对齐糖葫芦：164 左侧栏（发现/推荐/我的/
+        // TV 壳层对齐糖葫芦：窄左侧栏（逻辑宽 7.5% 钳 72–120）（发现/推荐/我的/
         // 下载/设置，上下移焦不切页、OK 进入）+ 右侧顶
         // 功能区（站源/排行榜/新剧日历/搜索）+ 内容。
         // push 页走根路由整屏覆盖；tab 内子页 covered 时
@@ -1326,7 +1410,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Widget _wide(Widget pages) {
     // PC/平板左侧导航常驻不隐藏（Jordan 定版）：展开/图标两态，
     // 永不进入隐藏态，旧版已存的隐藏标记直接忽略。
-    // TV 走 164 展开侧栏+顶功能区，见 build 的 television 分支。
+    // TV 走窄侧栏+顶功能区，见 build 的 television 分支。
     final pad = AppScope.formFactorOf(context) == FormFactor.pad;
     final roomy = AppScope.sidebarRoomyOf(context);
     // 平板侧栏只留一个图标宽（Jordan 2026-12-18 定版）：
@@ -1458,14 +1542,16 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (!mounted) return;
     if (_tab != origin && _tabs.contains(origin)) _select(origin);
     if (AppScope.of(context).television) {
+      _bumpFocusGeneration();
       final node = restoreFocus ?? _tabFocus[origin.index];
       if (focusNodeAttached(node)) node.requestFocus();
     }
   }
 
-  /// TV 顶功能区：只留站源+排行榜+新剧日历+搜索（发现/
-  /// 推荐/我的/下载/设置在侧栏，不重复放控件）。四钮挂
-  /// 显式焦点节点，方向键走 _onTopKey 横穿/进内容。
+  /// TV 顶功能区：站源下拉左；发现页右四图标筛选/排行榜/
+  /// 批量/搜索（糖葫芦版式，日历在胶囊行尾「新剧预约」），
+  /// 我的页右排行榜/新剧日历/搜索。显式焦点节点，
+  /// 方向键走 _onTopKey 横穿/进内容。
   Widget _topNav() {
     final store = widget.store;
     final source = store.canBrowse && store.source.isNotEmpty
@@ -1473,42 +1559,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         : null;
     final colors = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    Widget pill({
-      required FocusNode node,
-      required String label,
-      required VoidCallback onTap,
-    }) => Semantics(
-      button: true,
-      label: label,
-      child: FocusRing(
-        radius: 999,
-        child: Material(
-          color: dark ? V3.glassCard : colors.surfaceContainerLowest,
-          shape: StadiumBorder(
-            side: BorderSide(
-              color: dark ? V3.glassCardBorder : colors.outlineVariant,
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            focusNode: node,
-            focusColor: Colors.transparent,
-            onTap: onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: dark ? Colors.white : colors.onSurface,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
     return DecoratedBox(
       decoration: BoxDecoration(
         color: _v3Ui ? V3.bgPrimary : colors.surfaceContainer,
@@ -1570,12 +1620,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(
-                                      Icons.public_rounded,
+                                    const Icon(
+                                      Icons.movie_rounded,
                                       size: 20,
-                                      color: dark
-                                          ? Colors.white
-                                          : colors.onSurface,
+                                      color: Color(0xFFE5392E),
                                     ),
                                     const SizedBox(width: 7),
                                     Flexible(
@@ -1612,16 +1660,35 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   ),
                 const Spacer(),
                 if (source != null) ...[
+                  // 发现页四图标对齐糖葫芦（筛选/排行榜/批量/
+                  // 搜索），逐个接真实功能；我的页保留排行榜/
+                  // 新剧日历/搜索。无榜单站源排行榜钮隐藏，
+                  // 不摆死钮（SourceFeatureGate 探测）。
+                  if (_tab == AppTab.explore) ...[
+                    BarButton(
+                      size: 54,
+                      icon: Icons.filter_list_rounded,
+                      tooltip: tr('筛选'),
+                      focusNode: _topFilterFocus,
+                      onPressed: () => _topAction(
+                        () async => _v3Home.currentState?.openDiscoverFilter(),
+                        restoreFocus: _topFilterFocus,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   SourceFeatureGate(
                     store: store,
                     feature: SourceFeature.ranking,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        pill(
-                          node: _topRankingFocus,
-                          label: tr('排行榜'),
-                          onTap: () => _topAction(
+                        BarButton(
+                          size: 54,
+                          icon: Icons.bar_chart_rounded,
+                          tooltip: tr('排行榜'),
+                          focusNode: _topRankingFocus,
+                          onPressed: () => _topAction(
                             () => openPage(
                               context,
                               (_) => RankingsPage(store: store),
@@ -1633,27 +1700,42 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
-                  SourceFeatureGate(
-                    store: store,
-                    feature: SourceFeature.calendar,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        pill(
-                          node: _topCalendarFocus,
-                          label: tr('新剧日历'),
-                          onTap: () => _topAction(
-                            () => openPage(
-                              context,
-                              (_) => CalendarPage(store: store),
-                            ),
-                            restoreFocus: _topCalendarFocus,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
+                  if (_tab == AppTab.explore) ...[
+                    BarButton(
+                      size: 54,
+                      icon: Icons.checklist_rounded,
+                      tooltip: tr('批量选择'),
+                      focusNode: _topBatchFocus,
+                      // 进批量焦点落栅格首图、退批量还焦原卡，
+                      // 不走 _topAction 还焦顶栏。
+                      onPressed: () =>
+                          _v3Home.currentState?.toggleDiscoverBatch(),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                  ] else
+                    SourceFeatureGate(
+                      store: store,
+                      feature: SourceFeature.calendar,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          BarButton(
+                            size: 54,
+                            icon: Icons.calendar_month_rounded,
+                            tooltip: tr('新剧日历'),
+                            focusNode: _topCalendarFocus,
+                            onPressed: () => _topAction(
+                              () => openPage(
+                                context,
+                                (_) => CalendarPage(store: store),
+                              ),
+                              restoreFocus: _topCalendarFocus,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                      ),
+                    ),
                   BarButton(
                     size: 54,
                     icon: Icons.search_rounded,
@@ -1692,25 +1774,41 @@ typedef _SideMetrics = ({
   EdgeInsets labelPadding,
 });
 
+/// TV 侧栏宽度（301 糖葫芦实测校准）：模拟器 1600px 宽
+/// 糖葫芦侧栏分隔线在 x=120px（占 7.5%），同机密度 1.5
+/// （糖果内容卡左缘 306px = 侧栏 164 + inset 40 逻辑），
+/// 换算 80 逻辑单位。真机不写死：按逻辑宽 7.5% 钳制
+/// 72–120dp——960→72、1067→80、1280→96、1920→120，
+/// 4K 高密度逻辑宽落回 1280–1920 档同理。图标居中+
+/// inset 10，overscan 裁切先吃边距不吃图标/文字。
+double televisionSideBarWidth(double logicalWidth) =>
+    (logicalWidth * 0.075).clamp(72, 120);
+
 _SideMetrics _sideMetrics({
   required bool desktop,
   required bool expanded,
   bool compact = false,
   bool television = false,
+  double screenWidth = 1280,
 }) => television
-    ? (
-        // TV 侧栏对齐糖葫芦：164 宽强制展开、图标+文字
-        // 横排，不写 sideBarExpanded 偏好、不挂 Ctrl 快捷键。
-        width: 164,
-        inset: 12,
-        top: 16,
-        menuGap: 12,
-        spacing: 8,
-        itemHeight: 56,
-        iconSize: 24,
-        labelSize: 16,
-        labelPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
-      )
+    ? () {
+        final width = televisionSideBarWidth(screenWidth);
+        final roomy = width >= 100;
+        return (
+          // TV 侧栏对齐糖葫芦窄栏：图标上文字下竖排，
+          // 选中红色图标+红字（无整宽白色胶囊），焦点
+          // 白细边区分三态。不写 sideBarExpanded 偏好。
+          width: width,
+          inset: 10.0,
+          top: 24.0,
+          menuGap: 12.0,
+          spacing: 6.0,
+          itemHeight: roomy ? 72.0 : 64.0,
+          iconSize: roomy ? 28.0 : 24.0,
+          labelSize: roomy ? 15.0 : 14.0,
+          labelPadding: EdgeInsets.zero,
+        );
+      }()
     : desktop
     ? (
         width: expanded
@@ -1884,7 +1982,7 @@ class _SideBar extends StatefulWidget {
   /// V3 侧栏：暖黑底 + 选中白色胶囊黑字（短剧之家风格）。
   final bool v3;
 
-  /// TV 侧栏对齐糖葫芦：164 展开、五项连续排列
+  /// TV 侧栏对齐糖葫芦窄栏、五项连续排列
   /// （发现/推荐/我的/下载/设置），无菜单钮/日历项/
   /// 顶底 Spacer；推荐/下载/设置是 push 动作项。
   final bool television;
@@ -1919,6 +2017,7 @@ class _SideBarState extends State<_SideBar> {
       expanded: expanded,
       compact: !widget.television && MediaQuery.sizeOf(context).height < 540,
       television: widget.television,
+      screenWidth: MediaQuery.sizeOf(context).width,
     );
     Widget tabItem(int order, AppTab tab) => _SideItem(
       order: order,
@@ -1945,6 +2044,7 @@ class _SideBarState extends State<_SideBar> {
       itemKey: itemKey,
       focusNode: node,
       v3: widget.v3,
+      television: widget.television,
       icon: icon,
       label: label,
       expanded: expanded,
@@ -2067,12 +2167,85 @@ class _SideBarState extends State<_SideBar> {
   }
 }
 
+/// TV 窄侧栏入口（糖葫芦版式）：图标上、文字下竖排居中，
+/// 无整宽白色胶囊。选中 = 红色图标+红字（糖葫芦实测
+/// #F50F23）；聚焦 = 白色细边（FocusRing）。三态可辨：
+/// 聚焦未选中灰+白边、选中未聚焦红无边、两者叠加红+白边。
+class _TvSideEntry extends StatelessWidget {
+  const _TvSideEntry({
+    this.itemKey,
+    this.focusNode,
+    required this.metrics,
+    required this.color,
+    required this.selected,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.badge,
+  });
+  final Key? itemKey;
+  final FocusNode? focusNode;
+  final _SideMetrics metrics;
+  final Color color;
+  final bool selected;
+  final Widget icon;
+  final String label;
+  final VoidCallback onTap;
+  final Widget Function(Widget icon)? badge;
+
+  static const selectedColor = Color(0xFFF50F23);
+
+  @override
+  Widget build(BuildContext context) {
+    final effective = selected ? selectedColor : color;
+    final iconWidget = IconTheme(
+      data: IconThemeData(color: effective, size: metrics.iconSize),
+      child: icon,
+    );
+    return FocusRing(
+      radius: 16,
+      scale: 1.03,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: itemKey,
+          focusNode: focusNode,
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: SizedBox(
+            height: metrics.itemHeight,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                badge?.call(iconWidget) ?? iconWidget,
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: metrics.labelSize,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: effective,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SideAction extends StatelessWidget {
   const _SideAction({
     this.order = 0,
     this.itemKey,
     this.focusNode,
     required this.v3,
+    this.television = false,
     required this.icon,
     required this.label,
     required this.expanded,
@@ -2084,6 +2257,7 @@ class _SideAction extends StatelessWidget {
   final Key? itemKey;
   final FocusNode? focusNode;
   final bool v3;
+  final bool television;
   final IconData icon;
   final String label;
   final bool expanded;
@@ -2097,6 +2271,26 @@ class _SideAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final color = v3 ? V3.textTertiary : colors.onSurfaceVariant;
+    if (television) {
+      return FocusTraversalOrder(
+        order: NumericFocusOrder(order.toDouble()),
+        child: Semantics(
+          button: true,
+          label: label,
+          child: _TvSideEntry(
+            itemKey: itemKey,
+            focusNode: focusNode,
+            metrics: metrics,
+            color: color,
+            selected: false,
+            icon: Icon(icon, color: color, size: metrics.iconSize),
+            badge: badge,
+            label: label,
+            onTap: onTap,
+          ),
+        ),
+      );
+    }
     final iconWidget = Icon(icon, color: color, size: metrics.iconSize);
     return FocusTraversalOrder(
       order: NumericFocusOrder(order.toDouble()),
@@ -2167,8 +2361,8 @@ class _SideItem extends StatelessWidget {
   final bool expanded;
   final bool v3;
 
-  /// TV 标签用「发现/我的」（与手机 V3 底栏同口径），
-  /// 选中白色胶囊保留；平板/PC 保持 tab 原标签。
+  /// TV 标签用「发现/我的」、竖排选中红字；平板/PC
+  /// 保持 tab 原标签与选中胶囊。
   final bool television;
   final _SideMetrics metrics;
   final Widget Function(AppTab tab, Widget icon) badged;
@@ -2178,7 +2372,11 @@ class _SideItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final color = v3
+    // TV 选中红字红图标（无白色胶囊），未选中灰；
+    // 手机/平板/PC 选中胶囊口径不动。
+    final color = television
+        ? (selected ? _TvSideEntry.selectedColor : V3.textTertiary)
+        : v3
         ? (selected ? V3.onPillWhite : V3.textTertiary)
         : selected
         ? colors.onSecondaryContainer
@@ -2204,6 +2402,24 @@ class _SideItem extends StatelessWidget {
         ),
       ),
     );
+    if (television) {
+      return FocusTraversalOrder(
+        order: NumericFocusOrder(order.toDouble()),
+        child: Semantics(
+          selected: selected,
+          child: _TvSideEntry(
+            itemKey: ValueKey('nav-${tab.name}'),
+            focusNode: focusNode,
+            metrics: metrics,
+            color: color,
+            selected: selected,
+            icon: icon,
+            label: label,
+            onTap: onTap,
+          ),
+        ),
+      );
+    }
     final duration = Motion.of(context, Motion.medium);
     final item = AnimatedContainer(
       duration: duration,

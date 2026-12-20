@@ -323,6 +323,9 @@ class _TvDetailBlurTileState extends State<_TvDetailBlurTile> {
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
+          // 焦点环外扩 3px，滑杆紧贴说明文字时环压字（豆包
+          // 二轮 P2）：留 10px 间距，环与文字不重叠。
+          const SizedBox(height: 10),
           FocusRing(
             radius: 12,
             child: SliderFocusEscape(

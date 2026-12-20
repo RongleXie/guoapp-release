@@ -316,7 +316,6 @@ class _ModulesPageState extends State<ModulesPage>
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
   );
   late final _groupFocus = [for (final _ in _tabLabels) FocusNode()];
-  var _detailFocused = false;
 
   LocalStore get _store => widget.store;
 
@@ -326,8 +325,11 @@ class _ModulesPageState extends State<ModulesPage>
   // busy 时控件保焦拦动作，不禁用正聚焦控件掉焦。
   bool get _canInstall => _store.profile.admin && !_store.locked;
 
-  VoidCallback? _guard(VoidCallback action, {bool allowed = true}) =>
-      !allowed ? null : _busy ? () {} : action;
+  VoidCallback? _guard(VoidCallback action, {bool allowed = true}) => !allowed
+      ? null
+      : _busy
+      ? () {}
+      : action;
 
   // 删项还焦：卸载落相邻模块开关（不是其卸载钮），无
   // 存活落一键导出行；删模块包落扫描目录行。
@@ -1627,10 +1629,7 @@ class _ModulesPageState extends State<ModulesPage>
             records: missing[entry.id],
             installedVersion: installedVersions[entry.id],
             // busy 保焦：安装中不禁用正聚焦的安装/下载钮。
-            onInstall: _guard(
-              () => _installIndexed(entry),
-              allowed: enabled,
-            ),
+            onInstall: _guard(() => _installIndexed(entry), allowed: enabled),
             onDownload: _guard(() => _download(entry), allowed: enabled),
           ),
     ];
@@ -2041,7 +2040,11 @@ class _ModulesPageState extends State<ModulesPage>
     icon: Icons.compare_arrows_rounded,
     tooltip: tr('对比在线与本地'),
     // busy 保焦：对比中不禁用正聚焦钮。
-    onPressed: _indexUrl == null ? null : _busy ? () {} : _compare,
+    onPressed: _indexUrl == null
+        ? null
+        : _busy
+        ? () {}
+        : _compare,
   );
 
   // 热加载页签内已有「扫描目录」行（同为重新扫描），顶部只给在线仓库刷新。
@@ -2249,37 +2252,31 @@ class _ModulesPageState extends State<ModulesPage>
     ],
   );
 
-  Widget _television() => PopScope(
-    canPop: !_detailFocused,
-    onPopInvokedWithResult: (didPop, _) {
-      if (!didPop) revealFocus(_groupFocus[_tabs.index]);
-    },
-    child: Scaffold(
-      body: SafeArea(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              width: 280,
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: (_, event) => _onGroupsKey(event),
-                child: FocusScope(node: _groupsScope, child: _groupList()),
-              ),
+  // 301 BACK 直接退：详情持焦也一次退页，不再先回分组列
+  // 两段返回（弹窗等浮层是上层路由，BACK 先关层不受影响）。
+  Widget _television() => Scaffold(
+    body: SafeArea(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 280,
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) => _onGroupsKey(event),
+              child: FocusScope(node: _groupsScope, child: _groupList()),
             ),
-            Expanded(
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onFocusChange: (focused) =>
-                    setState(() => _detailFocused = focused),
-                onKeyEvent: (_, event) => _onDetailKey(event),
-                child: FocusScope(node: _detailScope, child: _detail()),
-              ),
+          ),
+          Expanded(
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) => _onDetailKey(event),
+              child: FocusScope(node: _detailScope, child: _detail()),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     ),
   );

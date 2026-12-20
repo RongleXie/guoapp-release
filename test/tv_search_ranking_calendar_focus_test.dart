@@ -285,7 +285,7 @@ const _searchSource = SourceSite(
 );
 
 void main() {
-  testWidgets('排行榜段表：顶栏/组/榜/行列逐边与选中记忆', (tester) async {
+  testWidgets('排行榜段表：顶栏/单行胶囊/栅格逐边与选中记忆', (tester) async {
     _tv(tester);
     final repository = _rankingRepo();
     final store = await openStore();
@@ -294,80 +294,81 @@ void main() {
     );
     await _settle(tester);
     _expectLabel('rank|back', '入口落返回钮');
+    expect(find.text('红果榜单'), findsOneWidget, reason: 'TV 标题站源名+榜单');
+    // 单行扁平胶囊：全部组裸名 + 真人组前缀，一榜不丢、无内容组行。
+    expect(find.text('热播'), findsOneWidget);
+    expect(find.text('真人·热播'), findsOneWidget);
+    expect(find.text('全部'), findsNothing);
 
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|refresh', '返回右到刷新');
+    _expectLabel('rank|view', '返回右到列表/栅格切换钮');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectLabel('rank|refresh', '切换钮右到刷新');
     await _key(tester, LogicalKeyboardKey.arrowRight);
     _expectLabel('rank|refresh', '刷新右边缘停住');
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('rank|refresh', '顶栏上边缘停住');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|group|0', '顶栏下到内容组选中胶囊');
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|group|1', '组胶囊右移');
-    await _settle(tester);
-    expect(find.text('真人热播第1名'), findsOneWidget, reason: '焦点落组胶囊即选中切组');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|board|0', '组下到榜单选中胶囊');
-    await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('rank|group|1', '榜上回组选中胶囊（焦点即选中）');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rank|group|0', '组左移回全部组并选中');
-    await _settle(tester);
-    expect(find.text('全部热播第1名'), findsOneWidget);
-    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectLabel('rank|board|0', '顶栏下到单行选中榜胶囊');
     await _key(tester, LogicalKeyboardKey.arrowRight);
     _expectLabel('rank|board|1', '榜胶囊右移');
     await _settle(tester);
     expect(find.text('全部新剧第1名'), findsOneWidget, reason: '焦点落榜胶囊即选中切榜');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rank|board|0', '榜左移回热播并选中');
+    await _key(tester, LogicalKeyboardKey.arrowRight, times: 2);
+    _expectLabel('rank|board|3', '右移到真人组榜胶囊');
     await _settle(tester);
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|row|hongguo-rank:all:热播|0', '榜下到首行');
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|trailing|hongguo-rank:all:热播|0', '行右进行尾追剧钮');
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|trailing|hongguo-rank:all:热播|0', '行尾右边缘停住');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|trailing|hongguo-rank:all:热播|1', '行尾同列下移');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rank|row|hongguo-rank:all:热播|1', '行尾左回行');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rank|row|hongguo-rank:all:热播|1', 'TV 行左边缘停住不串侧栏');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|row|hongguo-rank:all:热播|2', '行下移');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|row|hongguo-rank:all:热播|2', '末行下停住');
-    await _key(tester, LogicalKeyboardKey.arrowUp, times: 2);
-    _expectLabel('rank|row|hongguo-rank:all:热播|0', '行上移回首行');
-    await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('rank|board|0', '首行上回榜选中胶囊（记忆）');
-
-    // 焦点即选中切榜，焦点留在胶囊；左移切回。
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    await _settle(tester);
-    expect(find.text('全部新剧第1名'), findsOneWidget);
-    _expectLabel('rank|board|1', '切榜后焦点留胶囊');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    expect(find.text('真人热播第1名'), findsOneWidget, reason: '前缀胶囊切到真人组热播');
+    await _key(tester, LogicalKeyboardKey.arrowLeft, times: 3);
+    _expectLabel('rank|board|0', '左移回全部热播并选中');
     await _settle(tester);
     expect(find.text('全部热播第1名'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    _expectLabel('rank|board|0', '首胶囊左边缘停住');
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    _expectLabel('rank|back', '胶囊上回返回钮');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectLabel('rank|board|0', '顶栏下回选中榜胶囊（记忆）');
 
-    // 预约榜：焦点右移即选中，预约后还焦留行尾钮，不跳页首。
+    // 栅格逐格：3 张卡一行，左右逐格、末格右停、卡下键进追剧钮。
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectLabel('rank|row|hongguo-rank:all:热播|0', '榜下到首卡');
+    await _key(tester, LogicalKeyboardKey.arrowRight, times: 2);
+    _expectLabel('rank|row|hongguo-rank:all:热播|2', '卡右移逐格');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectLabel('rank|row|hongguo-rank:all:热播|2', '末卡右停住');
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    _expectLabel('rank|row|hongguo-rank:all:热播|1', '卡左移');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectLabel('rank|trailing|hongguo-rank:all:热播|1', '卡下键进追剧钮');
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    _expectLabel('rank|row|hongguo-rank:all:热播|1', '追剧钮上回本卡');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectLabel('rank|row|hongguo-rank:all:热播|2', '追剧钮右到下一格卡');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectLabel('rank|trailing|hongguo-rank:all:热播|2', '末卡下键进追剧钮');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    _expectLabel('rank|trailing|hongguo-rank:all:热播|2', '无下一行下停住');
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    _expectLabel('rank|row|hongguo-rank:all:热播|2', '追剧钮左回本卡');
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    _expectLabel('rank|board|0', '首行卡上回选中榜胶囊（记忆）');
+
+    // 预约榜：焦点右移即选中，卡下键进预约钮，预约后还焦留钮。
     await _key(tester, LogicalKeyboardKey.arrowRight, times: 2);
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    await _key(tester, LogicalKeyboardKey.arrowRight);
+    await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel(
       'rank|trailing|hongguo-rank:all:ranklist_subscribe|0',
-      '预约行尾钮',
+      '预约卡下键进预约钮',
     );
     await _key(tester, LogicalKeyboardKey.space);
     await _settle(tester);
     expect(find.text('已预约'), findsOneWidget);
     _expectLabel(
       'rank|trailing|hongguo-rank:all:ranklist_subscribe|0',
-      '预约成功还焦留行尾钮',
+      '预约成功还焦留预约钮',
     );
     await tester.pump(const Duration(seconds: 5));
     expect(tester.takeException(), isNull);
@@ -381,8 +382,8 @@ void main() {
       _app(repository, store, RankingsPage(store: store)),
     );
     await _settle(tester);
-    await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|refresh', '落刷新钮');
+    await _key(tester, LogicalKeyboardKey.arrowRight, times: 2);
+    _expectLabel('rank|refresh', '经切换钮落刷新钮');
     repository.boardsGate = Completer<void>();
     final calls = repository.boardsCalls;
     await _key(tester, LogicalKeyboardKey.space);
@@ -404,7 +405,7 @@ void main() {
     );
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|board|0', '无内容组时顶栏下到榜胶囊');
+    _expectLabel('rank|board|0', '单组时顶栏下到榜胶囊');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('rank|retry|hongguo-rank:all:空榜', '空榜下到刷新钮');
     await _key(tester, LogicalKeyboardKey.arrowUp);
@@ -467,7 +468,9 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('cal|kind|0', '段下到类型选中胶囊');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('cal|kind|1', '类型右移（焦点即选中该类型）');
+    _expectLabel('cal|kind|1', '类型右移只移焦不改选中');
+    await _key(tester, LogicalKeyboardKey.space);
+    _expectLabel('cal|kind|1', 'OK 才选中该类型');
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('cal|row|today|0', '类型下到首行');
@@ -479,14 +482,17 @@ void main() {
     _expectLabel('cal|row|today|1', '行尾左回行');
     await _key(tester, LogicalKeyboardKey.arrowUp);
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('cal|kind|1', '首行上回类型选中胶囊（焦点即选中）');
+    _expectLabel('cal|kind|1', '首行上回类型选中胶囊');
 
-    // 切即将上线段：段焦点右移即选中→类型→汇总→行→预约钮。
+    // 切即将上线段：段焦点右移只移焦，OK 才切段→类型→
+    // 汇总→行→预约钮（豆包二轮：移焦不改选中）。
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('cal|segment|0', '类型上回段选中');
     await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectLabel('cal|segment|1', '段右移只移焦不切段');
+    await _key(tester, LogicalKeyboardKey.space);
     await _settle(tester);
-    _expectLabel('cal|segment|1', '切段后焦点留胶囊');
+    _expectLabel('cal|segment|1', 'OK 切段后焦点留胶囊');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('cal|kind|0', '即将段下到类型');
     await _key(tester, LogicalKeyboardKey.arrowDown);

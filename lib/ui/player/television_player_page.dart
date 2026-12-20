@@ -537,6 +537,25 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
+  /// 播控行当前移焦起点：焦点真在播控钮上用它；焦点掉在
+  /// 画面/scope/换线路浮钮（无高亮死焦）时用上次控件
+  /// （变禁用/已卸载落播放钮）。方向键以它为起点同键移焦，
+  /// 不先花一键修复焦点、第二键才动（豆包 P2-6）。
+  FocusNode _rowOrigin() {
+    final node = FocusManager.instance.primaryFocus;
+    if (node != null && _allControls.contains(node) && _enabled(node)) {
+      return node;
+    }
+    final last = _lastFocus;
+    if (last != null &&
+        _allControls.contains(last) &&
+        _enabled(last) &&
+        focusNodeAttached(last)) {
+      return last;
+    }
+    return _play;
+  }
+
   /// TV 暂停/继续统一入口（OK/媒体键/播放钮/双击）：暂停时
   /// 呼出菜单且不自动藏（缓冲中 playing 流不发事件，不能只靠
   /// 监听呼出）；继续时菜单已显则按计时自动藏，菜单藏着则
@@ -550,8 +569,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
-  /// 返回逐层：子菜单→设置卡（还焦该行）→底栏（还焦播放
-  /// 设置钮）→隐藏菜单；选集面板同级先关面板。
+  /// 返回（301 糖葫芦对照定版）：子菜单/选集面板/设置卡
+  /// 开着先关层；无浮层时控制条显着也直接退页，不再
+  /// 先藏菜单两段返回。_back 只在有浮层时被 PopScope/
+  /// _exitPage 调用，无浮层 PopScope 直接放行退页。
   void _back() {
     if (_menu != null) {
       _closeMenu();
@@ -559,8 +580,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _closePanel();
     } else if (_settings) {
       _closeSettings();
-    } else if (_visible) {
-      _hide();
     }
   }
 
@@ -694,8 +713,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     );
   }
 
-  /// 顶栏返回钮：先逐层关浮层，无浮层才退出播放页
-  /// （PopScope 在菜单显着时拦 maybePop，先放行再退）。
+  /// 顶栏返回钮：浮层开着先关层，无浮层直接退出播放页
+  /// （与 BACK 同口径；_exiting 放行 PopScope 再退）。
   void _exitPage() {
     if (_menu != null || _panel || _settings) {
       _back();
@@ -852,8 +871,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         _focusFirstEnabled([_qualityButton, _danmakuButton, _speedButton]);
       } else if (from == _next) {
         _focusFirstEnabled([..._bottomRight, _danmakuButton]);
-      } else if (_bottomLeft.contains(from) ||
-          _bottomRight.contains(from)) {
+      } else if (_bottomLeft.contains(from) || _bottomRight.contains(from)) {
         _barReturn = from;
         _bar.requestFocus();
       }
@@ -1818,15 +1836,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             setState(() => _visible = true);
             _scheduleHide();
           } else {
-            final back = _lastFocus;
-            if (back != null &&
-                _allControls.contains(back) &&
-                _enabled(back) &&
-                focusNodeAttached(back)) {
-              back.requestFocus();
-            } else {
-              _play.requestFocus();
-            }
+            // 控制条已显：同键从上次控件/播放钮移焦，
+            // 不先花一键回播控行。
+            _moveZone(_rowOrigin(), key);
           }
         }
         return KeyEventResult.handled;
@@ -1923,11 +1935,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       return KeyEventResult.ignored;
     }
     if (!_arrows.contains(key)) return KeyEventResult.ignored;
-    if (node != null && _allControls.contains(node)) {
-      if (down || event is KeyRepeatEvent) _moveZone(node, key);
-    } else if (down) {
-      _play.requestFocus();
-    }
+    // 控制条显着时方向键必须同键移焦：焦点在播控钮上逐格
+    // 走；焦点掉在画面/scope（无高亮）时从上次控件/播放钮
+    // 起步同键移动，不吞第一键只修复落点（豆包 P2-6：
+    // 右键移下一集方向、上下跨区，底栏下键进进度条）。
+    if (down || event is KeyRepeatEvent) _moveZone(_rowOrigin(), key);
     return KeyEventResult.handled;
   }
 
@@ -1960,9 +1972,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (rows.isEmpty) return KeyEventResult.handled;
     if (node == _sourceButton) {
       if (key == LogicalKeyboardKey.arrowUp) {
-        _focusSettingRow(
-          tvPlaybackSettingMove(rows, rows.length, -1),
-        );
+        _focusSettingRow(tvPlaybackSettingMove(rows, rows.length, -1));
       }
       return KeyEventResult.handled;
     }
@@ -2051,10 +2061,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         builder: (context, _) {
           final failed = _session.error != null;
           return PopScope(
+            // 无浮层直接退（控制条显着也退，301 定版）；
+            // 子菜单/选集面板/设置卡开着先关层再退。
             canPop:
-                _exiting ||
-                failed ||
-                !_visible && _menu == null && !_settings && !_panel,
+                _exiting || failed || (_menu == null && !_settings && !_panel),
             onPopInvokedWithResult: (didPop, _) {
               if (!didPop) _back();
             },
@@ -2162,16 +2172,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_panel || _danmakuDialog) return;
         final node = FocusManager.instance.primaryFocus;
-        if (node != _panelFocus &&
-            node?.debugLabel != switchLineFocusLabel) {
+        if (node != _panelFocus && node?.debugLabel != switchLineFocusLabel) {
           _panelFocus.requestFocus();
         }
       });
     }
     if (_visible && !_settings && menu == null && !_panel) {
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => _repairRowFocus(),
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => _repairRowFocus());
     }
     final preferences = _session.preferences;
     final danmakuOn = _session.danmakuSupported && _session.danmakuEnabled;
@@ -2212,8 +2219,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               ),
               if (preferences.showNetworkSpeed)
                 NetworkSpeedText(session: _session, style: _statusStyle),
-              if (preferences.showClock)
-                const ClockText(style: _statusStyle),
+              if (preferences.showClock) const ClockText(style: _statusStyle),
               if (castSupported)
                 _round(
                   _castButton,
@@ -2940,7 +2946,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               ? Semantics(
                   label: tr('播放进度'),
                   value: formatClock(position),
-                  child: Focus(focusNode: _bar, skipTraversal: true, child: track),
+                  child: Focus(
+                    focusNode: _bar,
+                    skipTraversal: true,
+                    child: track,
+                  ),
                 )
               : track,
         ),

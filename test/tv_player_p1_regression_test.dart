@@ -397,20 +397,8 @@ void main() {
     // 中央链与右侧弹幕链：红果支持弹幕，调参钮可用，
     // 弹右 1 键落调参、调参右端停住、左逐格回下一集。
     await _walk(tester, [_r], 1, find.text('弹'), '下一集→弹');
-    await _walk(
-      tester,
-      [_r],
-      1,
-      find.byIcon(Icons.tune_rounded),
-      '弹→弹幕调参',
-    );
-    await _walk(
-      tester,
-      [_r],
-      1,
-      find.byIcon(Icons.tune_rounded),
-      '调参右端停住',
-    );
+    await _walk(tester, [_r], 1, find.byIcon(Icons.tune_rounded), '弹→弹幕调参');
+    await _walk(tester, [_r], 1, find.byIcon(Icons.tune_rounded), '调参右端停住');
     await _walk(tester, [_l], 1, find.text('弹'), '调参→弹');
     await _walk(tester, [_l], 1, next, '弹→下一集');
     await _walk(tester, [_l, _l], 2, previous, '下一集→上一集');
@@ -458,13 +446,7 @@ void main() {
       find.byIcon(Icons.headphones_rounded),
       '选集→听剧',
     );
-    await _walk(
-      tester,
-      [_r],
-      1,
-      find.byIcon(Icons.settings_rounded),
-      '听剧→设置',
-    );
+    await _walk(tester, [_r], 1, find.byIcon(Icons.settings_rounded), '听剧→设置');
     await _walk(
       tester,
       [_r],
@@ -536,11 +518,7 @@ void main() {
     expect(find.text('定时'), findsOneWidget, reason: '设置卡含定时');
     await _key(tester, LogicalKeyboardKey.escape);
     await _settle(tester);
-    _expectFocusNear(
-      tester,
-      find.byIcon(Icons.settings_rounded),
-      '关设置卡回设置钮',
-    );
+    _expectFocusNear(tester, find.byIcon(Icons.settings_rounded), '关设置卡回设置钮');
     await _finish(tester, session);
   });
 
@@ -556,13 +534,7 @@ void main() {
     expect(find.text('选集'), findsOneWidget);
     await _key(tester, LogicalKeyboardKey.contextMenu);
     await _settle(tester);
-    await _walk(
-      tester,
-      [_d],
-      1,
-      find.text('选集'),
-      '矮屏下一集→选集',
-    );
+    await _walk(tester, [_d], 1, find.text('选集'), '矮屏下一集→选集');
     await _key(tester, LogicalKeyboardKey.enter);
     await _settle(tester);
     expect(tester.takeException(), isNull, reason: '矮屏选集面板不溢出');
@@ -597,5 +569,138 @@ void main() {
     await _settle(tester);
     expect(miniCalls, 1, reason: '确认触发 playback_page 的 PiP 入口');
     await _finish(tester, session);
+  });
+
+  testWidgets('豆包301 控制条显着右键移下一集、上下跨区、BACK 分层', (tester) async {
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      index: 1,
+    );
+    final next = find.byIcon(Icons.skip_next_rounded);
+    final play = find.byWidgetPredicate(
+      (widget) =>
+          widget is Icon &&
+          (widget.icon == Icons.pause_rounded ||
+              widget.icon == Icons.play_arrow_rounded),
+    );
+    // 首焦播放钮：右 1 键落下一集（不关控制条），左 1 键回播放。
+    _expectFocusNear(tester, play, '首焦播放钮');
+    await _walk(tester, [_r], 1, next, '播放右1键→下一集');
+    expect(find.text('选集'), findsOneWidget, reason: '右键不关控制条');
+    await _walk(tester, [_l], 1, play, '下一集左1键→播放');
+    // 上下跨区：播放下→清晰度（底栏），上→播放，再上→返回，
+    // 返回下→上一集，右→播放（上下不只在底栏横向走）。
+    await _walk(tester, [_d], 1, find.text('720P'), '播放下1键→底栏清晰度');
+    await _walk(tester, [_u], 1, play, '清晰度上1键→播放');
+    await _walk(
+      tester,
+      [_u],
+      1,
+      find.byIcon(Icons.arrow_back_rounded),
+      '播放上1键→顶栏返回',
+    );
+    await _walk(
+      tester,
+      [_d],
+      1,
+      find.byIcon(Icons.skip_previous_rounded),
+      '返回下1键→上一集',
+    );
+    await _walk(tester, [_r], 1, play, '上一集右1键→播放');
+
+    // 无高亮死焦：焦点掉到画面主体时右键同键移焦到下一集，
+    // 不先花一键只修复落点。
+    final surface = FocusManager.instance.rootScope.descendants.firstWhere(
+      (node) => node.debugLabel == 'tv-player',
+    );
+    surface.requestFocus();
+    await _key(tester, _r);
+    await _settle(tester);
+    _expectFocusNear(tester, next, '死焦右1键→下一集');
+    expect(find.text('选集'), findsOneWidget, reason: '控制条仍显着');
+
+    // BACK（301 糖葫芦对照定版）：面板开先关面板；
+    // 无浮层控制条显着直接退页，不再先藏条两段返回。
+    await _walk(tester, [_d], 1, find.text('选集'), '下一集下1键→选集');
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(find.text('3'), findsOneWidget, reason: '选集面板打开');
+    final navigator = Navigator.of(
+      tester.element(find.byType(TelevisionPlayerPage)),
+    );
+    await navigator.maybePop();
+    await _settle(tester);
+    expect(find.text('3'), findsNothing, reason: 'BACK 先关面板不退页');
+    expect(find.text('选集'), findsOneWidget, reason: '关面板后控制条仍在');
+    // 本用例播放页是根路由，maybePop 无处可退；直接退的
+    // 判据是控制条不被藏掉（旧两段口径会先藏条）。
+    await navigator.maybePop();
+    await _settle(tester);
+    expect(find.text('选集'), findsOneWidget, reason: 'BACK 不先藏控制条');
+    await _finish(tester, session);
+  });
+
+  testWidgets('301 BACK 直接退：控制条显着退页，面板开先关面板', (tester) async {
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = await openStore();
+    final session = PlaybackSession(
+      repository: _QualityRepository(),
+      store: store,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      player: FakePlayer(),
+      index: 1,
+    );
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => TelevisionPlayerPage(
+                    handle: PlaybackHandle.forSession(session),
+                  ),
+                ),
+              ),
+              child: const Text('打开播放'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    await _key(tester, LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(find.byType(TelevisionPlayerPage), findsOneWidget);
+    expect(find.text('选集'), findsOneWidget, reason: '控制条显着');
+    // 打开选集面板：BACK 先关面板不退页。
+    await tester.tap(find.text('选集'));
+    await _settle(tester);
+    expect(find.text('3'), findsOneWidget, reason: '选集面板打开');
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.text('3'), findsNothing, reason: 'BACK 先关面板');
+    expect(find.byType(TelevisionPlayerPage), findsOneWidget, reason: '关面板不退页');
+    // 无浮层、控制条显着：BACK 一次直接退页。
+    expect(find.text('选集'), findsOneWidget, reason: '控制条仍显着');
+    await tester.binding.handlePopRoute();
+    // 退页转场动画走完页面才卸载，多泵几帧。
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(
+      find.byType(TelevisionPlayerPage),
+      findsNothing,
+      reason: 'BACK 直接退页',
+    );
+    expect(find.text('打开播放'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    session.dispose();
+    await tester.pump();
   });
 }

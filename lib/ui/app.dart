@@ -292,11 +292,24 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     }
   }
 
+  /// 壳层导航钮判定（侧栏 nav-/side-、顶功能区 top-）：
+  /// 自救候选排除它们优先内容首项，内容真空才退壳层钮。
+  static bool _isShellFocusNode(FocusNode node) {
+    final label = node.debugLabel ?? '';
+    return label.startsWith('nav-') ||
+        label.startsWith('side-') ||
+        label.startsWith('top-');
+  }
+
   /// 焦点丢失自救：primaryFocus 只剩 scope（切页/删项/弹窗关闭/
   /// 列表刷新后常见）时，方向/确认键第一下先把焦点落到当前页
-  /// 第一个可见可聚焦控件并吞掉这一下，画面上立刻有落点；
-  /// 不然遥控按多少下都像没反应、找不见焦点。手机触摸形态不
-  /// 介入（方向键先走遥控自救切形态）。
+  /// 内容区第一个可见可聚焦控件（排除侧栏/顶栏壳层钮，
+  /// 内容真空才退壳层钮），画面上立刻有落点；不然遥控按
+  /// 多少下都像没反应、找不见焦点。首键不吞（301 二选一
+  /// 取「返回 false 交段表」）：方向/Tab 落焦后放行本键，
+  /// 由页面段表/几何遍历同键移一格；确认键仍吞，避免
+  /// 落焦同键误激活还没看清的落点。手机触摸形态不介入
+  /// （方向键先走遥控自救切形态）。
   bool _rescueLostFocus(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
     if (!_television && _formFactor == FormFactor.phone) return false;
@@ -310,9 +323,15 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     if (view == null) return false;
     final screen = Offset.zero & (view.physicalSize / view.devicePixelRatio);
     final remembered = _lastRealFocus;
-    final candidates = <FocusNode>[
+    final all = <FocusNode>[
       ?remembered,
       ...FocusManager.instance.rootScope.descendants,
+    ];
+    // 内容候选优先（记忆落点是壳层钮时也排到内容之后），
+    // 壳层钮只作内容真空时的最后落点。
+    final candidates = <FocusNode>[
+      ...all.where((node) => !_isShellFocusNode(node)),
+      ...all.where(_isShellFocusNode),
     ];
     for (final node in candidates) {
       if (!node.canRequestFocus || node.skipTraversal) continue;
@@ -341,7 +360,15 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         continue;
       }
       node.requestFocus();
-      return true;
+      // 方向/Tab 首键不吞：返回 false 交页面段表同键移格；
+      // 确认键吞掉防误激活（见上方注释）。
+      final confirm =
+          event.logicalKey == LogicalKeyboardKey.enter ||
+          event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+          event.logicalKey == LogicalKeyboardKey.space ||
+          event.logicalKey == LogicalKeyboardKey.select ||
+          event.logicalKey == LogicalKeyboardKey.gameButtonA;
+      return confirm;
     }
     return false;
   }
@@ -911,12 +938,12 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                         }
                         return BusyFocusGuard(
                           child: FocusOutlineMotion(
-                          child: FocusOutlineLayer(
-                            child: FocusTraversalGroup(
-                              policy: _traversalPolicy,
-                              child: child!,
+                            child: FocusOutlineLayer(
+                              child: FocusTraversalGroup(
+                                policy: _traversalPolicy,
+                                child: child!,
+                              ),
                             ),
-                          ),
                           ),
                         );
                       },

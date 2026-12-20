@@ -242,7 +242,6 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   double _cellHeight = 62;
   Object? _located;
   bool _orderSeen = EpisodeOrder.reversed.value;
-  bool _allowPop = false; // 顶栏返回钮 OK 直出，绕过两段式
   Timer? _repeat;
   LogicalKeyboardKey? _held;
   int _repeatCount = 0;
@@ -402,7 +401,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         _focus.requestFocus();
       }
     });
-    // status 重试钮获焦后刷新 PopScope 两段式返回判定。
+    // status 重试钮获焦后刷新焦点环视觉。
     _statusFocus.addListener(_onStatusFocusChange);
     // 续播到远区间时季卡先滚入可见，不等第一次方向键。
     _reveal();
@@ -453,7 +452,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     super.dispose();
   }
 
-  /// 落底栏立即播放（进页默认落点/返回第一段）。
+  /// 落底栏立即播放（进页默认落点）。
   void focusPlay() => _move(() {
     _zone = _Zone.bottom;
     _bottomId = _BottomId.play;
@@ -658,7 +657,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   /// grid：左右线性逐集跨行跨区间，展示首集左→左栏；上：行内上移，
   ///       组首行→上一区/顶栏；下：行内下移，组末跨区间，
   ///       最后一集行→底栏立即播放。
-  /// bottom：左右下载/播放边缘停；上：下载→左栏末钮、
+  /// bottom：左下载→左栏末钮（无下载播放左→左栏末钮）、
+  ///       右边缘停；上：下载→左栏末钮、
   ///       播放→网格记忆格（空集→status/季卡/左栏）；下停。
   /// status（重试钮真实焦点，见 _status 的 onKeyEvent）：
   ///       左→左栏，上→季卡/顶栏，下→底栏播放，右停。
@@ -730,8 +730,16 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         if (left || !up && !down) {
           final ids = _bottomIds;
           final index = ids.indexOf(_bottomId);
-          _bottomId =
-              ids[(index + (left ? -1 : 1)).clamp(0, ids.length - 1)];
+          if (left && index <= 0) {
+            // 底栏左端再左续左栏末项（简介卡/更新已读/追剧）：
+            // 无下载钮时播放左键、或下载钮再左键都不停住装死，
+            // 左栏全路径一键一格可达（豆包 P1-2/P2-4）。
+            _zone = _Zone.left;
+            _leftId = _leftIds.last;
+          } else {
+            _bottomId =
+                ids[(index + (left ? -1 : 1)).clamp(0, ids.length - 1)];
+          }
         } else if (up) {
           if (_bottomId == _BottomId.download) {
             _zone = _Zone.left;
@@ -1024,16 +1032,9 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     }
   }
 
-  /// 顶栏返回钮 OK：直接退出（两段式只约束系统返回键，
-  /// 显式点返回钮再先回播放钮是死循环）。
+  /// 顶栏返回钮 OK：与系统返回键同口径，一次直接退出。
   void _exit() {
-    _allowPop = true;
-    setState(() {});
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      await Navigator.of(context).maybePop();
-      if (mounted) setState(() => _allowPop = false);
-    });
+    unawaited(Navigator.of(context).maybePop());
   }
 
   void _tapTop(_TopId id) {
@@ -1148,17 +1149,11 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     _reconcileIds();
     _ensureCellValid();
     return PopScope(
-      // 两段式返回：不在底栏立即播放上先回播放钮，再按退出。
-      // 未 ready（onResume 为空）同样两段，不直接退出
-      // （287 审计 P1）；顶栏返回钮 OK 经 _allowPop 直出。
-      canPop:
-          _allowPop ||
-          (_zone == _Zone.bottom &&
-              _bottomId == _BottomId.play &&
-              !_statusFocus.hasFocus),
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) focusPlay();
-      },
+      // 返回一次直接退页（豆包 P1-1 定版）：不先挪焦点回
+      // 播放钮。简介/剧评/相关等弹窗是独立路由，返回先关
+      // 弹窗路由、不会到这里；未 ready/下架同样一次退。
+      canPop: true,
+      onPopInvokedWithResult: (didPop, _) {},
       child: Actions(
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(

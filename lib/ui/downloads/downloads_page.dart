@@ -22,6 +22,7 @@ import '../widgets/tv_focus_sections.dart';
 import 'download_actions.dart';
 import 'downloaded_drama_page.dart';
 import 'merge_actions.dart';
+import 'tv_downloads_page.dart';
 
 typedef _View = ({
   List<DownloadJob> pending,
@@ -308,7 +309,18 @@ class _DownloadsPageState extends State<DownloadsPage>
   };
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) {
+    // TV 形态走糖葫芦对齐版（301）：合集列表/筛选弹窗/
+    // 批量底栏/更多菜单；手机/PC/pad 保持本页原版式。
+    if (AppScope.formFactorOf(context) == FormFactor.television) {
+      return TvDownloadsPage(
+        store: widget.store,
+        downloads: widget.downloads,
+        converter: widget.converter,
+        merges: widget.merges,
+      );
+    }
+    return ListenableBuilder(
     listenable: Listenable.merge([
       widget.store,
       widget.downloads,
@@ -369,7 +381,8 @@ class _DownloadsPageState extends State<DownloadsPage>
             : _wide(context, view, swiped),
       );
     },
-  );
+    );
+  }
 
   Widget _textButton(
     String label,

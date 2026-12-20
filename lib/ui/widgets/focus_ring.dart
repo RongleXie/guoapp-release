@@ -53,6 +53,7 @@ typedef _Outline = ({
   double radius,
   double spread,
   Color color,
+  double stroke,
 });
 
 typedef _Ring = ({
@@ -731,16 +732,20 @@ FocusNode _redirectEntryGroup(
 
 /// 内容区首个可焦点项落焦：壳层进内容恢复链超时（entry
 /// 18 帧没构建出来）时用，不停在顶栏让用户以为按下没反应。
-/// 只在 [context] 子树（当前 tab 的 Navigator）里找视口内
-/// 真实可见的节点，按行（top 容差）从上到下、行内从左到
-/// 右取第一个；[exclude] 里的壳层导航钮不算内容。找不到
-/// 返回 false，调用方再回 tab 钮兜底。
+/// 只在 [context] 子树（当前 tab 的 Navigator）里找真实
+/// 可见的节点，按行（top 容差）从上到下、行内从左到右取
+/// 第一个；[exclude] 里的壳层导航钮不算内容。视口内无
+/// 候选（列表已滚走、源海报被回收/重排）时退内容区已
+/// 构建首项并滚入视口落焦，绝不因屏外就返回 false 让
+/// 调用方退回侧栏（豆包 P1-3）；子树里真没有可落点才
+/// 返回 false。
 bool focusFirstInContent(
   BuildContext context, {
   Set<FocusNode> exclude = const {},
 }) {
   final scope = FocusScope.of(context);
   final candidates = <(Rect, FocusNode)>[];
+  final offscreen = <(Rect, FocusNode)>[];
   for (final node in scope.traversalDescendants) {
     if (node is FocusScopeNode ||
         !node.canRequestFocus ||
@@ -780,23 +785,31 @@ bool focusFirstInContent(
     final rect = box.localToGlobal(Offset.zero) & box.size;
     final view = View.of(nodeContext);
     final viewport = Offset.zero & (view.physicalSize / view.devicePixelRatio);
-    if (!rect.overlaps(viewport.inflate(4))) continue;
     if (rect.width > viewport.width * .9 &&
         rect.height > viewport.height * .9) {
       continue;
     }
-    candidates.add((rect, node));
+    (rect.overlaps(viewport.inflate(4)) ? candidates : offscreen).add((
+      rect,
+      node,
+    ));
   }
-  if (candidates.isEmpty) return false;
-  candidates.sort((a, b) {
+  final pool = candidates.isNotEmpty ? candidates : offscreen;
+  if (pool.isEmpty) return false;
+  pool.sort((a, b) {
     final rowA = (a.$1.top / 24).floor();
     final rowB = (b.$1.top / 24).floor();
     if (rowA != rowB) return rowA.compareTo(rowB);
     return a.$1.left.compareTo(b.$1.left);
   });
-  traceFocus('entry-fallback-first ${_focusLabel(candidates.first.$2)}');
+  traceFocus('entry-fallback-first ${_focusLabel(pool.first.$2)}');
   _focusIntentEpoch++;
-  candidates.first.$2.requestFocus();
+  if (candidates.isNotEmpty) {
+    pool.first.$2.requestFocus();
+  } else {
+    // 屏外首项先滚再落焦（revealFocus 两段），落点可见。
+    revealFocus(pool.first.$2);
+  }
   return true;
 }
 
@@ -1290,19 +1303,21 @@ class _OutlinePainter extends CustomPainter {
     final rect = (Offset.zero & leader).inflate(inset);
     final radius = Radius.circular(outline.radius + inset);
     // 白色细边 2dp + 1dp 黑色伴随边，浅色海报上也看得见。
+    // stroke 已按 density 钳最小物理宽（见 FocusOutline
+    // build）：低 density 720p 盒子边宽不缩没。
     canvas
       ..drawRRect(
         RRect.fromRectAndRadius(rect.inflate(1.5), radius),
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 3
+          ..strokeWidth = outline.stroke + 1
           ..color = const Color(0x99000000),
       )
       ..drawRRect(
         RRect.fromRectAndRadius(rect, radius),
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
+          ..strokeWidth = outline.stroke
           ..color = outline.color,
       );
   }
@@ -1573,7 +1588,7 @@ class _FocusOutlineState extends State<FocusOutline> {
     return (
       rect: rect,
       radius: math.min((widget.radius + inset) * scale, rect.shortestSide / 2),
-      stroke: 2 * scale,
+      stroke: math.max(2 * scale, 2 / View.of(context).devicePixelRatio),
       clip: MatrixUtils.transformRect(
         area.getTransformTo(root),
         Offset.zero & area.size,
@@ -1588,12 +1603,17 @@ class _FocusOutlineState extends State<FocusOutline> {
     // 会让子树换父重挂销毁裸 InkWell 焦点节点（同 FocusRing）。
     _ensureTracking(context);
     _color = Colors.white;
+    // 焦点白边最小物理宽 2px：density<1 时逻辑边宽放大
+    // 补足（720p 低密度盒子不缩没），density>=1 保持
+    // 2dp 细边不随分辨率变粗。
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     final _Outline? outline = widget.visible
         ? (
             link: _link!,
             radius: widget.radius,
             spread: widget.offset + 3,
             color: _color,
+            stroke: math.max(2.0, 2.0 / dpr),
           )
         : null;
     if (outline != _outline) {

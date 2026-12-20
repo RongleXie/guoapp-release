@@ -344,7 +344,13 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(harness.state.debugFocusId, 'bottom:play', reason: '底栏下停住');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    expect(harness.state.debugFocusId, 'bottom:play', reason: '无下载左停住');
+    expect(
+      harness.state.debugFocusId,
+      'left:description',
+      reason: '无下载左键续左栏简介',
+    );
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'bottom:play', reason: '简介下回播放');
 
     await _key(tester, LogicalKeyboardKey.arrowUp);
     expect(harness.state.debugZone, 'grid');
@@ -391,9 +397,11 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     expect(harness.state.debugFocusId, 'bottom:download');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    expect(harness.state.debugFocusId, 'bottom:download', reason: '左边缘停');
-    await _key(tester, LogicalKeyboardKey.arrowUp);
-    expect(harness.state.debugFocusId, 'left:description');
+    expect(
+      harness.state.debugFocusId,
+      'left:description',
+      reason: '下载左键续左栏简介',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(harness.state.debugFocusId, 'bottom:download');
     await _key(tester, LogicalKeyboardKey.enter);
@@ -531,34 +539,30 @@ void main() {
     expect(harness.state.debugZone, 'grid');
   });
 
-  testWidgets('返回两段式与顶栏返回钮直出', (tester) async {
+  testWidgets('返回一次直接退页（任意分区）与顶栏返回钮直出', (tester) async {
+    // 网格分区 BACK 一次退，不先挪焦点回播放钮（豆包 P1-1）。
     final harness = await _open(tester, watchEpisode: 35, navigator: true);
     await _key(tester, LogicalKeyboardKey.arrowUp);
     expect(harness.state.debugZone, 'grid');
     await harness.navigatorKey.currentState!.maybePop();
     await _pump(tester);
-    expect(find.text('选集 · 全80集'), findsOneWidget, reason: '第一段不退出');
-    expect(harness.state.debugFocusId, 'bottom:play');
+    expect(find.text('打开详情'), findsOneWidget, reason: '网格 BACK 一次退');
+    await tester.pump(const Duration(milliseconds: 500));
 
-    // 网格左右线性逐集：展示首集左键才回左栏（续播集左移
-    // 只是逐集往前，不踢左栏）。
+    // 左栏分区同样一次退。
+    await tester.tap(find.text('打开详情'));
+    await _pump(tester);
+    await _pump(tester);
     harness.state.focusEpisode(0);
     await _pump(tester);
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     expect(harness.state.debugZone, 'left');
     await harness.navigatorKey.currentState!.maybePop();
     await _pump(tester);
-    expect(harness.state.debugFocusId, 'bottom:play', reason: '左栏返回先回播放');
-    await harness.navigatorKey.currentState!.maybePop();
-    await _pump(tester);
-    expect(find.text('打开详情'), findsOneWidget, reason: '第二段退出');
-    // 等退出动画结束旧路由真正卸载再重开：夹具两次 push
-    // 共用同一 GlobalKey（生产每页 DetailPage 各自建 key，
-    // 快速返回重开是两个不同 key），动画中重推会同 key
-    // 双挂断言，与实现无关。
+    expect(find.text('打开详情'), findsOneWidget, reason: '左栏 BACK 一次退');
     await tester.pump(const Duration(milliseconds: 500));
 
-    // 顶栏返回钮 OK 直接退出，不先回播放钮。
+    // 顶栏返回钮 OK 同口径直出。
     await tester.tap(find.text('打开详情'));
     await _pump(tester);
     await _pump(tester);
@@ -594,7 +598,7 @@ void main() {
     expect(harness.state.debugFocusId, 'left:description');
   });
 
-  testWidgets('下架无重试：底栏有焦点，返回两段式不直接退出', (tester) async {
+  testWidgets('下架无重试：底栏有焦点，返回一次直接退', (tester) async {
     final harness = await _open(
       tester,
       fail: true,
@@ -610,11 +614,7 @@ void main() {
     expect(harness.state.debugZone, 'left', reason: '无落点上回左栏');
     await harness.navigatorKey.currentState!.maybePop();
     await _pump(tester);
-    expect(find.text('选集 · 全80集'), findsOneWidget);
-    expect(harness.state.debugFocusId, 'bottom:play');
-    await harness.navigatorKey.currentState!.maybePop();
-    await _pump(tester);
-    expect(find.text('打开详情'), findsOneWidget);
+    expect(find.text('打开详情'), findsOneWidget, reason: '未 ready BACK 一次退');
   });
 
   testWidgets('倒序：区间标签与网格方向翻转，展示首集左回左栏', (tester) async {
@@ -713,6 +713,63 @@ void main() {
     await _pump(tester);
     expect(find.textContaining('标为已读'), findsNothing);
     expect(harness.state.debugFocusId, 'left:description', reason: '消失落最近存活项');
+  });
+
+  testWidgets('豆包301 左栏全路径：底栏左端续简介，已追剧下键不跳简介', (
+    tester,
+  ) async {
+    // 有下载钮：播放左→下载，下载再左→简介卡（不装死），
+    // 简介上→追剧，追剧下→简介，简介下→下载，下载右→播放。
+    final harness = await _open(tester, watchEpisode: 35, fullActions: true);
+    expect(harness.state.debugFocusId, 'bottom:play');
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    expect(harness.state.debugFocusId, 'bottom:download', reason: '1键');
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    expect(harness.state.debugFocusId, 'left:description', reason: '2键到简介');
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    expect(harness.state.debugFocusId, 'left:follow');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'left:description', reason: '下键不跳简介');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'bottom:download');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    expect(harness.state.debugFocusId, 'bottom:play');
+
+    // 已追剧+更新已读组合：追剧下→更新已读→简介→下载，
+    // 逐项不跳（P2-4 条件钮组合）。
+    await harness.store.toggleFavorite(harness.drama);
+    await harness.store.refreshDrama(
+      Drama(
+        id: harness.drama.id,
+        source: harness.drama.source,
+        title: harness.drama.title,
+        episodes: 83,
+      ),
+    );
+    await _pump(tester);
+    expect(find.text('已追剧'), findsOneWidget);
+    expect(find.textContaining('标为已读'), findsOneWidget);
+    await _keys(tester, LogicalKeyboardKey.arrowLeft, 2);
+    expect(harness.state.debugFocusId, 'left:description');
+    await _keys(tester, LogicalKeyboardKey.arrowUp, 2);
+    expect(harness.state.debugFocusId, 'left:follow', reason: '已追剧钮');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'left:update');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'left:description', reason: '不跳简介');
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'bottom:download');
+  });
+
+  testWidgets('豆包301 无下载钮：播放左键直达简介卡不装死', (tester) async {
+    final harness = await _open(tester, watchEpisode: 35);
+    expect(harness.state.debugFocusId, 'bottom:play');
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    expect(harness.state.debugFocusId, 'left:description', reason: '1键到简介');
+    await _key(tester, LogicalKeyboardKey.arrowUp);
+    expect(harness.state.debugFocusId, 'left:follow');
+    await _keys(tester, LogicalKeyboardKey.arrowDown, 2);
+    expect(harness.state.debugFocusId, 'bottom:play', reason: '简介下回播放');
   });
 
   testWidgets('条件钮异步插入/消失不变身：剧评与下载认 id', (tester) async {
@@ -855,13 +912,19 @@ void main() {
     expect(harness.state.debugRange, 0);
   });
 
-  testWidgets('边表补全：顶栏/底栏边缘停、功能钮与播放 OK、网格末集右停', (tester) async {
+  testWidgets('边表补全：顶栏边缘停/底栏左续左栏、功能钮与播放 OK、网格末集右停', (tester) async {
     final harness = await _open(tester, watchEpisode: 35, fullActions: true);
-    // 底栏播放 OK=立即播放（1 键）；左右边缘停。
+    // 底栏播放 OK=立即播放（1 键）；左续左栏、右边缘停。
     await _key(tester, LogicalKeyboardKey.enter);
     expect(harness.events, contains('resume'));
     await _keys(tester, LogicalKeyboardKey.arrowLeft, 2);
-    expect(harness.state.debugFocusId, 'bottom:download', reason: '左2键到下载并停');
+    expect(
+      harness.state.debugFocusId,
+      'left:description',
+      reason: '左2键经下载到简介',
+    );
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(harness.state.debugFocusId, 'bottom:download');
     await _keys(tester, LogicalKeyboardKey.arrowRight, 2);
     expect(harness.state.debugFocusId, 'bottom:play', reason: '右2键回播放并停');
     // 网格末集右停，OK 点集直达播放。
@@ -992,27 +1055,13 @@ void main() {
     expect(single.state.debugFocusId, 'top:back', reason: '单集网格上直达顶栏');
   });
 
-  testWidgets('边表补全：各区返回第一段回播放、弹窗遮盖不移游标关后还焦', (tester) async {
+  testWidgets('边表补全：弹窗遮盖不移游标关后还焦、返回一次退', (tester) async {
     final harness = await _open(
       tester,
       watchEpisode: 35,
       fullActions: true,
       navigator: true,
     );
-    // 顶栏功能钮返回第一段回播放。
-    harness.state.focusEpisode(2);
-    await _pump(tester);
-    await _keys(tester, LogicalKeyboardKey.arrowUp, 3);
-    expect(harness.state.debugFocusId, 'top:switchSource');
-    await harness.navigatorKey.currentState!.maybePop();
-    await _pump(tester);
-    expect(harness.state.debugFocusId, 'bottom:play');
-    // 底栏下载返回第一段回播放。
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    expect(harness.state.debugFocusId, 'bottom:download');
-    await harness.navigatorKey.currentState!.maybePop();
-    await _pump(tester);
-    expect(harness.state.debugFocusId, 'bottom:play');
     // 简介卡弹窗：遮盖期方向键不移游标，关闭 refocus 还焦本卡。
     await _key(tester, LogicalKeyboardKey.arrowUp); // 网格
     harness.state.focusEpisode(0);
@@ -1038,17 +1087,19 @@ void main() {
     expect(FocusManager.instance.primaryFocus, isNot(isA<FocusScopeNode>()));
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(harness.state.debugFocusId, 'bottom:download', reason: '还焦后方向键可用');
+    // 任意分区返回一次直接退，不先回播放钮。
+    await harness.navigatorKey.currentState!.maybePop();
+    await _pump(tester);
+    expect(find.text('打开详情'), findsOneWidget, reason: 'BACK 一次退');
   });
 
-  testWidgets('边表补全：重试钮持焦时返回第一段回播放', (tester) async {
+  testWidgets('边表补全：重试钮持焦时返回一次退', (tester) async {
     final harness = await _open(tester, fail: true, navigator: true);
     await _key(tester, LogicalKeyboardKey.enter);
     expect(harness.state.debugZone, 'status');
     expect(Focus.of(tester.element(find.text('重试'))).hasFocus, isTrue);
     await harness.navigatorKey.currentState!.maybePop();
     await _pump(tester);
-    expect(find.text('重试'), findsOneWidget, reason: '第一段不退出');
-    expect(harness.state.debugFocusId, 'bottom:play');
-    expect(FocusManager.instance.primaryFocus, isNot(isA<FocusScopeNode>()));
+    expect(find.text('打开详情'), findsOneWidget, reason: '重试持焦 BACK 一次退');
   });
 }

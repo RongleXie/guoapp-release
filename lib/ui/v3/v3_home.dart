@@ -50,6 +50,13 @@ import 'v3_tokens.dart';
 /// 板块标题粗体带 >，海报卡圆角 16。
 /// 电视端左侧导航在 shell，Hero 同样居中、板块横版卡、焦点白描边放大。
 /// 小玻璃件一律无实时模糊，只用半透明底，滚动与转场不掉帧。
+/// TV 发现筛选（301 糖葫芦对齐）：排序/状态只作用于已加载
+/// 列表的真实字段（集数/评分/完结状态），站源自带 catvod
+/// 筛选组在筛选面板里另行透传，不编造字段。
+enum _DiscoverSort { none, episodes, score }
+
+enum _DiscoverStatus { all, finished, ongoing }
+
 class V3Home extends StatefulWidget {
   const V3Home({super.key, required this.store});
   final LocalStore store;
@@ -78,6 +85,39 @@ class V3HomeState extends State<V3Home> {
   /// 加载更多失败后六键无重试入口。
   final _footerRetryFocus = FocusNode(debugLabel: 'home-footer-retry');
   final _gridHandle = DramaGridFocusHandle();
+  // TV 发现（301）：筛选/批量/卡片菜单/5 列大海报栅格状态。
+  // 只在 television 分支读写，手机/PC/平板不进这些路径。
+  _DiscoverSort _discoverSort = _DiscoverSort.none;
+  _DiscoverStatus _discoverStatus = _DiscoverStatus.all;
+  bool _batchMode = false;
+  final _batchSelected = <String>{};
+  List<Drama> _tvItems = const [];
+  int _tvColumns = 5;
+  int _lastGridIndex = 0;
+  final _tvTileFocus = <String, FocusNode>{};
+  final _tvFollowFocus = <String, FocusNode>{};
+  final _tvMoreFocus = <String, FocusNode>{};
+  final _calendarCapsuleFocus = FocusNode(debugLabel: 'home-category-calendar');
+  final _batchFollowFocus = FocusNode(debugLabel: 'home-batch-follow');
+  final _batchUnfollowFocus = FocusNode(debugLabel: 'home-batch-unfollow');
+  final _batchAllFocus = FocusNode(debugLabel: 'home-batch-all');
+  final _batchExitFocus = FocusNode(debugLabel: 'home-batch-exit');
+
+  String _tvKey(Drama drama) => '${drama.source}|${drama.id}';
+  FocusNode _tvTileNode(int index, Drama drama) => index == 0
+      ? _gridFirstFocus
+      : _tvTileFocus.putIfAbsent(
+          _tvKey(drama),
+          () => FocusNode(debugLabel: 'grid-tile-${drama.id}'),
+        );
+  FocusNode _tvFollowNode(Drama drama) => _tvFollowFocus.putIfAbsent(
+    _tvKey(drama),
+    () => FocusNode(debugLabel: 'poster-follow', skipTraversal: true),
+  );
+  FocusNode _tvMoreNode(Drama drama) => _tvMoreFocus.putIfAbsent(
+    _tvKey(drama),
+    () => FocusNode(debugLabel: 'poster-more', skipTraversal: true),
+  );
   int _footerReturnIndex = 0;
 
   /// 分类 OK 待落首图：切分类数据未到时先记下，栅格出
@@ -204,6 +244,14 @@ class V3HomeState extends State<V3Home> {
       _gridFirstFocus,
       _footerRetryFocus,
       ..._categoryFocus.values,
+      _calendarCapsuleFocus,
+      _batchFollowFocus,
+      _batchUnfollowFocus,
+      _batchAllFocus,
+      _batchExitFocus,
+      ..._tvTileFocus.values,
+      ..._tvFollowFocus.values,
+      ..._tvMoreFocus.values,
       ..._railTitleFocus.values,
       ..._railActionFocus.values,
     ]) {
@@ -245,6 +293,7 @@ class V3HomeState extends State<V3Home> {
   /// （与分类页 OK 同口径）；数据未到先记待落，空/错态
   /// 落重试钮（共用 home-grid-first 节点）。
   void _categoryOk(CatalogCategory tab) {
+    if (tab.id != _explore.tab.id) _clearBatch();
     _lastCategoryId = tab.id;
     _explore.select(tab.id);
     _pendingGridFirst = true;
@@ -261,6 +310,11 @@ class V3HomeState extends State<V3Home> {
   /// 栅格末行下键：页脚 error 态落重试钮（未构建先滚
   /// 页脚出来再落焦，落不成回原格）；无 error 原地停。
   bool _footerDown(int index) {
+    if (_batchMode) {
+      _lastGridIndex = index;
+      revealFocus(_batchFollowFocus);
+      return true;
+    }
     final feed = _explore.feed;
     if (feed == null || feed.error.isEmpty || feed.loadingMore) {
       return false;
@@ -276,6 +330,383 @@ class V3HomeState extends State<V3Home> {
       );
     }
     return true;
+  }
+
+  // ---- TV 发现筛选/批量/菜单（301，只 television 调用）----
+
+  /// 当前分类已加载列表经本地筛选/排序后的展示序。
+  /// 状态未知（releaseLabel 状态未知）的剧在选了完结/连载时
+  /// 不显示——面板文案明说，不拿未知冒充。
+  List<Drama> _discoverItems() {
+    var items = _unique(_explore.feed?.items ?? const <Drama>[]);
+    items = switch (_discoverStatus) {
+      _DiscoverStatus.all => items,
+      _DiscoverStatus.finished =>
+        items.where((d) => d.releaseLabel == tr('已完结')).toList(),
+      _DiscoverStatus.ongoing =>
+        items.where((d) => d.releaseLabel == tr('连载中')).toList(),
+    };
+    double scoreOf(Drama d) => double.tryParse(d.score) ?? -1;
+    items = switch (_discoverSort) {
+      _DiscoverSort.none => items,
+      _DiscoverSort.episodes => [
+        ...items,
+      ]..sort((a, b) => b.displayEpisodes.compareTo(a.displayEpisodes)),
+      _DiscoverSort.score => [
+        ...items,
+      ]..sort((a, b) => scoreOf(b).compareTo(scoreOf(a))),
+    };
+    return items;
+  }
+
+  void _clearBatch() {
+    _batchMode = false;
+    _batchSelected.clear();
+  }
+
+  /// 壳层顶栏批量钮：进批量落栅格首图，退批量还焦原卡。
+  void toggleDiscoverBatch() {
+    if (_batchMode) {
+      exitDiscoverBatchIfActive();
+      return;
+    }
+    setState(() {
+      _batchMode = true;
+      _batchSelected.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && focusNodeAttached(_gridFirstFocus)) {
+        revealFocus(_gridFirstFocus);
+      }
+    });
+  }
+
+  /// 返回键/ESC 先退批量；不在批量返回 false 交壳层原路径。
+  bool exitDiscoverBatchIfActive() {
+    if (!_batchMode) return false;
+    setState(_clearBatch);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusTvTile(_lastGridIndex);
+    });
+    return true;
+  }
+
+  void _focusTvTile(int index) {
+    if (_tvItems.isEmpty) {
+      if (focusNodeAttached(_gridFirstFocus)) revealFocus(_gridFirstFocus);
+      return;
+    }
+    final at = index.clamp(0, _tvItems.length - 1);
+    _lastGridIndex = at;
+    final node = _tvTileNode(at, _tvItems[at]);
+    if (focusNodeAttached(node)) {
+      revealFocus(node);
+    } else {
+      ensureFocus(
+        node,
+        scrollIntoView: () => _scrollTvGrid(at < index ? -1 : 1),
+      );
+    }
+  }
+
+  void _scrollTvGrid(int direction) {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    final step = position.viewportDimension * 0.5 * direction;
+    _scroll.jumpTo(
+      (position.pixels + step).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+  }
+
+  Future<void> _batchApply({required bool follow}) async {
+    final targets = [
+      for (final drama in _tvItems)
+        if (_batchSelected.contains(_tvKey(drama)) &&
+            widget.store.isFavorite(drama.id) != follow)
+          drama,
+    ];
+    final messenger = ScaffoldMessenger.of(context);
+    if (targets.isEmpty) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              _batchSelected.isEmpty
+                  ? tr('先选中要处理的剧')
+                  : follow
+                  ? tr('选中的剧都已在追剧')
+                  : tr('选中的剧都不在追剧'),
+            ),
+          ),
+        );
+      return;
+    }
+    var done = 0;
+    for (final drama in targets) {
+      try {
+        await widget.store.toggleFavorite(drama);
+        done++;
+      } catch (_) {
+        // 单部失败不中断其余，结果文案按成功数报。
+      }
+    }
+    if (!mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            follow ? tr('已追剧 {0} 部', [done]) : tr('已取消追剧 {0} 部', [done]),
+          ),
+        ),
+      );
+    exitDiscoverBatchIfActive();
+  }
+
+  /// 壳层顶栏筛选钮：面板内即选即生效（本地排序/状态 +
+  /// 站源 catvod 筛选组透传），完成/返回关闭，壳层还焦。
+  Future<void> openDiscoverFilter() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final tab = _explore.tab;
+          final selection = _explore.filterSelectionOf(tab);
+          Widget chip(String label, bool selected, VoidCallback onTap) =>
+              Padding(
+                padding: const EdgeInsets.only(right: 10, bottom: 10),
+                child: FocusRing(
+                  radius: 999,
+                  child: ChoiceChip(
+                    label: Text(label),
+                    selected: selected,
+                    showCheckmark: false,
+                    selectedColor: const Color(0xFFE5392E),
+                    labelStyle: TextStyle(
+                      color: selected ? Colors.white : Colors.white70,
+                      fontSize: 16,
+                    ),
+                    backgroundColor: V3.glassCard,
+                    side: const BorderSide(color: V3.glassCardBorder),
+                    onSelected: (_) {
+                      onTap();
+                      setDialogState(() {});
+                    },
+                  ),
+                ),
+              );
+          Widget section(String title, List<Widget> chips) => Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(children: chips),
+              ],
+            ),
+          );
+          return AlertDialog(
+            backgroundColor: V3.bgCard,
+            title: Text(tr('筛选'), style: const TextStyle(color: Colors.white)),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final group in tab.filters)
+                      section(group.name, [
+                        chip(
+                          tr('全部'),
+                          (selection[group.key] ?? '').isEmpty,
+                          () => _explore.selectFilter(tab, group.key, ''),
+                        ),
+                        for (final value in group.values)
+                          chip(
+                            value.name,
+                            selection[group.key] == value.value,
+                            () => _explore.selectFilter(
+                              tab,
+                              group.key,
+                              selection[group.key] == value.value
+                                  ? ''
+                                  : value.value,
+                            ),
+                          ),
+                      ]),
+                    section(tr('状态（已加载列表内）'), [
+                      chip(
+                        tr('全部'),
+                        _discoverStatus == _DiscoverStatus.all,
+                        () => setState(
+                          () => _discoverStatus = _DiscoverStatus.all,
+                        ),
+                      ),
+                      chip(
+                        tr('已完结'),
+                        _discoverStatus == _DiscoverStatus.finished,
+                        () => setState(
+                          () => _discoverStatus = _DiscoverStatus.finished,
+                        ),
+                      ),
+                      chip(
+                        tr('连载中'),
+                        _discoverStatus == _DiscoverStatus.ongoing,
+                        () => setState(
+                          () => _discoverStatus = _DiscoverStatus.ongoing,
+                        ),
+                      ),
+                    ]),
+                    section(tr('排序（已加载列表内）'), [
+                      chip(
+                        tr('默认'),
+                        _discoverSort == _DiscoverSort.none,
+                        () =>
+                            setState(() => _discoverSort = _DiscoverSort.none),
+                      ),
+                      chip(
+                        tr('集数多到少'),
+                        _discoverSort == _DiscoverSort.episodes,
+                        () => setState(
+                          () => _discoverSort = _DiscoverSort.episodes,
+                        ),
+                      ),
+                      chip(
+                        tr('评分高到低'),
+                        _discoverSort == _DiscoverSort.score,
+                        () =>
+                            setState(() => _discoverSort = _DiscoverSort.score),
+                      ),
+                    ]),
+                    Text(
+                      tr('状态未知的剧在选了已完结/连载中时不显示；下拉续拉的新剧同样按此筛选。'),
+                      style: const TextStyle(
+                        color: Colors.white38,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _discoverSort = _DiscoverSort.none;
+                    _discoverStatus = _DiscoverStatus.all;
+                  });
+                  for (final group in tab.filters) {
+                    _explore.selectFilter(tab, group.key, '');
+                  }
+                  setDialogState(() {});
+                },
+                child: Text(tr('清除筛选')),
+              ),
+              FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(tr('完成')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    // 筛选后批量选中只留仍可见的，不对看不见的剧动手。
+    if (_batchMode) {
+      final visible = {for (final d in _discoverItems()) _tvKey(d)};
+      _batchSelected.retainWhere(visible.contains);
+    }
+  }
+
+  /// 卡片「…」菜单：只摆已有真实能力（详情/播放/追剧切换）。
+  /// 下载选集无详情深链参数，不摆假入口（详情内可下载）。
+  Future<void> _openDramaMenu(Drama drama, FocusNode returnNode) async {
+    final followed = widget.store.isFavorite(drama.id);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: V3.bgCard,
+        title: Text(
+          drama.title,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 19),
+        ),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (value, label, icon) in [
+                ('detail', tr('查看详情'), Icons.info_outline_rounded),
+                ('play', tr('立即播放'), Icons.play_arrow_rounded),
+                (
+                  'follow',
+                  followed ? tr('取消追剧') : tr('加入追剧'),
+                  followed
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_border_rounded,
+                ),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: FocusRing(
+                    radius: 14,
+                    child: FilledButton.icon(
+                      autofocus: value == 'detail',
+                      onPressed: () => Navigator.of(dialogContext).pop(value),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: V3.glassCard,
+                        foregroundColor: Colors.white,
+                        alignment: Alignment.centerLeft,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 16,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: Icon(icon),
+                      label: Text(label, style: const TextStyle(fontSize: 17)),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'detail':
+        _open(drama);
+      case 'play':
+        _open(drama, autoplay: true);
+      case 'follow':
+        await quickFollow(context, widget.store, drama);
+        if (mounted && focusNodeAttached(returnNode)) {
+          revealFocus(returnNode);
+        }
+      default:
+        if (focusNodeAttached(returnNode)) revealFocus(returnNode);
+    }
   }
 
   Future<void> _refreshAll() async {
@@ -353,13 +784,24 @@ class V3HomeState extends State<V3Home> {
       (_) => DetailPage(store: widget.store, drama: drama, autoplay: autoplay),
     );
     // 焦点记忆：从详情返回后还焦到打开它的那张卡，不回首页顶部。
-    if (scope != null &&
-        AppScope.formFactorOf(context) == FormFactor.television) {
+    // 还焦失败（卡已换批/不在构建树）或 scope 为空（Hero/
+    // 分类入口打开）时落内容首项，绝不退侧栏——此前
+    // restore 返回值被丢弃，焦点悬空后被 land/自救拉回
+    // 侧栏发现钮，像返回跳首页（301）。内容真空才退侧栏。
+    if (AppScope.formFactorOf(context) == FormFactor.television) {
       unawaited(
         future.then((_) {
           if (!mounted) return;
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) TvFocusMemory.restore(scope);
+            if (!mounted) return;
+            final shell = AppShellState.of(context);
+            if (scope != null && TvFocusMemory.restore(scope)) {
+              shell?.noteFocusRestore();
+              return;
+            }
+            if (shell == null || !shell.focusContentFirst()) {
+              shell?.focusSideHome();
+            }
           });
         }),
       );
@@ -727,6 +1169,14 @@ class V3HomeState extends State<V3Home> {
   KeyEventResult _onRemoteKey(FocusNode _, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    // 批量态 ESC 先退批量（模拟器口径），不退页；弹窗打开时
+    // pageRouteCovered 守卫在下方，ESC 归弹窗自己关。
+    if (key == LogicalKeyboardKey.escape &&
+        _batchMode &&
+        !pageRouteCovered(context)) {
+      exitDiscoverBatchIfActive();
+      return KeyEventResult.handled;
+    }
     final down = key == LogicalKeyboardKey.arrowDown;
     final up = key == LogicalKeyboardKey.arrowUp;
     final left = key == LogicalKeyboardKey.arrowLeft;
@@ -853,10 +1303,14 @@ class V3HomeState extends State<V3Home> {
           (left && categoryAt > 0)) {
         final target = categoryPairs[categoryAt + (right ? 1 : -1)].$1;
         _lastCategoryId = target.id;
+        _clearBatch();
         _explore.select(target.id);
       }
       if (right && categoryAt + 1 < categories.length) {
         revealFocus(categories[categoryAt + 1]);
+      } else if (right && focusNodeAttached(_calendarCapsuleFocus)) {
+        // 胶囊行尾「新剧预约」：糖葫芦同位胶囊，接糖果新剧日历。
+        revealFocus(_calendarCapsuleFocus);
       } else if (left) {
         if (categoryAt > 0) {
           revealFocus(categories[categoryAt - 1]);
@@ -875,6 +1329,38 @@ class V3HomeState extends State<V3Home> {
         if (focusNodeAttached(_gridFirstFocus)) {
           revealFocus(_gridFirstFocus);
         }
+      }
+      return KeyEventResult.handled;
+    }
+    // 「新剧预约」胶囊（TV）：左回末分类、上回顶功能区、
+    // 下进栅格首图、右停住；OK 打开新剧日历（胶囊 onTap）。
+    if (primary == _calendarCapsuleFocus) {
+      if (left && categories.isNotEmpty) {
+        revealFocus(categories.last);
+      } else if (up) {
+        AppShellState.of(context)?.focusTopFunctional();
+      } else if (down && focusNodeAttached(_gridFirstFocus)) {
+        revealFocus(_gridFirstFocus);
+      }
+      return KeyEventResult.handled;
+    }
+    // 批量底栏：左右逐钮、上下回栅格原卡/页脚重试、边缘停住。
+    final batchNodes = [
+      _batchFollowFocus,
+      _batchUnfollowFocus,
+      _batchAllFocus,
+      _batchExitFocus,
+    ];
+    final batchAt = batchNodes.indexOf(primary);
+    if (_batchMode && batchAt >= 0) {
+      if (right && batchAt + 1 < batchNodes.length) {
+        revealFocus(batchNodes[batchAt + 1]);
+      } else if (left && batchAt > 0) {
+        revealFocus(batchNodes[batchAt - 1]);
+      } else if (up) {
+        _focusTvTile(_lastGridIndex);
+      } else if (down && focusNodeAttached(_footerRetryFocus)) {
+        revealFocus(_footerRetryFocus);
       }
       return KeyEventResult.handled;
     }
@@ -1367,10 +1853,34 @@ class V3HomeState extends State<V3Home> {
                             nodeOf: _categoryNode,
                             selectedId: _explore.tab.id,
                             onTap: _categoryOk,
+                            // 糖葫芦胶囊行尾「新剧预约」：接糖果
+                            // 新剧日历（预约/即将上线），顶栏四
+                            // 图标不再放日历钮，功能入口不删；
+                            // 站源无日期数据且无追剧/预约时隐藏。
+                            trailing: SourceFeatureGate(
+                              store: widget.store,
+                              feature: SourceFeature.calendar,
+                              child: _CalendarCapsule(
+                                focusNode: _calendarCapsuleFocus,
+                                onTap: () async {
+                                  await openPage(
+                                    context,
+                                    (_) => CalendarPage(store: widget.store),
+                                  );
+                                  if (mounted &&
+                                      focusNodeAttached(
+                                        _calendarCapsuleFocus,
+                                      )) {
+                                    _calendarCapsuleFocus.requestFocus();
+                                  }
+                                },
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    if (remote)
+                    if (form == FormFactor.television) _tvDiscoverSliver(inset),
+                    if (remote && form != FormFactor.television)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(inset, 16, inset, 40),
                         sliver:
@@ -1451,8 +1961,9 @@ class V3HomeState extends State<V3Home> {
                           child: FeedFooter(
                             feed: _explore.feed!,
                             retryFocusNode: _footerRetryFocus,
-                            onRetryUp: () =>
-                                _gridHandle.focusIndex(_footerReturnIndex),
+                            onRetryUp: () => form == FormFactor.television
+                                ? _focusTvTile(_footerReturnIndex)
+                                : _gridHandle.focusIndex(_footerReturnIndex),
                           ),
                         ),
                       ),
@@ -1756,6 +2267,13 @@ class V3HomeState extends State<V3Home> {
               // 顶栏控件锁定位置：叠在滚动区外固定，
               // 不随 Hero/内容滚动移位或消失；TV 顶部
               // 导航已含站源/搜索等，不再重复叠顶栏。
+              if (form == FormFactor.television && _batchMode)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 28,
+                  child: Center(child: _batchBar()),
+                ),
               if (form != FormFactor.television)
                 Positioned(
                   top: 0,
@@ -1915,6 +2433,284 @@ class V3HomeState extends State<V3Home> {
     );
   }
 
+  // ---- TV 发现 5 列大海报栅格（301 糖葫芦版式自写）----
+  // 列数按栅格实际宽算：1920 屏栅格约 1676 → 5 列卡约 319；
+  // 1280 屏栅格约 1036 → 5 列卡约 191；更窄降 4/3 列不挤压。
+  // 发现栅格列数按内容宽钳制：720p/1080p 逻辑宽 5 列
+  // （糖葫芦版式），4K 低密度逻辑宽超宽时加列防卡宽
+  // 失控，窄屏减列保卡宽。
+  static int tvDiscoverColumns(double gridWidth) => gridWidth >= 3400
+      ? 9
+      : gridWidth >= 2600
+      ? 7
+      : gridWidth >= 860
+      ? 5
+      : (gridWidth >= 740 ? 4 : 3);
+
+  Widget _tvDiscoverSliver(double inset) {
+    final feed = _explore.feed;
+    final rawEmpty = (feed?.items ?? const <Drama>[]).isEmpty;
+    final items = rawEmpty ? const <Drama>[] : _discoverItems();
+    _tvItems = items;
+    // 节点回收：切分类/筛选后不在列表的卡节点摘掉防累积；
+    // 正聚焦的留（焦点还焦逻辑接管），下一帧再 dispose。
+    final alive = {for (final d in items) _tvKey(d)};
+    for (final map in [_tvTileFocus, _tvFollowFocus, _tvMoreFocus]) {
+      final stale = [
+        for (final e in map.entries)
+          if (!alive.contains(e.key) && !e.value.hasFocus) e.key,
+      ];
+      for (final key in stale) {
+        final node = map.remove(key)!;
+        WidgetsBinding.instance.addPostFrameCallback((_) => node.dispose());
+      }
+    }
+    if (rawEmpty || items.isEmpty) {
+      final loading = feed?.loading ?? false;
+      return SliverPadding(
+        padding: EdgeInsets.fromLTRB(inset, 16, inset, 40),
+        sliver: SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 80),
+            child: Center(
+              child: loading
+                  ? const CircularProgressIndicator(color: Colors.white)
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          !rawEmpty
+                              ? tr('当前筛选下没有剧')
+                              : (feed?.error ?? '').isEmpty
+                              ? tr('这里还没有剧')
+                              : tr('暂时无法加载'),
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton(
+                          focusNode: _gridFirstFocus,
+                          onPressed: !rawEmpty
+                              ? () => setState(() {
+                                  _discoverSort = _DiscoverSort.none;
+                                  _discoverStatus = _DiscoverStatus.all;
+                                })
+                              : () {
+                                  _pendingGridFirst = true;
+                                  feed?.reload(force: true);
+                                },
+                          child: Text(!rawEmpty ? tr('清除筛选') : tr('重试')),
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+      );
+    }
+    return SliverPadding(
+      padding: EdgeInsets.fromLTRB(inset, 16, inset, 40),
+      sliver: SliverLayoutBuilder(
+        builder: (context, constraints) {
+          final gridWidth = constraints.crossAxisExtent;
+          final columns = tvDiscoverColumns(gridWidth);
+          _tvColumns = columns;
+          const gap = 20.0;
+          final tileWidth = (gridWidth - gap * (columns - 1)) / columns;
+          return SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              crossAxisSpacing: gap,
+              mainAxisSpacing: 28,
+              mainAxisExtent: tileWidth * 1.5 + 92,
+            ),
+            itemCount: items.length,
+            itemBuilder: (context, index) {
+              final drama = items[index];
+              return Focus(
+                key: ValueKey('tv-discover-${_tvKey(drama)}'),
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (_, event) => _onTvTileKey(index, event),
+                child: _TvDiscoverTile(
+                  drama: drama,
+                  followed: widget.store.isFavorite(drama.id),
+                  batchMode: _batchMode,
+                  selected: _batchSelected.contains(_tvKey(drama)),
+                  cardNode: _tvTileNode(index, drama),
+                  followNode: _tvFollowNode(drama),
+                  moreNode: _tvMoreNode(drama),
+                  onOpen: () {
+                    _lastGridIndex = index;
+                    if (_batchMode) {
+                      setState(() {
+                        final key = _tvKey(drama);
+                        if (!_batchSelected.remove(key)) {
+                          _batchSelected.add(key);
+                        }
+                      });
+                    } else {
+                      _open(drama);
+                    }
+                  },
+                  onFollow: () => quickFollow(context, widget.store, drama),
+                  onMore: () =>
+                      _openDramaMenu(drama, _tvTileNode(index, drama)),
+                  onFocused: () {
+                    _lastGridIndex = index;
+                    _cardFocused('home:discover', drama);
+                  },
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  /// TV 栅格显式段表：卡逐格左右（行尾续下一行首）、上下同列；
+  /// 卡下键进追剧胶囊（300 口径不回退）、胶囊右键进「更多」
+  /// 胶囊开 … 菜单、胶囊上/左回卡；批量态卡下键直接下一行。
+  /// 首列左回侧栏发现钮、首行上回分类胶囊、末行下进批量
+  /// 底栏/页脚重试（无出口原地停）；屏外目标先滚再落焦。
+  KeyEventResult _onTvTileKey(int index, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final drama = _tvItems[index];
+    if (event.logicalKey == LogicalKeyboardKey.contextMenu) {
+      unawaited(_openDramaMenu(drama, _tvTileNode(index, drama)));
+      return KeyEventResult.handled;
+    }
+    final primary = intendedFocusNode() ?? FocusManager.instance.primaryFocus;
+    final onCard = primary == _tvTileNode(index, drama);
+    final onFollow = primary == _tvFollowNode(drama);
+    final onMore = primary == _tvMoreNode(drama);
+    if (!onCard && !onFollow && !onMore) return KeyEventResult.ignored;
+    final columns = _tvColumns < 1 ? 1 : _tvColumns;
+    final count = _tvItems.length;
+    void downRow() {
+      if (index + columns < count) {
+        _focusTvTile(index + columns);
+      } else {
+        _footerDown(index);
+      }
+    }
+
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowRight:
+        if (onFollow) {
+          revealFocus(_tvMoreNode(drama));
+        } else if (index + 1 < count) {
+          _focusTvTile(index + 1);
+        }
+      case LogicalKeyboardKey.arrowLeft:
+        if (onMore) {
+          revealFocus(_tvFollowNode(drama));
+        } else if (onFollow) {
+          revealFocus(_tvTileNode(index, drama));
+        } else if (index % columns == 0) {
+          AppShellState.of(context)?.focusSideHome();
+        } else {
+          _focusTvTile(index - 1);
+        }
+      case LogicalKeyboardKey.arrowDown:
+        if (onCard && !_batchMode) {
+          revealFocus(_tvFollowNode(drama));
+        } else {
+          downRow();
+        }
+      case LogicalKeyboardKey.arrowUp:
+        if (onFollow || onMore) {
+          revealFocus(_tvTileNode(index, drama));
+        } else if (index < columns) {
+          final entry = _categoryEntry;
+          if (entry != null) revealFocus(entry);
+        } else {
+          _focusTvTile(index - columns);
+        }
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// 批量底栏：已选计数 + 批量追剧/取消追剧/全选已加载/退出。
+  Widget _batchBar() {
+    Widget button(
+      FocusNode node,
+      String label,
+      IconData icon,
+      VoidCallback onPressed,
+    ) => Padding(
+      padding: const EdgeInsets.only(left: 12),
+      child: FocusRing(
+        radius: 999,
+        child: FilledButton.icon(
+          focusNode: node,
+          onPressed: onPressed,
+          style: FilledButton.styleFrom(
+            backgroundColor: V3.glassCard,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
+            textStyle: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          icon: Icon(icon, size: 20),
+          label: Text(label),
+        ),
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xE61E1713),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: V3.glassCardBorder),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              tr('已选 {0} 部', [_batchSelected.length]),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            button(
+              _batchFollowFocus,
+              tr('批量追剧'),
+              Icons.bookmark_add_outlined,
+              () => unawaited(_batchApply(follow: true)),
+            ),
+            button(
+              _batchUnfollowFocus,
+              tr('取消追剧'),
+              Icons.bookmark_remove_outlined,
+              () => unawaited(_batchApply(follow: false)),
+            ),
+            button(_batchAllFocus, tr('全选已加载'), Icons.done_all_rounded, () {
+              setState(() {
+                _batchSelected
+                  ..clear()
+                  ..addAll(_tvItems.map(_tvKey));
+              });
+            }),
+            button(
+              _batchExitFocus,
+              tr('退出批量'),
+              Icons.close_rounded,
+              exitDiscoverBatchIfActive,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   List<Drama> _unique(List<Drama> items) {
     final seen = <String>{};
     return [
@@ -2019,6 +2815,7 @@ class _CategoryRow extends StatelessWidget {
     this.television = false,
     this.nodeOf,
     this.selectedId,
+    this.trailing,
   });
   final String? selectedId;
   final List<CatalogCategory> tabs;
@@ -2027,9 +2824,12 @@ class _CategoryRow extends StatelessWidget {
   final bool television;
   final FocusNode Function(String id)? nodeOf;
 
+  /// 行尾附加胶囊（TV「新剧预约」），只 television 传入。
+  final Widget? trailing;
+
   @override
   Widget build(BuildContext context) {
-    // TV 分类胶囊对齐糖葫芦：高 64、行高 72、圆角 14、
+    // TV 分类胶囊对齐糖葫芦：高 64、行高 72、全圆角、
     // 字 18、横内距 24。只在本行 television 分支局部
     // 覆盖，不改全局 chip token（十余处共用，手机/平板/
     // 窗口与经典主题 category_tabs 不受影响）。
@@ -2058,12 +2858,14 @@ class _CategoryRow extends StatelessWidget {
                   // 深色玻璃胶囊：叠在 Hero 封面或暖黑底上都可读。
                   child: DecoratedBox(
                     decoration: BoxDecoration(
+                      // TV 对齐糖葫芦：选中胶囊红底白字全圆角；
+                      // 手机/平板保持白胶囊黑字不动。
                       color: tabs[i].id == selectedId
-                          ? V3.pillWhite
+                          ? (television
+                                ? const Color(0xFFE5392E)
+                                : V3.pillWhite)
                           : V3.circleButton,
-                      borderRadius: BorderRadius.circular(
-                        television ? 14 : 999,
-                      ),
+                      borderRadius: BorderRadius.circular(999),
                       border: Border.all(color: V3.glassCardBorder),
                     ),
                     child: Container(
@@ -2078,7 +2880,7 @@ class _CategoryRow extends StatelessWidget {
                         style: TextStyle(
                           fontSize: television ? 18 : V3.fontChip,
                           fontWeight: FontWeight.w600,
-                          color: tabs[i].id == selectedId
+                          color: tabs[i].id == selectedId && !television
                               ? V3.onPillWhite
                               : Colors.white,
                         ),
@@ -2088,6 +2890,335 @@ class _CategoryRow extends StatelessWidget {
                 ),
               ),
             ],
+            if (trailing != null) ...[
+              SizedBox(width: television ? V3.chipGapTv : V3.chipGap),
+              trailing!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// TV 胶囊行尾「新剧预约」：版式与分类胶囊一致（未选中态），
+/// OK 打开新剧日历；落焦不打开（与分类落焦即选中不同，
+/// 它是入口不是分类，段表在 V3HomeState._onRemoteKey）。
+class _CalendarCapsule extends StatelessWidget {
+  const _CalendarCapsule({required this.focusNode, required this.onTap});
+  final FocusNode focusNode;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => V3Pressable(
+    focusNode: focusNode,
+    onTap: onTap,
+    focusRadius: 999,
+    child: Center(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: V3.circleButton,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: V3.glassCardBorder),
+        ),
+        child: Container(
+          height: 64,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Text(
+            tr('新剧预约'),
+            maxLines: 1,
+            style: const TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// TV 发现大海报卡（301）：海报右上「…」钮、左下集数徽标、
+/// 标题下类型标签；卡聚焦时底部显追剧/更多胶囊（六键路径
+/// 见 _onTvTileKey），批量态左上勾选圈、选中红边。
+class _TvDiscoverTile extends StatefulWidget {
+  const _TvDiscoverTile({
+    required this.drama,
+    required this.followed,
+    required this.batchMode,
+    required this.selected,
+    required this.cardNode,
+    required this.followNode,
+    required this.moreNode,
+    required this.onOpen,
+    required this.onFollow,
+    required this.onMore,
+    required this.onFocused,
+  });
+  final Drama drama;
+  final bool followed;
+  final bool batchMode;
+  final bool selected;
+  final FocusNode cardNode;
+  final FocusNode followNode;
+  final FocusNode moreNode;
+  final VoidCallback onOpen;
+  final VoidCallback onFollow;
+  final VoidCallback onMore;
+  final VoidCallback onFocused;
+
+  @override
+  State<_TvDiscoverTile> createState() => _TvDiscoverTileState();
+}
+
+class _TvDiscoverTileState extends State<_TvDiscoverTile> {
+  bool get _active =>
+      widget.cardNode.hasFocus ||
+      widget.followNode.hasFocus ||
+      widget.moreNode.hasFocus;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final node in [widget.cardNode, widget.followNode, widget.moreNode]) {
+      node.addListener(_changed);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _TvDiscoverTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    for (final (oldNode, newNode) in [
+      (oldWidget.cardNode, widget.cardNode),
+      (oldWidget.followNode, widget.followNode),
+      (oldWidget.moreNode, widget.moreNode),
+    ]) {
+      if (!identical(oldNode, newNode)) {
+        oldNode.removeListener(_changed);
+        newNode.addListener(_changed);
+      }
+    }
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (widget.cardNode.hasFocus) widget.onFocused();
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    for (final node in [widget.cardNode, widget.followNode, widget.moreNode]) {
+      node.removeListener(_changed);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final drama = widget.drama;
+    final active = _active && focusVisible(true);
+    final typeLabel = drama.category.isNotEmpty
+        ? drama.category
+        : (drama.displayTags.firstOrNull ?? '');
+    final poster = Stack(
+      fit: StackFit.expand,
+      children: [
+        DramaCover(drama: drama, details: false, exploreBlur: true),
+        const IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.center,
+                end: Alignment.bottomCenter,
+                colors: [Colors.transparent, Color(0x99000000)],
+              ),
+            ),
+          ),
+        ),
+        if (widget.selected)
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(V3.radiusPoster),
+                border: Border.all(color: const Color(0xFFE5392E), width: 3),
+              ),
+            ),
+          ),
+        // 右上「…」钮：鼠标/触摸可点开菜单；遥控走卡下键
+        // 追剧胶囊右键「更多」或菜单键，同开一个菜单。
+        Positioned(
+          top: 10,
+          right: 10,
+          child: Semantics(
+            button: true,
+            label: tr('更多操作'),
+            child: Material(
+              color: const Color(0x80000000),
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: ValueKey('tv-tile-more-${drama.id}'),
+                onTap: widget.onMore,
+                child: const SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(
+                    Icons.more_horiz_rounded,
+                    color: Colors.white,
+                    size: 26,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (widget.batchMode)
+          Positioned(
+            top: 10,
+            left: 10,
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: widget.selected
+                    ? const Color(0xFFE5392E)
+                    : const Color(0x80000000),
+                border: Border.all(color: Colors.white70, width: 2),
+              ),
+              child: widget.selected
+                  ? const Icon(
+                      Icons.check_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    )
+                  : null,
+            ),
+          ),
+        if (drama.episodeLabel.isNotEmpty)
+          Positioned(
+            left: 12,
+            bottom: 12,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xB3000000),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                drama.episodeLabel,
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+              ),
+            ),
+          ),
+        if (!widget.batchMode)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 44,
+            child: AnimatedOpacity(
+              opacity: active ? 1 : 0,
+              duration: const Duration(milliseconds: 120),
+              child: IgnorePointer(
+                ignoring: !active,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    FollowCapsuleButton(
+                      followed: widget.followed,
+                      onPressed: widget.onFollow,
+                      focusNode: widget.followNode,
+                    ),
+                    const SizedBox(width: 10),
+                    FocusRing(
+                      radius: 999,
+                      child: FilledButton.icon(
+                        key: const ValueKey('tv-tile-more-capsule'),
+                        focusNode: widget.moreNode,
+                        onPressed: widget.onMore,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xB3000000),
+                          foregroundColor: Colors.white,
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.38),
+                          ),
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          iconSize: 16,
+                          textStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            height: 1.2,
+                          ),
+                        ),
+                        icon: const Icon(Icons.more_horiz_rounded),
+                        label: Text(tr('更多')),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+    return Semantics(
+      label: [
+        drama.title,
+        if (widget.followed) tr('已追剧'),
+        if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
+        if (widget.batchMode && widget.selected) tr('已选中'),
+      ].join(tr('，')),
+      checked: widget.batchMode ? widget.selected : null,
+      child: InkWell(
+        focusNode: widget.cardNode,
+        onTap: widget.onOpen,
+        onLongPress: widget.onMore,
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        splashFactory: NoSplash.splashFactory,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: 2 / 3,
+              child: FocusOutline(
+                visible: active,
+                radius: V3.radiusPoster,
+                child: poster,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 48,
+              child: Text(
+                drama.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w600,
+                  height: 1.25,
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            SizedBox(
+              height: 20,
+              child: Text(
+                typeLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white54, fontSize: 15),
+              ),
+            ),
           ],
         ),
       ),
