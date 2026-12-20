@@ -153,16 +153,28 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
       oldDelegate.dramaTile != dramaTile;
 }
 
-KeyEventResult wrapGridRow(int index, int columns, int count, KeyEvent event) {
+/// 网格行首尾左右键逐格跨行。分组网格（历史时段组）传
+/// [hasNextGroup]/[hasPreviousGroup]：组末右键进下一组首项、
+/// 组首左键回上一组末项，不在组边界吞键停住（组内只有
+/// 一项时右键曾全死，下一组够不着）。
+KeyEventResult wrapGridRow(
+  int index,
+  int columns,
+  int count,
+  KeyEvent event, {
+  bool hasNextGroup = false,
+  bool hasPreviousGroup = false,
+}) {
   if (event is KeyUpEvent) return KeyEventResult.ignored;
   final primary = FocusManager.instance.primaryFocus;
   final last = count - 1;
   switch (event.logicalKey) {
     case LogicalKeyboardKey.arrowRight
         when index % columns == columns - 1 || index == last:
-      if (index < last) primary?.nextFocus();
+      if (index < last || hasNextGroup) primary?.nextFocus();
       return KeyEventResult.handled;
-    case LogicalKeyboardKey.arrowLeft when index % columns == 0 && index > 0:
+    case LogicalKeyboardKey.arrowLeft
+        when index % columns == 0 && (index > 0 || hasPreviousGroup):
       primary?.previousFocus();
       return KeyEventResult.handled;
     default:

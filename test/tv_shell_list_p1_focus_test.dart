@@ -283,7 +283,7 @@ void main() {
           episode: 1,
           position: 10,
           duration: 100,
-          updatedAt: now.subtract(const Duration(hours: 1)),
+          updatedAt: now.subtract(const Duration(days: 1)),
         ),
       ]),
     );

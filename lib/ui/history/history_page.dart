@@ -867,8 +867,8 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                   ),
           )
         else ...[
-          for (final MapEntry(key: period, value: entries)
-              in periods.entries) ...[
+          for (final (periodIndex, MapEntry(key: period, value: entries))
+              in periods.entries.indexed) ...[
             // 手机 V3 参考图无时段分组标题，记录卡直接排列。
             if (!(_v3 && AppScope.formFactorOf(context) == FormFactor.phone))
               SliverPadding(
@@ -930,6 +930,8 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                         _gridColumns.value,
                         entries.length,
                         event,
+                        hasNextGroup: periodIndex < periods.length - 1,
+                        hasPreviousGroup: periodIndex > 0,
                       ),
                       child: EnterOnce(
                         id: entry.drama.id,
