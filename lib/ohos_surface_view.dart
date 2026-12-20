@@ -50,7 +50,7 @@ class _OhosSurfaceViewState extends State<OhosSurfaceView> {
           creationParams: const <String, Object>{},
           creationParamsCodec: const StandardMessageCodec(),
           onPlatformViewCreated: (id) {
-            debugPrint('GUOAPP_SURFACE: platform view created id=$id');
+            print('GUOAPP_SURFACE: platform view created id=$id');
             _viewId = id;
           },
           hitTestBehavior: PlatformViewHitTestBehavior.transparent,

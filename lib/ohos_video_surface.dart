@@ -11,6 +11,7 @@ class OhosVideoSurface {
   Future<void> _pending = Future.value();
 
   Future<void> switchTo(NativePlayer? player, String? surface) {
+    print('GUOAPP_SURFACE: switchTo begin surface=$surface');
     final operation = _pending.then((_) async {
       if (surface == null || !identical(player, _player)) {
         await _restore();
@@ -31,13 +32,16 @@ class OhosVideoSurface {
             output == 'null') {
           throw StateError('Video output is not ready');
         }
+        print('GUOAPP_SURFACE: saved texture=$texture output=$output');
         _player = player;
         _texture = texture;
         _output = output;
       }
       try {
+        print('GUOAPP_SURFACE: bind surface=$surface output=${_output!}');
         await _bind(player, surface, _output!);
         _bound = surface;
+        print('GUOAPP_SURFACE: bind success wid=${await player.getProperty('wid')} vo=${await player.getProperty('vo')}');
       } catch (_) {
         await _restore();
         rethrow;
@@ -50,6 +54,7 @@ class OhosVideoSurface {
   Future<void> _restore() async {
     final player = _player;
     if (player == null) return;
+    print('GUOAPP_SURFACE: restore');
     _bound = null;
     // Preserve the original texture if a live player rejects restoration.
     // A later STOPPED event can retry without treating the PiP surface as home.

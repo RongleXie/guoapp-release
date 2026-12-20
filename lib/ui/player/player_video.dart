@@ -56,7 +56,7 @@ class PlayerVideo extends StatelessWidget {
   Widget _video(BuildContext context) {
     final platform = player.platform;
     if (Platform.operatingSystem == 'ohos') {
-      debugPrint('GUOAPP_SURFACE: player path platform=${Platform.operatingSystem} native=${platform is NativePlayer}');
+      print('GUOAPP_SURFACE: player path platform=${Platform.operatingSystem} native=${platform is NativePlayer}');
     }
     if (Platform.operatingSystem == 'ohos' && platform is NativePlayer) {
       return _OhosNativeVideo(player: player);
@@ -327,12 +327,14 @@ class _OhosNativeVideoState extends State<_OhosNativeVideo> {
   final OhosVideoSurface _surface = OhosVideoSurface();
 
   void _onSurface(String surfaceId) {
-    debugPrint('GUOAPP_SURFACE: surface callback mounted=$mounted id=$surfaceId');
+    print('GUOAPP_SURFACE: surface callback mounted=$mounted id=$surfaceId');
     if (!mounted) return;
     final platform = widget.player.platform;
     if (platform is! NativePlayer) return;
     unawaited(
-      _surface.switchTo(platform, surfaceId).catchError((Object _) {}),
+      _surface.switchTo(platform, surfaceId).catchError((Object error) {
+        print('GUOAPP_SURFACE: switchTo failed: $error');
+      }),
     );
   }
 
