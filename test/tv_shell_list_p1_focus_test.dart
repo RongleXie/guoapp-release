@@ -463,6 +463,11 @@ void main() {
 
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     await _settle(tester);
+    // ensureFocus 逐帧滚回+落焦校验链比 _settle 帧数长，
+    // 多泵几帧等上一组重新构建出来再断言。
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     _expectFocusOn(tester, find.text('今天的剧'), '组首左键滚回并落上一组末项');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
