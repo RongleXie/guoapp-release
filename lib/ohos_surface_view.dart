@@ -2,8 +2,6 @@ import 'dart:async' show unawaited;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/foundation.dart' show Factory;
-import 'package:flutter/gestures.dart' show OneSequenceGestureRecognizer;
 import 'package:flutter/widgets.dart';
 
 /// Bridge to the native OHOS `XComponent` used by the MPV direct surface
@@ -68,31 +66,16 @@ class _OhosSurfaceViewState extends State<OhosSurfaceView> {
   Widget build(BuildContext context) {
     return IgnorePointer(
       child: ExcludeFocus(
-        child: PlatformViewLink(
+        child: OhosView(
           viewType: 'duanju/ohos_surface_view',
-          surfaceFactory: (context, controller) => OhosViewSurface(
-            controller: controller as OhosViewController,
-            gestureRecognizers: const <Factory<OneSequenceGestureRecognizer>>{},
-            hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-          ),
-          onCreatePlatformView: (params) {
-            final controller = PlatformViewsService.initExpensiveOhosView(
-              id: params.id,
-              viewType: 'duanju/ohos_surface_view',
-              layoutDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
-              creationParams: const <String, Object>{},
-              creationParamsCodec: const StandardMessageCodec(),
-              onFocus: () => params.onFocusChanged(true),
-            );
-            controller.addOnPlatformViewCreatedListener((id) {
-              print('GUOAPP_SURFACE: hybrid platform view created id=$id');
-              _viewId = id;
-              unawaited(_requestSurface(id));
-              params.onPlatformViewCreated(id);
-            });
-            unawaited(controller.create());
-            return controller;
+          creationParams: const <String, Object>{},
+          creationParamsCodec: const StandardMessageCodec(),
+          onPlatformViewCreated: (id) {
+            print('GUOAPP_SURFACE: platform view created id=$id');
+            _viewId = id;
+            unawaited(_requestSurface(id));
           },
+          hitTestBehavior: PlatformViewHitTestBehavior.transparent,
         ),
       ),
     );
