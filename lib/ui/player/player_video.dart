@@ -323,7 +323,7 @@ class _OhosNativeVideo extends StatefulWidget {
 }
 
 class _OhosNativeVideoState extends State<_OhosNativeVideo> {
-  final OhosVideoSurface _surface = OhosVideoSurface();
+  final OhosVideoSurface _surface = OhosVideoSurface(direct: true);
 
   void _onSurface(String surfaceId) {
     print('GUOAPP_SURFACE: surface callback mounted=$mounted id=$surfaceId');

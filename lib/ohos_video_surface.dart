@@ -4,6 +4,12 @@ import 'package:media_kit/media_kit.dart';
 
 /// Move the existing MPV output to PiP without reopening the stream.
 class OhosVideoSurface {
+  OhosVideoSurface({this.direct = false});
+
+  /// Whether this instance owns a direct ArkTS XComponent binding and has no
+  /// media-kit TextureRegistry controller to restore.
+  final bool direct;
+
   NativePlayer? _player;
   String? _texture;
   String? _output;
@@ -27,15 +33,16 @@ class OhosVideoSurface {
       if (_player == null) {
         final texture = await player.getProperty('wid');
         final output = await player.getProperty('vo');
-        if ((int.tryParse(texture) ?? 0) <= 0 ||
-            output.isEmpty ||
-            output == 'null') {
+        final hasTexture = (int.tryParse(texture) ?? 0) > 0 &&
+            output.isNotEmpty &&
+            output != 'null';
+        if (!direct && !hasTexture) {
           throw StateError('Video output is not ready');
         }
         print('GUOAPP_SURFACE: saved texture=$texture output=$output');
         _player = player;
-        _texture = texture;
-        _output = output;
+        _texture = direct && !hasTexture ? '0' : texture;
+        _output = direct && !hasTexture ? 'gpu-next' : output;
       }
       try {
         print('GUOAPP_SURFACE: bind surface=$surface output=${_output!}');
@@ -70,6 +77,11 @@ class OhosVideoSurface {
     try {
       await player.setProperty('vo', 'null');
       await player.setProperty('wid', surface);
+      if (_texture == '0') {
+        await player.setProperty('hwdec', 'auto');
+        await player.setProperty('vid', 'auto');
+        await player.setProperty('force-window', 'yes');
+      }
     } finally {
       if (!player.disposed) await player.setProperty('vo', output);
     }

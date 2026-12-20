@@ -133,7 +133,12 @@ class PlaybackHandle {
                 decoder == TelevisionDecoder.optimized ||
                 decoder == TelevisionDecoder.hardwareDirect,
           );
-    _videos[player] = VideoController(player, configuration: configuration);
+    // On OHOS the video widget binds MPV directly to an ArkTS XComponent.
+    // Do not create media-kit's Flutter Texture output; otherwise both the
+    // old TextureRegistry surface and the native XComponent remain alive.
+    if (Platform.operatingSystem != 'ohos') {
+      _videos[player] = VideoController(player, configuration: configuration);
+    }
     return player;
   }
 
