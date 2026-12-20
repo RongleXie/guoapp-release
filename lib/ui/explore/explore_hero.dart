@@ -125,8 +125,12 @@ class ExploreHero extends StatelessWidget {
   final FocusNode? playFocusNode;
   final FocusNode? detailFocusNode;
 
-  _HeroMetrics _metrics(BuildContext context) =>
-      switch (AppScope.formFactorOf(context)) {
+  _HeroMetrics _metrics(BuildContext context) => switch (
+    // 版式认 tvLayout：PC A 方案 Hero 尺寸同 TV。
+    AppScope.tvLayoutOf(context)
+        ? FormFactor.television
+        : AppScope.formFactorOf(context)
+  ) {
         FormFactor.phone => (
           design: 358,
           height: 196,
@@ -438,7 +442,7 @@ class ExploreHero extends StatelessWidget {
     if (AppScope.formFactorOf(context) == FormFactor.phone) {
       return _phoneHero(context, k);
     }
-    final television = AppScope.of(context).television;
+    final television = AppScope.tvLayoutOf(context);
     final muted = Colors.white.withValues(alpha: 0.78);
     final buttonSize = Size(0, metrics.button);
     final info = Column(

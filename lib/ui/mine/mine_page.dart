@@ -23,6 +23,7 @@ import '../settings/settings_page.dart';
 import '../swipe/swipe_feed_page.dart';
 import '../settings/settings_sections.dart';
 import '../widgets/bar_button.dart';
+import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/page_header.dart';
@@ -61,7 +62,12 @@ class MinePage extends StatelessWidget {
       bottom: false,
       child: ListenableBuilder(
         listenable: store,
-        builder: (context, _) => switch (AppScope.formFactorOf(context)) {
+        // 版式认 tvLayout：PC A 方案走 TV「我的」版式。
+        builder: (context, _) => switch (
+          AppScope.tvLayoutOf(context)
+              ? FormFactor.television
+              : AppScope.formFactorOf(context)
+        ) {
           FormFactor.phone => _phone(context),
           FormFactor.pad || FormFactor.window => _wide(context),
           FormFactor.television => _television(context),
@@ -367,6 +373,19 @@ class MinePage extends StatelessWidget {
         context,
         (_) => DetailPage(store: store, drama: drama),
       ),
+      contextActions: dramaContextActions(
+        context,
+        store,
+        drama,
+        onDetail: () => openPage<void>(
+          context,
+          (_) => DetailPage(store: store, drama: drama),
+        ),
+        onPlay: () => openPage<void>(
+          context,
+          (_) => DetailPage(store: store, drama: drama, autoplay: true),
+        ),
+      ),
     );
   }
 
@@ -554,14 +573,16 @@ class _TelevisionMineState extends State<_TelevisionMine> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final contentWidth =
         screenWidth - televisionSideBarWidth(screenWidth) - 116;
-    final columns = ((contentWidth + 20) / 175).floor().clamp(5, 10);
+    // PC 列数按内容宽断点、边距无 overscan；真 TV 原口径。
+    final pcTv = AppScope.pcTvLayoutOf(context);
+    final columns = pcTv
+        ? pcTvGridColumns(contentWidth)
+        : ((contentWidth + 20) / 175).floor().clamp(5, 10);
     const gap = 20.0;
-    const padding = EdgeInsets.fromLTRB(
-      televisionInset,
-      14,
-      televisionInset,
-      27,
-    );
+    final inset = pcTv
+        ? V3.pageInset(FormFactor.television)
+        : televisionInset;
+    final padding = EdgeInsets.fromLTRB(inset, 14, inset, 27);
     final history = store.history;
     final recent = history.take(columns - 1).toList();
     final admin = store.profile.admin;

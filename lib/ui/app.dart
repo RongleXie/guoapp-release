@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app_build.dart';
@@ -33,6 +34,7 @@ import 'theme/motion.dart';
 import 'theme/system_color.dart';
 import 'v3/v3_tokens.dart';
 import 'users/unlock_page.dart';
+import 'widgets/desktop_drop_import.dart';
 import 'widgets/focus_ring.dart';
 
 /// 纯遥控键：DPAD_CENTER 映射为 select，手柄 A 为
@@ -134,8 +136,10 @@ bool shouldBlockFocusKey({
   // 有触摸，否则调用方漏传时无触摸横屏大屏（盒子误判手机
   // 形态）的遥控键会被当真手机吞掉。
   bool touchscreen = false,
+  // PC A 方案：方向键走 TV 段表、Tab 遍历，不吞。
+  bool pcTvLayout = false,
 }) {
-  if (television) return false;
+  if (television || pcTvLayout) return false;
   if (key == LogicalKeyboardKey.tab) return true;
   if (!_focusKeys.contains(key)) return false;
   if (textFieldFocused || keyboardControls) return false;
@@ -194,6 +198,7 @@ class DuanjuApp extends StatefulWidget {
 
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
+  final _dropImport = DesktopDropImportController();
   // 几何遍历同步落焦（策略内写死 focusSync）：显式段表命中
   // 的按键由页面 handler handled，未接段表页面走几何当场
   // 落焦，不再注入延迟两帧、带代际作废的 revealFocus，
@@ -211,6 +216,19 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   /// 遥控环境，切回电视形态并持久化，不让他对着鼠标界面发呆。
   var _remoteRescued = false;
   FormFactor? _formFactor;
+
+  /// PC A 方案版式是否生效（与 build 传 AppScope 同口径）。
+  bool get _pcTvLayout {
+    if (!desktopPlatform || (widget.store?.pcLegacyLayout ?? false)) {
+      return false;
+    }
+    if (_formFactor == FormFactor.window) return true;
+    if (_formFactor != null) return false;
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    return view != null &&
+        view.physicalSize.width / view.devicePixelRatio >= 600;
+  }
+
   (Color, bool, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
   (bool, int)? _coverBlurKey;
@@ -397,6 +415,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
               ? Size.zero
               : view.physicalSize / view.devicePixelRatio,
           touchscreen: widget.touchscreen,
+          pcTvLayout: _pcTvLayout,
         )
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
@@ -449,7 +468,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   }
 
   KeyEventResult _leaveTextField(KeyEvent event) {
-    if (!_television || event is KeyUpEvent) return KeyEventResult.ignored;
+    if ((!_television && !_pcTvLayout) || event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
     final focus = FocusManager.instance.primaryFocus;
     if (focus == null ||
         focusedTextField() == null ||
@@ -849,10 +870,12 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     // auto-pad 时旧判据漏掉，鼠标点过后焦点环全不画。
     final view = View.of(context);
     final logicalSize = view.physicalSize / view.devicePixelRatio;
+    // PC 双模白边键盘显鼠标隐（automatic），auto 大窗不误判常显。
     final remoteHighlight =
         television ||
-        formFactor == FormFactor.pad ||
-        (formFactor == null && logicalSize.shortestSide >= 600);
+        (!desktopPlatform &&
+            (formFactor == FormFactor.pad ||
+                (formFactor == null && logicalSize.shortestSide >= 600)));
     if (remoteHighlight != _syncedHighlightTelevision) {
       _syncedHighlightTelevision = remoteHighlight;
       WidgetsBinding.instance.addPostFrameCallback(
@@ -915,6 +938,14 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                 repository: widget.repository,
                 backgroundPlayback: _backgroundPlayback,
                 formFactor: formFactor,
+                // PC A 方案全套照 TV：window 形态默认 TV 同族版式，
+                // 设置里旧形态保险开关可切回（保留一版）。
+                pcTvLayout:
+                    desktopPlatform &&
+                    !(store?.pcLegacyLayout ?? false) &&
+                    (formFactor == FormFactor.window ||
+                        (formFactor == null &&
+                            MediaQuery.sizeOf(context).width >= 600)),
                 deviceTelevision: widget.television,
                 systemColorAvailable: _systemColor != null,
                 version: widget.version,
@@ -941,7 +972,26 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                             child: FocusOutlineLayer(
                               child: FocusTraversalGroup(
                                 policy: _traversalPolicy,
-                                child: child!,
+                                // PC 拖放导入：配置/py/js 拖入窗口即导入，
+                                // 仅桌面且 store 就绪时挂原生拖放目标。
+                                child: desktopPlatform && store != null
+                                    ? DropTarget(
+                                        onDragEntered: (_) =>
+                                            _dropImport.setDragging(true),
+                                        onDragExited: (_) =>
+                                            _dropImport.setDragging(false),
+                                        onDragDone: (details) =>
+                                            _dropImport.drop([
+                                              for (final file in details.files)
+                                                file.path,
+                                            ]),
+                                        child: DesktopDropImport(
+                                          store: store,
+                                          controller: _dropImport,
+                                          child: child!,
+                                        ),
+                                      )
+                                    : child!,
                               ),
                             ),
                           ),

@@ -199,7 +199,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         if (ids.contains(job.id)) job,
     ];
     try {
-      if (!await AppDevice.requestVideoExport()) {
+      // PC 无存储权限申请：直接写系统下载文件夹。
+      if (!desktopPlatform && !await AppDevice.requestVideoExport()) {
         throw AppFailure(tr('未获得存储权限，无法导出'));
       }
     } catch (error) {
@@ -216,7 +217,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: Text(tr('导出到 Movies')),
+          title: Text(tr(desktopPlatform ? '导出到下载文件夹' : '导出到 Movies')),
           // 进度弹窗首焦（296 P2）：无按钮时焦点停内容区，
           // 不掉 scope；返回被 PopScope 拦，导出完自动关。
           content: Focus(
@@ -238,9 +239,18 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       ),
     );
     final failures = <String>[];
+    String? exportedPath;
     for (final job in jobs) {
       try {
+        if (desktopPlatform) {
+          exportedPath = await exportDownloadDesktop(
+            repository,
+            job,
+            delete: delete,
+          );
+        } else {
         await exportDownload(repository, job, delete: delete);
+        }
         exported.value++;
       } catch (error) {
         failures.add('$error');
@@ -252,7 +262,14 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       SnackBar(
         content: Text(
           failures.isEmpty
-              ? tr('已导出到 Movies/{0}', [safeFileName(item.drama.title)])
+              ? desktopPlatform && exportedPath != null
+                    ? tr('已导出到 {0}', [
+                        exportedPath.substring(
+                          0,
+                          exportedPath.lastIndexOf(RegExp(r'[/\\]')),
+                        ),
+                      ])
+                    : tr('已导出到 Movies/{0}', [safeFileName(item.drama.title)])
               : tr('{0} 集未能导出：{1}', [failures.length, failures.first]),
         ),
       ),
@@ -972,6 +989,7 @@ class _EpisodeList extends StatefulWidget {
     required this.onSelect,
     required this.onPlay,
   });
+
   /// 首集卡焦点节点（遥控首焦落点）。
   final FocusNode firstFocusNode;
 
@@ -1388,7 +1406,12 @@ class _EpisodeCard extends StatelessWidget {
                 spacing: 8,
                 children: [
                   if (selected case final selected?)
-                    ExcludeFocus(child: Checkbox(value: selected, onChanged: (_) => onTap())),
+                    ExcludeFocus(
+                      child: Checkbox(
+                        value: selected,
+                        onChanged: (_) => onTap(),
+                      ),
+                    ),
                   Expanded(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,

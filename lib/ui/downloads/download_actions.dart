@@ -1,8 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as path_lib;
+import 'package:path_provider/path_provider.dart';
 
 import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../download_collections.dart';
+import '../../download_export.dart';
+import '../../download_merge.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
@@ -210,4 +216,55 @@ String wholeDramaDownloadMessage(WholeDramaDownloadOutcome outcome) {
             ]),
   ];
   return parts.isEmpty ? tr('没有可下载的剧') : parts.join('；');
+}
+
+/// PC 路径语义：电脑磁盘没有 TV 的存储根目录，导出默认落
+/// 系统下载文件夹下的 Candy 子目录，界面报完整磁盘路径
+/// （如 D:\Users\...\Downloads\Candy\剧名）。TV/手机仍走
+/// MediaStore 导出到 Movies，文案与落点不动。
+Future<Directory> desktopExportDir(String dramaTitle) async {
+  final downloads = await getDownloadsDirectory();
+  final base =
+      downloads?.path ??
+      path_lib.join(
+        Platform.environment['USERPROFILE'] ??
+            Platform.environment['HOME'] ??
+            Directory.systemTemp.path,
+        'Downloads',
+      );
+  return Directory(path_lib.join(base, 'Candy', safeFileName(dramaTitle)));
+}
+
+/// PC 导出单集：复制 mp4 到系统 Downloads/Candy/剧名，
+/// 返回完整路径；删副本口径与 [exportDownload] 一致。
+Future<String> exportDownloadDesktop(
+  AppRepository repository,
+  DownloadJob job, {
+  required bool delete,
+}) async {
+  final plan = await repository.localPlayback(job.drama, job.episode);
+  if (plan == null ||
+      !plan.local ||
+      plan.decryptionKey.isNotEmpty ||
+      path_lib.extension(plan.url).toLowerCase() != '.mp4') {
+    throw AppFailure(tr('第 {0} 集还没有处理成 mp4，暂时不能导出', [job.episode.number]));
+  }
+  final dir = await desktopExportDir(job.drama.title);
+  await dir.create(recursive: true);
+  final target = File(
+    path_lib.join(
+      dir.path,
+      exportFileName(job.drama.title, job.episode.number, job.drama.episodes),
+    ),
+  );
+  await File(plan.url).copy(target.path);
+  if (delete) {
+    final result = await controlDownloadJobs(repository, 'remove', [job.id]);
+    if (result.failures.isNotEmpty) {
+      throw AppFailure(
+        tr('已导出，但 App 内副本未能删除：{0}', [result.failures.values.first]),
+      );
+    }
+  }
+  return target.path;
 }

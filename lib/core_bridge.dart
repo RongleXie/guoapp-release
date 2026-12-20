@@ -1794,9 +1794,14 @@ class NativeRepository extends AppRepository {
       cacheDirectory != null
           ? Future.value(cacheDirectory)
           : getApplicationCacheDirectory(),
-      externalDirectory != null || !Platform.isAndroid
+      externalDirectory != null
           ? Future<Directory?>.value(externalDirectory)
-          : getExternalStorageDirectory(),
+          : Platform.isAndroid
+          ? getExternalStorageDirectory()
+          // PC 路径语义：默认下载目录系统 Downloads/Candy（完整磁盘
+          // 路径），旧 support/downloads 有任务时核心自动保留旧址。
+          // 个别平台无系统下载目录时回退核心默认，不挡启动。
+          : getDownloadsDirectory().catchError((Object _) => null),
     ).wait;
     if (!background) {
       DiaryService.nativeLogPath = path.join(directory.path, 'logs', 'app.log');
@@ -1805,7 +1810,11 @@ class NativeRepository extends AppRepository {
       'action': 'initialize',
       'directory': directory.path,
       'cache': cache.path,
-      if (external != null) 'downloads': path.join(external.path, 'downloads'),
+      if (external != null)
+        'downloads': path.join(
+          external.path,
+          Platform.isAndroid ? 'downloads' : 'Candy',
+        ),
     });
     _initialized = true;
     if (imageCacheBudget != null) {

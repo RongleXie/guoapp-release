@@ -173,6 +173,21 @@ class AppearanceSettings extends StatelessWidget {
         ),
         GroupCard(
           children: [
+            // PC A 方案保险开关：仅窗口形态显示（新版照 TV
+            // 与旧版都能切回）；手机/平板/电视不出现。
+            if (AppScope.formFactorOf(context) == FormFactor.window) ...[
+              SwitchTile(
+                icon: Icons.desktop_windows_rounded,
+                title: tr('旧 PC 形态'),
+                subtitle: tr(
+                  '开启后电脑端回到旧版宽侧栏界面，关闭恢复电视同款版式；切换后立即生效。此开关只保留一个版本',
+                ),
+                value: store.pcLegacyLayout,
+                onChanged: (value) =>
+                    saveSetting(context, () => store.setPcLegacyLayout(value)),
+              ),
+              const Divider(indent: 64, endIndent: 16),
+            ],
             SettingsTile(
               icon: Icons.devices_rounded,
               title: tr('界面模式'),

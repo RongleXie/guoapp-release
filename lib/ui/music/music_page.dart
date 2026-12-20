@@ -65,7 +65,8 @@ class _MusicPageState extends State<MusicPage>
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad;
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
   String _platform = '';
   bool _playlistMode = false;
@@ -185,7 +186,8 @@ class _MusicPageState extends State<MusicPage>
     // 手机/PC 窗口不接。搜索框左右移光标由 remotePageKey
     // 内 textFieldKeepsKey 保护。
     final form = AppScope.formFactorOf(context);
-    final remote = form == FormFactor.television || form == FormFactor.pad;
+    final remote =
+        AppScope.tvLayoutOf(context) || form == FormFactor.pad;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -598,7 +600,7 @@ class _MusicPageState extends State<MusicPage>
         // + remotePageKey 逐格（240 放宽/先滚再找，下键
         // 不在折叠处卡死）；手机/PC 触摸鼠标不变。
         final remote =
-            AppScope.televisionOf(context) ||
+            AppScope.tvLayoutOf(context) ||
             AppScope.formFactorOf(context) == FormFactor.pad;
         return SafeArea(
           child: Focus(
@@ -1078,7 +1080,8 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
   @override
   Widget build(BuildContext context) {
     final form = AppScope.formFactorOf(context);
-    final remote = form == FormFactor.television || form == FormFactor.pad;
+    final remote =
+        AppScope.tvLayoutOf(context) || form == FormFactor.pad;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,

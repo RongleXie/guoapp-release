@@ -129,6 +129,11 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
     keywords: '电视 手机 平板 窗口 模式',
     group: SettingsGroup.appearance,
   ),
+  (
+    title: tr('旧 PC 形态'),
+    keywords: '电脑 PC 旧版 宽侧栏 电视版式 窗口 legacy',
+    group: SettingsGroup.appearance,
+  ),
   (title: tr('模糊封面'), keywords: '模糊 封面 眼睛 隐私', group: SettingsGroup.appearance),
   (
     title: tr('TV 详情背景虚化'),
@@ -394,6 +399,9 @@ bool settingsSearchEntryVisible(
   if (matches('小窗贴边隐藏') || matches('贴边自动暂停')) {
     return Platform.isWindows && !television;
   }
+  // 旧 PC 形态开关仅窗口形态渲染：桌面非 TV 才搜得到，
+  // 手机/平板/电视搜到也找不到控件。
+  if (matches('旧 PC 形态')) return desktopPlatform && !television;
   // TV 专属（外观组电视分支）。
   if (matches('搜索用字母键盘') || matches('TV 详情背景虚化')) return television;
   // 非 TV 专属：外观组模糊封面/历史导航四项（+泛称「模糊封面」
@@ -2085,9 +2093,7 @@ class _ProxyDialogState extends State<_ProxyDialog> {
     if (AppScope.of(context).television &&
         address.isNotEmpty &&
         !RegExp(r'^(https?|socks5)://').hasMatch(address)) {
-      setState(
-        () => _error = tr('代理地址无效，未保存：原代理不变，已输入保留，可改后再保存'),
-      );
+      setState(() => _error = tr('代理地址无效，未保存：原代理不变，已输入保留，可改后再保存'));
       return;
     }
     // 空地址也保存（清空代理），取消才返回 null。

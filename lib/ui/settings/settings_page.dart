@@ -384,6 +384,14 @@ class _SettingsPageState extends State<SettingsPage> {
       AppScope.of(context).television ||
       AppScope.formFactorOf(context) == FormFactor.pad;
 
+  /// PC A 方案全套照 TV：版式两栏同 TV、方向键走同一段表，
+  /// 但输入双模——鼠标单击/滚轮、真键盘打字搜索照旧，
+  /// 遥控专属（左边缘退页、BACK 一次直退、字母键盘）不进 PC。
+  bool get _pcTv => AppScope.pcTvLayoutOf(context);
+
+  /// 方向键段表/落焦定位启用：遥控形态 + PC 照 TV 版式。
+  bool get _keyNav => _remote || _pcTv;
+
   /// postFrame 落焦必须强制调度一帧：同分组选搜索结果等
   /// 无 setState 的路径画面静止，回调会一直等不到帧，
   /// 焦点停在结果行右键像没反应（287 设置审计实证）。
@@ -520,7 +528,7 @@ class _SettingsPageState extends State<SettingsPage> {
     )) {
       return;
     }
-    if (_remote && mounted) _locateEntry(entry, restore);
+    if (_keyNav && mounted) _locateEntry(entry, restore);
   }
 
   /// 遥控形态搜索结果行：与 SettingsTile 同尺寸同配色，但挂
@@ -666,7 +674,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _suppressGuardGroup = null;
     _subpageSnapshot = null;
     setState(() => _subpage = null);
-    if (!_remote) return;
+    if (!_keyNav) return;
     _postFrame(() {
       // detach 不清 context，只看 context 会落空（282 审计 P2）；
       // 入口已不在树上就回当前分组，不停在 scope。
@@ -825,7 +833,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final previous = FocusManager.instance.primaryFocus;
     try {
       if (await _showDiscardConfirm(context, subpage.title)) return true;
-      if (mounted && _remote) {
+      if (mounted && _keyNav) {
         // 下一帧再还焦：路由关闭的自动还焦（回触发分组）
         // 先发生并被 _guardShowing/_suppressGuardGroup 吞掉，
         // 再落到指定还焦处，不被自动还焦顶掉或重弹。
@@ -995,7 +1003,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _focusDetail() {
-    if (!mounted || !_remote) return;
+    if (!mounted || !_keyNav) return;
     _detailRetry?.cancel();
     FocusNode? target() => _subpage != null
         ? _preferredDetailFocus() ?? _firstDetailFocus()
@@ -1250,6 +1258,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
   KeyEventResult _onGroupsKey(KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
+    // PC 真键盘：Shift 选字/Ctrl 跳词等修饰组合交回输入框，
+    // 段表只接裸方向键。
+    if (_pcTv &&
+        (HardwareKeyboard.instance.isShiftPressed ||
+            HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed)) {
+      return KeyEventResult.ignored;
+    }
     final key = event.logicalKey;
     final primary = FocusManager.instance.primaryFocus;
     // 遥控形态左栏一条链：搜索框 -> 搜索结果逐格 -> 各分组
@@ -1258,13 +1274,13 @@ class _SettingsPageState extends State<SettingsPage> {
     // 清除钮不在竖链里：搜索框光标到末尾按右到清除钮，左回
     // 搜索框，上下同搜索框位置进链。结果行左键回当前分组、
     // 右键/OK 进该分组详情，BACK 一次退页（见 PopScope）。
-    final results = _remote && _query.trim().isNotEmpty
+    final results = _keyNav && _query.trim().isNotEmpty
         ? _searchResults
         : const <SettingsSearchEntry>[];
     final resultNodes = [
       for (var i = 0; i < results.length; i++) _resultNodeAt(i),
     ];
-    if (_remote &&
+    if (_keyNav &&
         (key == LogicalKeyboardKey.arrowUp ||
             key == LogicalKeyboardKey.arrowDown)) {
       // 用户主动上下移焦：解除未保存拦截的还焦抑制，下一个
@@ -1280,24 +1296,31 @@ class _SettingsPageState extends State<SettingsPage> {
       ];
       final down = key == LogicalKeyboardKey.arrowDown;
       if (primary == _clearFocus) {
-        _focusLeftNode(
-          down
-              ? (resultNodes.firstOrNull ?? groupNodes.first)
-              : groupNodes.last,
-          groupNodes,
-        );
+        final target = down
+            ? (resultNodes.firstOrNull ?? groupNodes.first)
+            : groupNodes.last;
+        _focusLeftNode(target, groupNodes);
+        if (_pcTv && _groupFocus.contains(target)) {
+          _onGroupFocus(SettingsGroup.values[_groupFocus.indexOf(target)]);
+        }
         return KeyEventResult.handled;
       }
       final nodes = [_searchFocus, ...resultNodes, ...groupNodes];
       final at = nodes.indexOf(primary ?? _searchFocus);
       if (at >= 0 && nodes.length > 1) {
         final delta = down ? 1 : -1;
-        _focusLeftNode(nodes[(at + delta) % nodes.length], groupNodes);
+        final target = nodes[(at + delta) % nodes.length];
+        _focusLeftNode(target, groupNodes);
+        // PC 照 TV：方向键落分组即切组（防抖同遥控）；鼠标
+        // 点击获焦只高亮、单击立即切，不走这条（见 _groupItems）。
+        if (_pcTv && _groupFocus.contains(target)) {
+          _onGroupFocus(SettingsGroup.values[_groupFocus.indexOf(target)]);
+        }
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
-    if (_remote && key == LogicalKeyboardKey.arrowLeft) {
+    if (_keyNav && key == LogicalKeyboardKey.arrowLeft) {
       if (primary == _clearFocus) {
         focusSync(_searchFocus);
         return KeyEventResult.handled;
@@ -1307,6 +1330,13 @@ class _SettingsPageState extends State<SettingsPage> {
         return KeyEventResult.handled;
       }
       if (primary == _searchFocus) {
+        // PC 真键盘：左键先移光标/选区，到头停住不退页，
+        // 退页走返回钮/ESC，不学遥控左边缘退出。
+        if (_pcTv) {
+          return textFieldKeepsKey(key)
+              ? KeyEventResult.ignored
+              : KeyEventResult.handled;
+        }
         final shell = AppShellState.of(context);
         if (shell == null || !shell.focusSideSettings()) {
           Navigator.of(context).maybePop();
@@ -1317,16 +1347,17 @@ class _SettingsPageState extends State<SettingsPage> {
       // 退出（282 审计 P2）。
       if (_groupFocus.contains(primary)) {
         final shell = AppShellState.of(context);
-        // TV 侧栏设置钮未挂载（顶栏形态）时退页，不吞键空转。
+        // TV 侧栏设置钮未挂载（顶栏形态）时退页，不吞键空转；
+        // PC 左边缘回窄侧栏设置项，回不去停住不退页。
         if (shell == null || !shell.focusSideSettings()) {
-          Navigator.of(context).maybePop();
+          if (!_pcTv) Navigator.of(context).maybePop();
         }
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
     if (key != LogicalKeyboardKey.arrowRight &&
-        !(_remote &&
+        !(_keyNav &&
             (key == LogicalKeyboardKey.select ||
                 key == LogicalKeyboardKey.gameButtonA ||
                 // ENTER 型遥控盒子 OK 发 enter/numpadEnter，
@@ -1336,7 +1367,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 key == LogicalKeyboardKey.numpadEnter))) {
       return KeyEventResult.ignored;
     }
-    if (_remote) {
+    if (_keyNav) {
       // 搜索框右键：光标未到末尾/有选区先移光标（交回输入框，
       // 平板 EditableText 光标路径不误伤）；到末尾且有查询时
       // 到清除钮；无查询时右键是进详情（与分组右键同义），落
@@ -1407,7 +1438,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   KeyEventResult _onDetailKey(KeyEvent event) {
-    if (!_remote) return KeyEventResult.ignored;
+    if (!_keyNav) return KeyEventResult.ignored;
+    if (_pcTv &&
+        (HardwareKeyboard.instance.isShiftPressed ||
+            HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed)) {
+      return KeyEventResult.ignored;
+    }
     // 设置内容版式不动，只保证六键可达不跑偏：详情显式
     // 行分区（设置行/chips 行/开关/滑杆逐行登记），行内
     // 逐格、上下相邻行最近列，左边缘回分组列；候选收窄
@@ -1506,7 +1543,9 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Widget _split(BuildContext context) {
-    final television = AppScope.of(context).television;
+    // 版式同 TV 两栏（inset/无切换动画）；返回钮/BACK 口径
+    // 仍按输入形态分：PC 照 TV 保留鼠标返回钮。
+    final television = AppScope.tvLayoutOf(context);
     final remote = _remote;
     return PopScope(
       // 遥控 BACK 一次直接退页（焦点在详情/搜索/分组都一样，
@@ -1587,6 +1626,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _groupList(bool television) {
     final left = television ? televisionInset : 16.0;
+    final hideBack = AppScope.of(context).television;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1597,14 +1637,14 @@ class _SettingsPageState extends State<SettingsPage> {
             child: Row(
               spacing: 4,
               children: [
-                if (!television)
+                if (!hideBack)
                   BarButton(
                     icon: Icons.arrow_back_rounded,
                     tooltip: tr('返回'),
                     onPressed: () => unawaited(_requestLeaveSettings()),
                   ),
                 Padding(
-                  padding: EdgeInsets.only(left: television ? 8 : 0),
+                  padding: EdgeInsets.only(left: hideBack ? 8 : 0),
                   child: Text(
                     tr('设置'),
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
@@ -1626,7 +1666,7 @@ class _SettingsPageState extends State<SettingsPage> {
             padding: EdgeInsets.fromLTRB(left, 0, 12, 0),
             child: _searchResultsCard(
               onPick: (entry) => unawaited(_pickSearchResult(entry)),
-              remote: _remote,
+              remote: _keyNav,
             ),
           ),
         Expanded(
@@ -1664,9 +1704,15 @@ class _SettingsPageState extends State<SettingsPage> {
             iconColor: group.color,
             selected: group == selected,
             focusNode: _groupFocus[group.index],
-            autofocus: _remote && group == _group,
+            autofocus: _keyNav && group == _group,
             onTap: () => _onGroupTap(group),
-            onFocus: _remote ? () => _onGroupFocus(group) : null,
+            // PC 鼠标点击获焦只高亮不排队切组（单击立即切，
+            // 见 _onGroupTap）；方向键落组切组在按键链里触发。
+            onFocus: _remote
+                ? () => _onGroupFocus(group)
+                : _pcTv
+                ? () => _highlight.value = group
+                : null,
           ),
         ),
   ];
@@ -1719,7 +1765,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   title: subpage.title,
                   top: top,
                   right: right,
-                  onBack: television
+                  onBack: AppScope.of(context).television
                       ? null
                       : () => unawaited(_requestCloseSubpage()),
                 ),

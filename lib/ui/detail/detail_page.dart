@@ -235,8 +235,10 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
 
   /// VIP 小提示按剧记忆（进程内）：同剧只提示一次，不弹窗拦播放。
   static final _vipHinted = <String>{};
+  // PC 全套照 TV：点卡进两栏详情，不走直达播放幕布；
+  // 旧 PC（pcTvLayout=false）直达偏好不变。
   late final bool _direct =
-      !AppScope.of(context).television &&
+      !AppScope.tvLayoutOf(context) &&
       widget.store.playbackPreferences.directPlay;
   late bool _autoplayPending = widget.autoplay || _direct;
   late bool _curtain = widget.autoplay || _direct;
@@ -485,7 +487,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     }
     if (_curtain) {
       setState(() => _curtain = false);
-    } else if (AppScope.of(context).television &&
+    } else if (AppScope.tvLayoutOf(context) &&
         details.currentIndex == null) {
       _televisionDetail.currentState?.focusPlayIfIdle();
     }
@@ -646,7 +648,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     }
     await _syncDetailsToSession(handle);
     if (!mounted) return true;
-    if (AppScope.of(context).television) _focusWatched(details);
+    if (AppScope.tvLayoutOf(context)) _focusWatched(details);
     // 返回详情后重新预开下一集句柄，下一次点播放不用从零解析。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _preopen();
@@ -709,7 +711,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         final page = DownloadPickerPage(store: widget.store, detail: _detail);
         // 下载选集页无 autofocus：TV 形态包一层初始落焦，
         // 六键进页即有可见焦点环；手机/PC 原样不包。
-        return AppScope.formFactorOf(pageContext) == FormFactor.television
+        return AppScope.tvLayoutOf(pageContext)
             ? _TvInitialFocus(child: page)
             : page;
       },
@@ -807,7 +809,11 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         );
       }
       if (_curtain) return _transition(widget.drama);
-      final form = AppScope.formFactorOf(context);
+      // 版式认 tvLayout：PC A 方案两栏详情+区间50，
+      // 单击/hover/滚轮与方向键段表双模（TelevisionDetail）。
+      final form = AppScope.tvLayoutOf(context)
+          ? FormFactor.television
+          : AppScope.formFactorOf(context);
       if (form == FormFactor.television) return _televisionPage(details);
       if (form == FormFactor.phone || !AppScope.roomyOf(context)) {
         return _phonePage(details);
@@ -4088,7 +4094,7 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final form = AppScope.formFactorOf(context);
-      if (form != FormFactor.television && form != FormFactor.pad) return;
+      if (!AppScope.tvLayoutOf(context) && form != FormFactor.pad) return;
       final primary = FocusManager.instance.primaryFocus;
       if (primary != null &&
           primary is! FocusScopeNode &&

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../app_scope.dart';
 import '../theme/app_skin.dart';
 import '../theme/glass_surface.dart';
 import '../v3/v3_tokens.dart';
@@ -240,6 +241,8 @@ class GlassChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final skin = appSkinOf(context);
     final dark = glassDarkOf(context);
+    // PC 全套照 TV：胶囊尺寸认 tvLayout（调用方漏传也对齐）。
+    final television = this.television || AppScope.tvLayoutOf(context);
     final brightness = dark ? Brightness.dark : Brightness.light;
     final bg = selected
         ? GlassButtonTokens.primaryFill(brightness)
@@ -295,6 +298,8 @@ class GlassChip extends StatelessWidget {
               child: InkWell(
                 focusNode: focusNode,
                 borderRadius: BorderRadius.circular(999),
+                // hover 只提亮不抢键盘焦点（PC 双模）。
+                hoverColor: Colors.white.withValues(alpha: 0.10),
                 onTap: onTap,
                 child: chip,
               ),

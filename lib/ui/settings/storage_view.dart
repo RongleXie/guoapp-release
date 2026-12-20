@@ -250,7 +250,13 @@ class _StorageViewState extends State<StorageView> {
             const Divider(indent: 64, endIndent: 16),
             SettingsTile(
               title: tr('更改并迁移目录'),
-              subtitle: admin ? tr('下载会先暂停，复制成功后清理旧目录') : tr('需要管理员'),
+              // PC 可选任意磁盘文件夹（如 D:\\下载），上方
+              // 当前目录显示完整磁盘路径；TV/手机文案不动。
+              subtitle: !admin
+                  ? tr('需要管理员')
+                  : desktopPlatform
+                  ? tr('可选任意磁盘文件夹，下载会先暂停，复制成功后清理旧目录')
+                  : tr('下载会先暂停，复制成功后清理旧目录'),
               enabled: admin,
               onTap: _move,
             ),
@@ -261,6 +267,8 @@ class _StorageViewState extends State<StorageView> {
                   ? tr('需要管理员')
                   : isDefault
                   ? tr('正在使用默认目录')
+                  : desktopPlatform
+                  ? tr('迁移回系统下载文件夹下的 Candy 目录')
                   : tr('迁移回应用默认目录'),
               enabled: admin,
               // 已是默认时拦动作保焦：恢复后正聚焦 tile

@@ -874,7 +874,8 @@ class V3HomeState extends State<V3Home> {
     // 分类入口打开）时落内容首项，绝不退侧栏——此前
     // restore 返回值被丢弃，焦点悬空后被 land/自救拉回
     // 侧栏发现钮，像返回跳首页（301）。内容真空才退侧栏。
-    if (AppScope.formFactorOf(context) == FormFactor.television) {
+    // PC 全套照 TV：详情返回同样还焦原卡（键盘模式）。
+    if (AppScope.tvLayoutOf(context)) {
       unawaited(
         future.then((_) {
           if (!mounted) return;
@@ -898,7 +899,7 @@ class V3HomeState extends State<V3Home> {
   void _cardFocused(String scope, Drama drama) {
     _lastRailScope = scope;
     TvFocusMemory.record(scope, drama.id);
-    if (AppScope.formFactorOf(context) != FormFactor.television) return;
+    if (!AppScope.tvLayoutOf(context)) return;
     if (_backdrop.value?.id == drama.id) return;
     _backdropTimer?.cancel();
     _backdropTimer = Timer(const Duration(milliseconds: 140), () {
@@ -946,7 +947,7 @@ class V3HomeState extends State<V3Home> {
     // 糖葫芦式遥控首页：分类胶囊含「推荐」在内原地切换栅格；
     // 手机/窗口首页已有推荐板块，胶囊不重复推荐。
     final form = AppScope.formFactorOf(context);
-    if (form == FormFactor.pad || form == FormFactor.television) {
+    if (form == FormFactor.pad || AppScope.tvLayoutOf(context)) {
       return _explore.tabs;
     }
     return _explore.tabs.where((tab) => tab.id != recommendTab.id).toList();
@@ -1572,7 +1573,13 @@ class V3HomeState extends State<V3Home> {
     _heroTabActive = TickerMode.of(context);
     _heroForeground = ShellForeground.of(context);
     _screenHeight = MediaQuery.sizeOf(context).height;
-    final form = AppScope.formFactorOf(context);
+    // 版式认 tvLayout：PC A 方案（window+pcTvLayout）整页
+    // 走 TV 发现版式（红胶囊/大海报栅格/批量/菜单），
+    // 输入双模（单击/hover/滚轮/右键 + 方向键段表）；
+    // 旧 PC 形态 pcTvLayout=false 时 form 不变、零回归。
+    final form = AppScope.tvLayoutOf(context)
+        ? FormFactor.television
+        : AppScope.formFactorOf(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
     // 参考图手机左右边距约 16（令牌 pageInset 手机档 24 偏大，见汇报令牌建议）。
     // 宽屏内容限宽约 1680 居中：超宽屏边距随之增大，板块/卡片不被拉散。
@@ -2599,7 +2606,11 @@ class V3HomeState extends State<V3Home> {
       sliver: SliverLayoutBuilder(
         builder: (context, constraints) {
           final gridWidth = constraints.crossAxisExtent;
-          final columns = tvDiscoverColumns(gridWidth);
+          // PC 列数按内容宽断点（<1100 五/1100-1500 六/
+          // >1500 七八、卡宽钳制）；真 TV 保持糖葫芦口径。
+          final columns = AppScope.pcTvLayoutOf(context)
+              ? pcTvGridColumns(gridWidth)
+              : tvDiscoverColumns(gridWidth);
           _tvColumns = columns;
           const gap = 20.0;
           final tileWidth = (gridWidth - gap * (columns - 1)) / columns;
@@ -2944,44 +2955,14 @@ class _CategoryRow extends StatelessWidget {
             for (var i = 0; i < tabs.length; i++) ...[
               if (i > 0)
                 SizedBox(width: television ? V3.chipGapTv : V3.chipGap),
-              V3Pressable(
+              _CategoryChip(
+                label: _categoryLabel(tabs[i]),
+                selected: tabs[i].id == selectedId,
+                television: television,
+                chipHeight: chipHeight,
+                focusRadius: radius,
                 focusNode: nodeOf?.call(tabs[i].id),
                 onTap: () => onTap(tabs[i]),
-                focusRadius: radius,
-                child: Center(
-                  // 深色玻璃胶囊：叠在 Hero 封面或暖黑底上都可读。
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      // TV 对齐糖葫芦：选中胶囊红底白字全圆角；
-                      // 手机/平板保持白胶囊黑字不动。
-                      color: tabs[i].id == selectedId
-                          ? (television
-                                ? const Color(0xFFE5392E)
-                                : V3.pillWhite)
-                          : V3.circleButton,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: V3.glassCardBorder),
-                    ),
-                    child: Container(
-                      height: chipHeight,
-                      alignment: Alignment.center,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: television ? 24 : V3.chipPaddingH,
-                      ),
-                      child: Text(
-                        _categoryLabel(tabs[i]),
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: television ? 18 : V3.fontChip,
-                          fontWeight: FontWeight.w600,
-                          color: tabs[i].id == selectedId && !television
-                              ? V3.onPillWhite
-                              : Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               ),
             ],
             if (trailing != null) ...[
@@ -2989,6 +2970,82 @@ class _CategoryRow extends StatelessWidget {
               trailing!,
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 分类胶囊（红选中 TV 版式）：PC hover 提亮未选中态，
+/// 不抢键盘焦点；单击/方向键落焦选中原路径不变。
+class _CategoryChip extends StatefulWidget {
+  const _CategoryChip({
+    required this.label,
+    required this.selected,
+    required this.television,
+    required this.chipHeight,
+    required this.focusRadius,
+    required this.focusNode,
+    required this.onTap,
+  });
+  final String label;
+  final bool selected;
+  final bool television;
+  final double chipHeight;
+  final double focusRadius;
+  final FocusNode? focusNode;
+  final VoidCallback onTap;
+
+  @override
+  State<_CategoryChip> createState() => _CategoryChipState();
+}
+
+class _CategoryChipState extends State<_CategoryChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final television = widget.television;
+    return V3Pressable(
+      focusNode: widget.focusNode,
+      onTap: widget.onTap,
+      focusRadius: widget.focusRadius,
+      child: Center(
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              // TV 对齐糖葫芦：选中胶囊红底白字全圆角；
+              // 手机/平板保持白胶囊黑字不动。
+              color: widget.selected
+                  ? (television ? const Color(0xFFE5392E) : V3.pillWhite)
+                  : _hovered
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : V3.circleButton,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: V3.glassCardBorder),
+            ),
+            child: Container(
+              height: widget.chipHeight,
+              alignment: Alignment.center,
+              padding: EdgeInsets.symmetric(
+                horizontal: television ? 24 : V3.chipPaddingH,
+              ),
+              child: Text(
+                widget.label,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: television ? 18 : V3.fontChip,
+                  fontWeight: FontWeight.w600,
+                  color: widget.selected && !television
+                      ? V3.onPillWhite
+                      : Colors.white,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -3068,6 +3125,8 @@ class _TvDiscoverTile extends StatefulWidget {
 }
 
 class _TvDiscoverTileState extends State<_TvDiscoverTile> {
+  bool _hovered = false;
+
   bool get _active =>
       widget.cardNode.hasFocus ||
       widget.followNode.hasFocus ||
@@ -3114,6 +3173,9 @@ class _TvDiscoverTileState extends State<_TvDiscoverTile> {
   Widget build(BuildContext context) {
     final drama = widget.drama;
     final active = _active && focusVisible(true);
+    // PC 双模：hover 提亮+显追剧/更多胶囊，不抢键盘焦点；
+    // 焦点白边只在键盘高亮模式显（focusVisible 口径）。
+    final hoverActive = AppScope.pcTvLayoutOf(context) && _hovered;
     final typeLabel = drama.category.isNotEmpty
         ? drama.category
         : (drama.displayTags.firstOrNull ?? '');
@@ -3132,6 +3194,15 @@ class _TvDiscoverTileState extends State<_TvDiscoverTile> {
             ),
           ),
         ),
+        if (hoverActive)
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(V3.radiusPoster),
+                color: Colors.white.withValues(alpha: 0.08),
+              ),
+            ),
+          ),
         if (widget.selected)
           IgnorePointer(
             child: DecoratedBox(
@@ -3214,12 +3285,15 @@ class _TvDiscoverTileState extends State<_TvDiscoverTile> {
             right: 0,
             bottom: 44,
             child: AnimatedOpacity(
-              opacity: active ? 1 : 0,
+              opacity: active || hoverActive ? 1 : 0,
               duration: const Duration(milliseconds: 120),
               child: IgnorePointer(
-                ignoring: !active,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                ignoring: !(active || hoverActive),
+                // PC 六/七列卡更窄：胶囊行等比缩不溢出。
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     FollowCapsuleButton(
                       followed: widget.followed,
@@ -3256,7 +3330,8 @@ class _TvDiscoverTileState extends State<_TvDiscoverTile> {
                         label: Text(tr('更多')),
                       ),
                     ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -3275,6 +3350,12 @@ class _TvDiscoverTileState extends State<_TvDiscoverTile> {
         focusNode: widget.cardNode,
         onTap: widget.onOpen,
         onLongPress: widget.onMore,
+        // PC 右键开同一卡片菜单（详情/播放/追剧/下载，
+        // 无下载能力不摆下载项，见 _openDramaMenu）。
+        onSecondaryTap: widget.onMore,
+        onHover: (hovered) {
+          if (_hovered != hovered) setState(() => _hovered = hovered);
+        },
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         splashFactory: NoSplash.splashFactory,
         child: Column(

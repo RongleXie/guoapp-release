@@ -225,6 +225,7 @@ class LocalStore extends ChangeNotifier {
     canBrowse,
     historyTab,
     sideBarExpanded,
+    pcLegacyLayout,
     source,
     SourceSite.values,
   );
@@ -1003,6 +1004,10 @@ class LocalStore extends ChangeNotifier {
       ThemeColor.byName(_settings['themeColor']) ?? ThemeColor.orange;
   bool get sideBarExpanded => preferences.getBool('sideBarExpanded') ?? true;
 
+  /// PC 旧形态保险开关（304 A 方案全套照 TV 后保留一版）：
+  /// true 时 PC 回旧宽侧栏版式，默认新版 TV 同族版式。
+  bool get pcLegacyLayout => preferences.getBool('pcLegacyLayout') ?? false;
+
   /// PC 侧栏完全隐藏（空间全给内容，Ctrl+B 或左缘悬停找回）。
   bool get sideBarHidden => preferences.getBool('sideBarHidden') ?? false;
 
@@ -1433,6 +1438,10 @@ class LocalStore extends ChangeNotifier {
       _setting('themeColor', value.name);
   Future<void> setSideBarExpanded(bool value) => _queue(() async {
     await preferences.setBool('sideBarExpanded', value);
+    _notify();
+  });
+  Future<void> setPcLegacyLayout(bool value) => _queue(() async {
+    await preferences.setBool('pcLegacyLayout', value);
     _notify();
   });
   Future<void> setSideBarHidden(bool value) => _queue(() async {

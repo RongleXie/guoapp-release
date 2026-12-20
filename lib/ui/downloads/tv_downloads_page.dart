@@ -29,8 +29,9 @@ import 'downloaded_drama_page.dart';
 /// 剧名/站源/分类，计数「N 部短剧 · M 集」，合集列表，
 /// 筛选弹窗（任务状态×剧集状态），批量底栏五动作，
 /// 更多菜单四项，左侧自带五入口窄侧栏（302，壳层同款）。
-/// 只 television 形态走本页；手机/PC/pad
-/// 仍走 downloads_page 原版式不动。
+/// television 与 PC A 方案（pcTvLayout）走本页；PC 双模：
+/// 鼠标 hover/单击/右键菜单/滚轮 + 方向键段表，搜索真
+/// 键盘；手机/pad/旧 PC 仍走 downloads_page 原版式不动。
 ///
 /// 数据口径：合集=同剧全部任务（门控后可见，removing
 /// 不列）；已保留视频=已完成且 archived（后端 archive/
@@ -622,7 +623,8 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context, rootNavigator: true);
     try {
-      if (!await AppDevice.requestVideoExport()) {
+      // PC 无存储权限申请：直接写系统下载文件夹。
+      if (!desktopPlatform && !await AppDevice.requestVideoExport()) {
         throw AppFailure(tr('未获得存储权限，无法导出'));
       }
     } catch (error) {
@@ -640,7 +642,7 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
         builder: (context) => PopScope(
           canPop: false,
           child: AlertDialog(
-            title: Text(tr('导出到 Movies')),
+            title: Text(tr(desktopPlatform ? '导出到下载文件夹' : '导出到 Movies')),
             content: Focus(
               autofocus: true,
               child: ValueListenableBuilder(
@@ -664,9 +666,18 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     );
     final failures = <String>[];
     final failedJobIds = <String>{};
+    String? exportedPath;
     for (final job in jobs) {
       try {
-        await exportDownload(repository, job, delete: delete);
+        if (desktopPlatform) {
+          exportedPath = await exportDownloadDesktop(
+            repository,
+            job,
+            delete: delete,
+          );
+        } else {
+          await exportDownload(repository, job, delete: delete);
+        }
         exported.value++;
       } catch (error) {
         failures.add('$error');
@@ -680,7 +691,15 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
       SnackBar(
         content: Text(
           failures.isEmpty
-              ? tr('已导出 {0} 集到 Movies', [exported.value])
+              ? desktopPlatform && exportedPath != null
+                    ? tr('已导出 {0} 集到 {1}', [
+                        exported.value,
+                        exportedPath.substring(
+                          0,
+                          exportedPath.lastIndexOf(RegExp(r'[/\\]')),
+                        ),
+                      ])
+                    : tr('已导出 {0} 集到 Movies', [exported.value])
               : tr('{0} 集未能导出：{1}', [failures.length, failures.first]),
         ),
       ),
@@ -719,6 +738,79 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
       unawaited(_controlJobs('pause', item.pausable, done: tr('已暂停')));
     } else if (item.resumable.isNotEmpty) {
       unawaited(_controlJobs('resume', item.resumable, done: tr('已继续')));
+    }
+  }
+
+  /// PC 照 TV 版式（双模输入）；真 TV 为 false，右键菜单/
+  /// hover 只在 PC 启用，遥控路径零变化。
+  bool get _pcTv => AppScope.pcTvLayoutOf(context);
+
+  /// PC 右键菜单（合集行）：暂停/继续/保留/删除复用批量
+  /// 同款命令与确认，不另造动作；无对应状态的项不出现。
+  Future<void> _showRowMenu(_Collection item, Offset position) async {
+    _nodeIn(_rowNodes, item.drama.id).requestFocus();
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(position.dx, position.dy, 0, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem(value: 'open', enabled: !_busy, child: Text(tr('打开'))),
+        if (item.pausable.isNotEmpty)
+          PopupMenuItem(
+            value: 'pause',
+            enabled: !_busy,
+            child: Text(tr('暂停下载')),
+          ),
+        if (item.resumable.isNotEmpty)
+          PopupMenuItem(
+            value: 'resume',
+            enabled: !_busy,
+            child: Text(
+              item.jobs.any((job) => job.state == 'failed')
+                  ? tr('重试下载')
+                  : tr('继续下载'),
+            ),
+          ),
+        if (item.downloaded.isNotEmpty)
+          PopupMenuItem(value: 'keep', enabled: !_busy, child: Text(tr('保留视频')))
+        else if (item.kept.isNotEmpty)
+          PopupMenuItem(
+            value: 'restore',
+            enabled: !_busy,
+            child: Text(tr('取消保留')),
+          ),
+        PopupMenuItem(value: 'delete', enabled: !_busy, child: Text(tr('删除'))),
+      ],
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'open':
+        await _openCollection(item);
+      case 'pause':
+        await _controlJobs('pause', item.pausable, done: tr('已暂停'));
+      case 'resume':
+        await _controlJobs('resume', item.resumable, done: tr('已继续'));
+      case 'keep':
+        await _controlJobs('archive', item.downloaded, done: tr('视频已保留'));
+      case 'restore':
+        await _controlJobs('restore', item.kept, done: tr('已取消保留'));
+      case 'delete':
+        if (!await confirmRemoval(
+              context,
+              title: tr('删除《{0}》？', [item.drama.title]),
+              message: tr('共 {0} 集，任务与视频文件会一起删除。', [item.jobs.length]),
+              action: tr('删除'),
+            ) ||
+            !mounted) {
+          _focusLater(_nodeIn(_rowNodes, item.drama.id));
+          return;
+        }
+        await _controlJobs('remove', item.jobs, done: tr('已删除'));
     }
   }
 
@@ -955,6 +1047,9 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
                   child: InkWell(
                     focusNode: _tabFocus[tab.index],
                     autofocus: tab == _tab,
+                    hoverColor: _pcTv
+                        ? colors.onSurface.withValues(alpha: .08)
+                        : null,
                     borderRadius: BorderRadius.circular(12),
                     onTap: () => _selectTab(tab),
                     onFocusChange: (focused) {
@@ -1221,6 +1316,11 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             focusNode: _nodeIn(_rowNodes, item.drama.id),
+            hoverColor: _pcTv ? colors.onSurface.withValues(alpha: .06) : null,
+            onSecondaryTapDown: _pcTv
+                ? (details) =>
+                      unawaited(_showRowMenu(item, details.globalPosition))
+                : null,
             onTap: _batch
                 ? () => _toggleSelected(item)
                 : () => unawaited(_openCollection(item)),

@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
+import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
+import '../downloads/download_actions.dart';
 import '../theme/motion.dart';
 import 'cover_image.dart';
 import '../v3/v3_tokens.dart';
@@ -15,6 +17,103 @@ import 'motion/motion_widgets.dart';
 import 'translated_text.dart';
 
 const _coverRadius = V3.radiusPoster;
+
+/// PC 右键菜单一项（播放/详情/追剧/下载等）：调用方只传
+/// 本页真实可达的动作，无能力（如无下载权限）就不传、
+/// 不摆假入口。仅 pcTvLayout 右键弹出；旧 PC/手机/真 TV
+/// 右键/长按仍走原 onMore 路径，零回归。
+class DramaContextAction {
+  const DramaContextAction(this.label, this.icon, this.onPressed);
+  final String label;
+  final IconData icon;
+  final VoidCallback onPressed;
+}
+
+/// 在指针位置弹 PC 卡片右键菜单；选中执行对应真实动作，
+/// 点外部/Esc 关闭不执行。菜单项可键盘上下+回车（showMenu）。
+Future<void> showDramaContextMenu(
+  BuildContext context,
+  Offset position,
+  List<DramaContextAction> actions,
+) async {
+  if (actions.isEmpty) return;
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final picked = await showMenu<int>(
+    context: context,
+    position: RelativeRect.fromRect(
+      position & const Size(1, 1),
+      Offset.zero & overlay.size,
+    ),
+    items: [
+      for (var i = 0; i < actions.length; i++)
+        PopupMenuItem<int>(
+          value: i,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(actions[i].icon, size: 19),
+              const SizedBox(width: 10),
+              Text(actions[i].label),
+            ],
+          ),
+        ),
+    ],
+  );
+  if (picked != null && context.mounted) actions[picked].onPressed();
+}
+
+/// 组装 PC 卡片右键菜单动作：详情/播放由调用方传本页
+/// 真实入口（null 不摆），追剧走 quickFollow 同一路径，
+/// 下载仅 store.canDownload 且站源支持下载时摆
+/// （下载全部剧集直建任务，同发现页卡片菜单口径）。
+List<DramaContextAction> dramaContextActions(
+  BuildContext context,
+  LocalStore store,
+  Drama drama, {
+  VoidCallback? onDetail,
+  VoidCallback? onPlay,
+  bool follow = true,
+}) {
+  final followed = store.isFavorite(drama.id);
+  final canDownload =
+      store.canDownload && AppScope.of(context).repository.supportsDownloads;
+  return [
+    if (onPlay != null)
+      DramaContextAction(tr('立即播放'), Icons.play_arrow_rounded, onPlay),
+    if (onDetail != null)
+      DramaContextAction(tr('查看详情'), Icons.info_outline_rounded, onDetail),
+    if (follow)
+      DramaContextAction(
+        followed ? tr('取消追剧') : tr('加入追剧'),
+        followed ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+        () => quickFollow(context, store, drama),
+      ),
+    if (canDownload)
+      DramaContextAction(
+        tr('下载全部剧集'),
+        Icons.download_rounded,
+        () async {
+          final messenger = ScaffoldMessenger.of(context);
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text(tr('正在加入下载《{0}》…', [drama.title]))),
+            );
+          final outcome = await downloadWholeDramas(
+            AppScope.of(context).repository,
+            store,
+            [drama],
+          );
+          if (!context.mounted) return;
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(content: Text(wholeDramaDownloadMessage(outcome))),
+            );
+        },
+      ),
+  ];
+}
 
 class _PosterButton extends StatefulWidget {
   const _PosterButton({
@@ -28,6 +127,7 @@ class _PosterButton extends StatefulWidget {
     this.checked,
     this.followed,
     this.onFollow,
+    this.contextActions = const [],
   });
   final Widget cover;
   final List<Widget> caption;
@@ -42,6 +142,7 @@ class _PosterButton extends StatefulWidget {
   /// 非空时仅 pad/television 渲染，手机/PC 不动。
   final bool? followed;
   final VoidCallback? onFollow;
+  final List<DramaContextAction> contextActions;
 
   @override
   State<_PosterButton> createState() => _PosterButtonState();
@@ -136,16 +237,20 @@ class _PosterButtonState extends State<_PosterButton> {
 
   @override
   Widget build(BuildContext context) {
-    final television = AppScope.of(context).television;
+    // 版式认 tvLayout（PC A 方案同 TV 字号/渐变/胶囊）；
+    // 输入双模：hover 提亮显胶囊不抢焦点，方向键段表照走。
+    final television = AppScope.tvLayoutOf(context);
     final form = AppScope.formFactorOf(context);
-    final remote = form == FormFactor.pad || form == FormFactor.television;
+    final pcTv = AppScope.pcTvLayoutOf(context);
+    final remote =
+        form == FormFactor.pad || form == FormFactor.television || pcTv;
     final showFollow = remote && _followEnabled;
     // 钮聚焦时卡高亮保持：InkWell 的 onFocusChange 认后代
     // 焦点（_focused 不掉），再并上钮自身状态双保险。
     final visible = focusVisible(_focused || _followFocused);
     // 胶囊常驻挂载、只切透明度：卡/钮任一聚焦才显形，
     // 卸载重挂会销毁钮节点丢焦（同 FocusRing 常驻口径）。
-    final capsuleVisible = showFollow && visible;
+    final capsuleVisible = showFollow && (visible || (pcTv && _hovered));
     final layer = _pressed ? 0.12 : (_hovered ? 0.08 : 0.0);
     // Stack 常驻：hover/pressed 条件插入会让封面换父重挂闪烁。
     Widget poster = Stack(
@@ -203,12 +308,13 @@ class _PosterButtonState extends State<_PosterButton> {
       radius: _coverRadius,
       child: poster,
     );
-    final button = InkWell(
+    final hasContextMenu = pcTv && widget.contextActions.isNotEmpty;
+    Widget button = InkWell(
       focusNode: _cardNode,
       autofocus: widget.autofocus,
       onTap: widget.onTap,
       onLongPress: widget.onMore,
-      onSecondaryTap: widget.onMore,
+      onSecondaryTap: hasContextMenu ? null : widget.onMore,
       onFocusChange: (focused) {
         if (_focused != focused) setState(() => _focused = focused);
       },
@@ -228,6 +334,17 @@ class _PosterButtonState extends State<_PosterButton> {
         ],
       ),
     );
+    if (hasContextMenu) {
+      button = GestureDetector(
+        behavior: HitTestBehavior.deferToChild,
+        onSecondaryTapDown: (details) => showDramaContextMenu(
+          context,
+          details.globalPosition,
+          widget.contextActions,
+        ),
+        child: button,
+      );
+    }
     // 六键拦截层常驻：条件插入包装层会让子树换父重挂丢焦；
     // 非遥控/opt-in 关闭时 handler 直接 ignored，行为不变。
     Widget content = Focus(
@@ -290,6 +407,7 @@ class DramaTile extends StatelessWidget {
     this.watched = false,
     this.followed,
     this.onFollow,
+    this.contextActions = const [],
   });
   final Drama drama;
   final VoidCallback onTap;
@@ -307,6 +425,9 @@ class DramaTile extends StatelessWidget {
   final bool? followed;
   final VoidCallback? onFollow;
 
+  /// PC（pcTvLayout）右键菜单动作；空则右键走原 onMore。
+  final List<DramaContextAction> contextActions;
+
   static TextStyle titleStyle(BuildContext context, {bool watched = false}) =>
       TextStyle(
         // 以首页海报卡为准：手机/PC 15，TV 网格保持 15（横版卡 18 不套网格）。
@@ -321,9 +442,7 @@ class DramaTile extends StatelessWidget {
       );
 
   static TextStyle subtitleStyle(BuildContext context) => TextStyle(
-    fontSize: AppScope.of(context).television
-        ? V3.fontCardSubTv
-        : V3.fontCardSub,
+    fontSize: AppScope.tvLayoutOf(context) ? V3.fontCardSubTv : V3.fontCardSub,
     height: V3.cardSubLineHeight,
     color: glassDarkOf(context)
         ? V3.textTertiary
@@ -334,7 +453,7 @@ class DramaTile extends StatelessWidget {
       extentForMetrics(
         width,
         textScaler: MediaQuery.textScalerOf(context),
-        television: AppScope.of(context).television,
+        television: AppScope.tvLayoutOf(context),
       );
 
   static double extentForMetrics(
@@ -379,6 +498,7 @@ class DramaTile extends StatelessWidget {
     autofocus: autofocus,
     followed: followed,
     onFollow: onFollow,
+    contextActions: contextActions,
     caption: [
       const SizedBox(height: V3.coverCaptionGap),
       if (subtitle case final subtitle?) ...[
@@ -434,6 +554,7 @@ class ProgressPoster extends StatelessWidget {
     this.selected,
     this.badge,
     this.cornerBadge,
+    this.contextActions = const [],
   });
   final Drama drama;
   final double? progress;
@@ -447,12 +568,13 @@ class ProgressPoster extends StatelessWidget {
   final FocusNode? focusNode;
   final double? width;
   final bool? selected;
+  final List<DramaContextAction> contextActions;
 
   static double extentFor(BuildContext context, double width) =>
       extentForMetrics(
         width,
         textScaler: MediaQuery.textScalerOf(context),
-        television: AppScope.of(context).television,
+        television: AppScope.tvLayoutOf(context),
       );
 
   static double extentForMetrics(
@@ -475,7 +597,7 @@ class ProgressPoster extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final television = AppScope.of(context).television;
+    final television = AppScope.tvLayoutOf(context);
     final captionStyle = TextStyle(
       fontSize: television ? V3.fontCardSubTv : V3.fontCardSub,
       height: V3.cardSubLineHeight,
@@ -666,6 +788,7 @@ class ProgressPoster extends StatelessWidget {
       onTap: onTap,
       onMore: onMore,
       focusNode: focusNode,
+      contextActions: contextActions,
       caption: [
         const SizedBox(height: V3.coverCaptionGap),
         _line(

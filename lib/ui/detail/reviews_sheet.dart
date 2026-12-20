@@ -57,7 +57,8 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad;
+    // PC 全套照 TV：方向键段表+关闭钮落点同样生效。
+    return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
 
   /// 异步换批后落焦：焦点悬空或还停在关闭钮（加载期首焦）
@@ -231,7 +232,7 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
                     ),
                     // TV 加载/空态/失败时关闭钮是初始落点，
                     // 不出现弹层无焦点；剧评到达后自动落首行。
-                    if (AppScope.televisionOf(context))
+                    if (AppScope.tvLayoutOf(context))
                       FocusRing(
                         radius: 999,
                         child: IconButton(

@@ -35,12 +35,31 @@ Future<T> _runFilePicker<T>(Future<T> Function() work) async {
   }
 }
 
-/// TV/无文件管理器设备兜底目录：与本地资源统一 Download/Candy。
-Directory _candyDir() => Platform.isAndroid
-    ? Directory('/storage/emulated/0/Download/Candy')
-    : Directory(
-        '${Platform.environment['HOME'] ?? Directory.systemTemp.path}/Download/Candy',
+/// 兜底目录：TV/安卓与本地资源统一 Download/Candy；
+/// PC 是电脑磁盘没有存储根，落系统下载文件夹下的 Candy
+/// （完整磁盘路径，如 C:\\Users\\...\\Downloads\\Candy）。
+Directory _candyDir() {
+  if (Platform.isAndroid) {
+    return Directory('/storage/emulated/0/Download/Candy');
+  }
+  final home =
+      Platform.environment['USERPROFILE'] ??
+      Platform.environment['HOME'] ??
+      Directory.systemTemp.path;
+  return Directory(
+    '$home${Platform.pathSeparator}Downloads${Platform.pathSeparator}Candy',
       );
+}
+
+/// PC 旧兜底位置（HOME/Download/Candy）：老用户已导出的
+/// 备份在恢复扫描时一并认，不因改路径丢数据。
+Directory? _legacyCandyDir() {
+  if (Platform.isAndroid) return null;
+  final home = Platform.environment['HOME'];
+  if (home == null) return null;
+  final legacy = Directory('$home/Download/Candy');
+  return legacy.path == _candyDir().path ? null : legacy;
+}
 
 /// 本应用经 MediaStore 导出的备份文件名（记在偏好里）：无
 /// 「全部文件访问」时目录扫不到外部文件，但自己导出的能按
@@ -97,12 +116,17 @@ Future<String> _writeBackupFallback(
     return file.path;
   } catch (error) {
     throw AppFailure(
-      tr(
+      Platform.isAndroid
+          ? tr(
         '备份没能写进 Download/Candy：{0}。'
         '请确认存储空间充足；电视上可开启「全部文件访问」后重试，'
         '或改用 WebDAV 同步/换机迁移',
         [mediaError ?? error],
-      ),
+            )
+          : tr('备份没能写进 {0}：{1}。请确认磁盘空间充足，或改用 WebDAV 同步/换机迁移', [
+              _candyDir().path,
+              mediaError ?? error,
+            ]),
     );
   }
 }
@@ -370,7 +394,14 @@ Future<String?> _pickBackupFromCandyDir(
   final dir = _candyDir();
   final candidates = <String, _BackupCandidate>{};
   Object? scanError;
-  for (final folder in [dir, Directory('${dir.path}/modules')]) {
+  for (final folder in [
+    dir,
+    Directory('${dir.path}/modules'),
+    if (_legacyCandyDir() case final legacy?) ...[
+      legacy,
+      Directory('${legacy.path}/modules'),
+    ],
+  ]) {
     try {
       if (!await folder.exists()) continue;
       await for (final entity in folder.list()) {
@@ -420,12 +451,19 @@ Future<String?> _pickBackupFromCandyDir(
   if (files.isEmpty) {
     throw AppFailure(
       scanError == null
+          ? Platform.isAndroid
           ? tr('没找到备份包：先点「导出备份」生成，或把备份 json 放到 Download/Candy 再恢复')
-          : tr(
+                : tr('没找到备份包：先点「导出备份」生成，或把备份 json 放到 {0} 再恢复', [dir.path])
+          : Platform.isAndroid
+          ? tr(
               '读不到 Download/Candy（{0}）：无「全部文件访问」时只能恢复本应用导出的备份；'
               '外部拷入的备份请开启全部文件访问，或改用 WebDAV 同步/换机迁移',
               [scanError],
-            ),
+            )
+          : tr('读不到 {0}（{1}）：请确认文件夹可访问，或改用 WebDAV 同步/换机迁移', [
+              dir.path,
+              scanError,
+            ]),
     );
   }
   final picked = await showDialog<_BackupCandidate>(

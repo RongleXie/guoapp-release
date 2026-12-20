@@ -120,7 +120,8 @@ class _DownloadsPageState extends State<DownloadsPage>
       if (nowIds.isNotEmpty) {
         final neighbor = nowIds[last.$3.clamp(0, nowIds.length - 1)];
         target = switch (last.$1) {
-          'job' => current.selection != null
+          'job' =>
+            current.selection != null
               ? _jobRowNodes[neighbor]
               : _jobNodes[neighbor],
           'poster' => _posterNodes[neighbor],
@@ -129,11 +130,7 @@ class _DownloadsPageState extends State<DownloadsPage>
         if (target != null &&
             focusNodeAttached(target) &&
             target.canRequestFocus) {
-          _lastContent = (
-            last.$1,
-            neighbor,
-            nowIds.indexOf(neighbor),
-          );
+          _lastContent = (last.$1, neighbor, nowIds.indexOf(neighbor));
           revealFocus(target);
           return;
         }
@@ -311,8 +308,9 @@ class _DownloadsPageState extends State<DownloadsPage>
   @override
   Widget build(BuildContext context) {
     // TV 形态走糖葫芦对齐版（301）：合集列表/筛选弹窗/
-    // 批量底栏/更多菜单；手机/PC/pad 保持本页原版式。
-    if (AppScope.formFactorOf(context) == FormFactor.television) {
+    // 批量底栏/更多菜单；PC A 方案照 TV 同走本版（双模
+    // 鼠标/键盘在页内适配）；手机/pad/旧 PC 保持原版式。
+    if (AppScope.tvLayoutOf(context)) {
       return TvDownloadsPage(
         store: widget.store,
         downloads: widget.downloads,
@@ -367,7 +365,11 @@ class _DownloadsPageState extends State<DownloadsPage>
                       ),
                     )
                   else
-                    _page(context, page, page == index ? view : _viewFor(page)),
+                      _page(
+                        context,
+                        page,
+                        page == index ? view : _viewFor(page),
+                      ),
               ],
             )
           : body;
@@ -762,8 +764,7 @@ class _DownloadsPageState extends State<DownloadsPage>
                                   tooltip: MaterialLocalizations.of(
                                     context,
                                   ).backButtonTooltip,
-                                  onPressed: () =>
-                                      Navigator.maybePop(context),
+                                  onPressed: () => Navigator.maybePop(context),
                                   icon: Icon(Icons.adaptive.arrow_back),
                                 )
                               : const BackButton(key: ValueKey('back'))
@@ -966,7 +967,9 @@ class _DownloadsPageState extends State<DownloadsPage>
                 conversion: widget.converter.progressOf(
                   view.pending[index - 1].id,
                 ),
-                selected: view.selection?.contains(view.pending[index - 1].id),
+                  selected: view.selection?.contains(
+                    view.pending[index - 1].id,
+                  ),
                 busy: _busy,
                 onToggle: () => _toggle(view.pending[index - 1].id),
                 onSelect: () =>
@@ -1247,7 +1250,12 @@ class _JobRow extends StatelessWidget {
                 spacing: 16,
                 children: [
                   if (selected case final selected?)
-                    ExcludeFocus(child: Checkbox(value: selected, onChanged: (_) => onToggle())),
+                    ExcludeFocus(
+                      child: Checkbox(
+                        value: selected,
+                        onChanged: (_) => onToggle(),
+                      ),
+                    ),
                   SizedBox(
                     width: 48,
                     height: 72,

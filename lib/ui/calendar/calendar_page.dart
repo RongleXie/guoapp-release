@@ -18,6 +18,7 @@ import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/drama_tile.dart';
 import '../widgets/explicit_zone_focus.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
@@ -274,7 +275,8 @@ class _CalendarPageState extends State<CalendarPage> {
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad;
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
 
   void _focusChanged() {
@@ -1292,7 +1294,7 @@ class _CalendarPageState extends State<CalendarPage> {
               final segment = _zoneState.segment;
               final scroll = segment == null ? null : _segmentScrolls[segment];
               if (scroll == null || !scroll.hasClients) return;
-              final rowHeight = AppScope.of(context).television ? 148.0 : 124.0;
+              final rowHeight = AppScope.tvLayoutOf(context) ? 148.0 : 124.0;
               // 汇总行占首格，行下标 +1 估算滚动位置。
               final target = ((listIndex + 1) * rowHeight).clamp(
                 scroll.position.minScrollExtent,
@@ -1468,8 +1470,13 @@ class _CalendarPageState extends State<CalendarPage> {
   @override
   Widget build(BuildContext context) {
     final form = AppScope.formFactorOf(context);
-    final television = form == FormFactor.television;
-    final inset = television ? televisionInset : V3.pageInset(form);
+    // 版式认 tvLayout；overscan 边距只真 TV，PC 用 TV 页边距。
+    final television = AppScope.tvLayoutOf(context);
+    final inset = form == FormFactor.television
+        ? televisionInset
+        : television
+        ? V3.pageInset(FormFactor.television)
+        : V3.pageInset(form);
     final paged = _swipes(form);
     // 刷新/失败时胶囊与旧列表保留，只在顶部显示刷新指示；
     // 只有首次加载无数据时才进加载/错误/空状态。
@@ -1795,7 +1802,7 @@ class _CalendarPageState extends State<CalendarPage> {
               final entry = entries[index - 1];
               final form = AppScope.formFactorOf(context);
               final remote =
-                  form == FormFactor.pad || form == FormFactor.television;
+                  form == FormFactor.pad || AppScope.tvLayoutOf(context);
               return _CalendarRow(
                 // widget key/行节点/行尾节点同认剧稳定键：
                 // 刷新重排焦点随剧走，不串原下标新剧。
@@ -2020,7 +2027,27 @@ class _CalendarRowState extends State<_CalendarRow> {
     final entry = widget.entry;
     final drama = entry.drama;
     final upcoming = widget.segment == _Segment.upcoming;
-    return Focus(
+    // PC 右键菜单：未上线预约条目不摆播放/详情假入口。
+    final actions = upcoming && entry.metric.isNotEmpty
+        ? const <DramaContextAction>[]
+        : dramaContextActions(
+            context,
+            widget.store,
+            drama,
+            onDetail: () => openPage(
+              context,
+              (_) => DetailPage(store: widget.store, drama: drama),
+            ),
+            onPlay: () => openPage(
+              context,
+              (_) => DetailPage(
+                store: widget.store,
+                drama: drama,
+                autoplay: true,
+              ),
+            ),
+          );
+    Widget row = Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: (_, event) => _onKey(event),
@@ -2028,6 +2055,8 @@ class _CalendarRowState extends State<_CalendarRow> {
         radius: V3.radiusCard,
         child: InkWell(
           focusNode: _rowFocus,
+          // PC hover 提亮不抢键盘焦点。
+          hoverColor: Colors.white.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(V3.radiusCard),
           focusColor: Colors.transparent,
           // 预约榜条目未上线，点击走预约不进详情报错；
@@ -2189,5 +2218,14 @@ class _CalendarRowState extends State<_CalendarRow> {
         ),
       ),
     );
+    if (AppScope.pcTvLayoutOf(context) && actions.isNotEmpty) {
+      row = GestureDetector(
+        behavior: HitTestBehavior.deferToChild,
+        onSecondaryTapDown: (details) =>
+            showDramaContextMenu(context, details.globalPosition, actions),
+        child: row,
+      );
+    }
+    return row;
   }
 }

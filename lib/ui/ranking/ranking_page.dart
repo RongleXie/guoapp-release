@@ -17,6 +17,8 @@ import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/drama_grid.dart';
+import '../widgets/drama_tile.dart';
 import '../widgets/explicit_zone_focus.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
@@ -132,7 +134,8 @@ class _RankingsPageState extends State<RankingsPage> {
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad;
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
 
   void _focusChanged() {
@@ -635,8 +638,25 @@ class _RankingsPageState extends State<RankingsPage> {
     _animatePagerTo(pager, index, page.round().clamp(0, count - 1));
   }
 
-  void _open(Drama drama) =>
-      openPage(context, (_) => DetailPage(store: widget.store, drama: drama));
+  void _open(Drama drama, {bool autoplay = false}) => openPage(
+    context,
+    (_) => DetailPage(store: widget.store, drama: drama, autoplay: autoplay),
+  );
+
+  /// PC 右键菜单动作（预约榜不摆播放/详情假入口，
+  /// 预约走行内预约钮；其余详情/播放/追剧/下载）。
+  List<DramaContextAction> _contextActions(
+    RankingItem item, {
+    required bool upcoming,
+  }) => upcoming
+      ? const []
+      : dramaContextActions(
+          context,
+          widget.store,
+          item.drama,
+          onDetail: () => _open(item.drama),
+          onPlay: () => _open(item.drama, autoplay: true),
+        );
 
   ReservationBook get _book => ReservationBook(
     widget.store.preferences,
@@ -713,7 +733,8 @@ class _RankingsPageState extends State<RankingsPage> {
     return index < 0 ? 0 : index;
   }
 
-  bool get _tv => AppScope.formFactorOf(context) == FormFactor.television;
+  // 版式认 tvLayout：PC A 方案单行胶囊+海报栅格同 TV。
+  bool get _tv => AppScope.tvLayoutOf(context);
 
   /// 当前站源显示名（标题用）：byId 未装载时 name 回退 id，
   /// 那种情况返回空让标题回退「排行榜」。
@@ -1117,7 +1138,9 @@ class _RankingsPageState extends State<RankingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final inset = V3.pageInset(AppScope.formFactorOf(context));
+    final inset = V3.pageInset(
+      _tv ? FormFactor.television : AppScope.formFactorOf(context),
+    );
     // 异步换批/预约/弹窗返回后焦点悬空自救：落回上次落点，
     // 上次落点已被换批拆掉则落返回钮入口，不跳页首乱跑。
     if (_remote) {
@@ -1151,7 +1174,7 @@ class _RankingsPageState extends State<RankingsPage> {
                       tooltip: tr('返回'),
                       focusNode: _pool.node('rank|back'),
                       // TV 从左栏进来要有初始焦点，否则遥控第一下无落点。
-                      autofocus: AppScope.of(context).television,
+                      autofocus: AppScope.tvLayoutOf(context),
                       onTap: () => Navigator.of(context).maybePop(),
                     ),
                     const SizedBox(width: 14),
@@ -1218,7 +1241,7 @@ class _RankingsPageState extends State<RankingsPage> {
         message: error,
         icon: Icons.leaderboard_outlined,
         action: tr('重试'),
-        autofocus: AppScope.of(context).television,
+        autofocus: AppScope.tvLayoutOf(context),
         actionFocusNode: _pool.node(_retryKey),
         onAction: () => unawaited(_load(force: true)),
       );
@@ -1412,7 +1435,7 @@ class _RankingsPageState extends State<RankingsPage> {
           message: error,
           icon: Icons.leaderboard_outlined,
           action: tr('重试'),
-          autofocus: AppScope.of(context).television,
+          autofocus: AppScope.tvLayoutOf(context),
           actionFocusNode: _pool.node('rank|retry|${board.id}'),
           onAction: () => unawaited(_loadBoard(board, force: true)),
         );
@@ -1454,7 +1477,7 @@ class _RankingsPageState extends State<RankingsPage> {
               final upcoming = item.isUpcoming || board.isSubscribe;
               final form = AppScope.formFactorOf(context);
               final remote =
-                  form == FormFactor.pad || form == FormFactor.television;
+                  form == FormFactor.pad || AppScope.tvLayoutOf(context);
               return _RankRow(
                 // widget key/行节点/行尾节点同认剧稳定键：
                 // 刷新重排焦点随剧走，不串原下标新剧。
@@ -1465,7 +1488,7 @@ class _RankingsPageState extends State<RankingsPage> {
                 ),
                 item: item,
                 repository: _repository,
-                television: AppScope.of(context).television,
+                television: AppScope.tvLayoutOf(context),
                 upcoming: upcoming,
                 reserved: upcoming && _book.isReserved(item.drama.id),
                 onTap: () => upcoming
@@ -1481,6 +1504,7 @@ class _RankingsPageState extends State<RankingsPage> {
                 onFollow: upcoming || !remote
                     ? null
                     : () => quickFollow(context, widget.store, item.drama),
+                contextActions: _contextActions(item, upcoming: upcoming),
               );
             },
           );
@@ -1502,7 +1526,10 @@ class _RankingsPageState extends State<RankingsPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final avail = constraints.maxWidth - inset * 2;
-        final cols = (avail / 195).round().clamp(3, 12);
+        // PC 列数按内容宽断点；真 TV 保持目标卡宽口径。
+        final cols = AppScope.pcTvLayoutOf(context)
+            ? pcTvGridColumns(avail)
+            : (avail / 195).round().clamp(3, 12);
         const spacing = 16.0;
         const runSpacing = 18.0;
         final cardWidth = (avail - (cols - 1) * spacing) / cols;
@@ -1553,6 +1580,7 @@ class _RankingsPageState extends State<RankingsPage> {
               onFollow: upcoming
                   ? null
                   : () => quickFollow(context, widget.store, item.drama),
+              contextActions: _contextActions(item, upcoming: upcoming),
             );
           },
         );
@@ -1591,9 +1619,9 @@ class _BoardChipRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final television = AppScope.of(context).television;
+    final television = AppScope.tvLayoutOf(context);
     final form = AppScope.formFactorOf(context);
-    final remote = form == FormFactor.television || form == FormFactor.pad;
+    final remote = television || form == FormFactor.pad;
     return SizedBox(
       height: (television ? V3.chipRowHeightTv : V3.chipRowHeight) + 12,
       child: CapsuleScrollRow(
@@ -1782,8 +1810,10 @@ class _RankRow extends StatefulWidget {
     this.onReserve,
     this.followed,
     this.onFollow,
+    this.contextActions = const [],
   });
   final RankingItem item;
+  final List<DramaContextAction> contextActions;
 
   /// 段表登记节点（页面节点池持有，行重建/换批不丢落点）。
   final FocusNode? rowFocusNode;
@@ -1859,7 +1889,7 @@ class _RankRowState extends State<_RankRow> {
     // 集数角标只显可信集数（displayEpisodes 滤掉 1000 这类
     // 占位值），预约榜未上线无集数不显，宁缺勿假。
     final episodes = drama.episodeLabel;
-    return Focus(
+    Widget row = Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: (_, event) => _onKey(event),
@@ -1868,6 +1898,8 @@ class _RankRowState extends State<_RankRow> {
         child: InkWell(
           focusNode: _rowFocus,
           onTap: widget.onTap,
+          // PC hover 提亮不抢键盘焦点。
+          hoverColor: Colors.white.withValues(alpha: 0.06),
           borderRadius: BorderRadius.circular(V3.radiusCard),
           focusColor: Colors.transparent,
           child: Padding(
@@ -2036,8 +2068,23 @@ class _RankRowState extends State<_RankRow> {
         ),
       ),
     );
+    return _contextMenuWrap(context, widget.contextActions, row);
   }
 }
+
+/// PC 右键菜单包装（仅 pcTvLayout 且有真实动作时）。
+Widget _contextMenuWrap(
+  BuildContext context,
+  List<DramaContextAction> actions,
+  Widget child,
+) => AppScope.pcTvLayoutOf(context) && actions.isNotEmpty
+    ? GestureDetector(
+        behavior: HitTestBehavior.deferToChild,
+        onSecondaryTapDown: (details) =>
+            showDramaContextMenu(context, details.globalPosition, actions),
+        child: child,
+      )
+    : child;
 
 /// TV 栅格海报卡（照糖葫芦版式自写）：TOP1 红/TOP2 橙/
 /// TOP3 蓝/#4… 角标、集数徽标（可信集数才显）、标题下
@@ -2058,7 +2105,9 @@ class _RankCard extends StatefulWidget {
     this.onReserve,
     this.followed,
     this.onFollow,
+    this.contextActions = const [],
   });
+  final List<DramaContextAction> contextActions;
   final FocusNode cardFocusNode;
   final FocusNode trailingFocusNode;
   final RankingItem item;
@@ -2077,6 +2126,7 @@ class _RankCard extends StatefulWidget {
 class _RankCardState extends State<_RankCard> {
   bool _cardFocused = false;
   bool _trailingFocused = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -2084,22 +2134,33 @@ class _RankCardState extends State<_RankCard> {
     final drama = item.drama;
     final metric = _rankingMetricText(item, television: true);
     final episodes = drama.episodeLabel;
-    final capsuleVisible = _cardFocused || _trailingFocused;
+    // PC hover 显追剧胶囊+提亮，不抢键盘焦点。
+    final capsuleVisible =
+        _cardFocused ||
+        _trailingFocused ||
+        (AppScope.pcTvLayoutOf(context) && _hovered);
     final (badgeText, badgeColor) = switch (item.rank) {
       1 => ('TOP 1', const Color(0xFFE60023)),
       2 => ('TOP 2', const Color(0xFFFF9500)),
       3 => ('TOP 3', const Color(0xFF0096E6)),
       _ => ('#${item.rank}', Colors.black54),
     };
-    return Semantics(
-      label: drama.title,
-      child: FocusRing(
-        radius: V3.radiusPoster,
-        child: InkWell(
-          focusNode: widget.cardFocusNode,
-          onTap: widget.onTap,
-          borderRadius: BorderRadius.circular(V3.radiusPoster),
-          focusColor: Colors.transparent,
+    return _contextMenuWrap(
+      context,
+      widget.contextActions,
+      Semantics(
+        label: drama.title,
+        child: FocusRing(
+          radius: V3.radiusPoster,
+          child: InkWell(
+            focusNode: widget.cardFocusNode,
+            onTap: widget.onTap,
+            hoverColor: Colors.white.withValues(alpha: 0.06),
+            onHover: (hovered) {
+              if (_hovered != hovered) setState(() => _hovered = hovered);
+            },
+            borderRadius: BorderRadius.circular(V3.radiusPoster),
+            focusColor: Colors.transparent,
           onFocusChange: (focused) {
             if (_cardFocused != focused) {
               setState(() => _cardFocused = focused);
@@ -2262,6 +2323,7 @@ class _RankCardState extends State<_RankCard> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

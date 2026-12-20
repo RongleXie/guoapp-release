@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../../app_language.dart';
+import '../../desktop_player_bindings.dart';
 import '../../drama_skip_range.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
+import '../../picture_in_picture.dart';
 import '../../playback_session.dart';
+import '../../wide_window.dart';
 import '../app_scope.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
@@ -24,10 +28,12 @@ import 'fade_presence.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'playback_state_badge.dart';
+import 'player_input.dart';
 import 'player_status.dart';
 import 'player_surface.dart';
 import 'player_video.dart';
 import 'skip_settings.dart';
+import 'window_fullscreen.dart';
 
 /// 菜单初始焦点：当前值不在档位表（自定义倍速/音量）时
 /// 落数值最近的档位下标。
@@ -154,12 +160,27 @@ class TelevisionPlayerPage extends StatefulWidget {
     super.key,
     required this.handle,
     this.onMiniWindow,
+    this.pcMode = false,
+    this.pcFullscreen = false,
+    this.onPcFullscreenChanged,
   });
   final PlaybackHandle handle;
 
   /// 小窗（PiP）入口：playback_page 持有 PictureInPicture，
   /// 可用时传入；不支持的设备传 null、不摆假钮。
   final VoidCallback? onMiniWindow;
+
+  /// PC A 方案（window+pcTvLayout）：版式骨架与 TV 完全同族，
+  /// 输入层换 PC 双模（鼠标移动显播控/单击显隐/双击全屏或
+  /// 中间暂停/滚轮音量或滚动面板/右键菜单/空格暂停/F 全屏/
+  /// M 静音/Esc 分层/方向键段表/焦点白边键盘显鼠标隐）。
+  /// 遥控专属逻辑（六键/菜单键落下一集/overscan 边距）只在
+  /// pcMode=false 时生效，TV 行为零改动。
+  final bool pcMode;
+
+  /// PC 入页即全屏（startFullscreen）时的初始全屏态。
+  final bool pcFullscreen;
+  final ValueChanged<bool>? onPcFullscreenChanged;
 
   @override
   State<TelevisionPlayerPage> createState() => _TelevisionPlayerPageState();
@@ -254,6 +275,41 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Duration _seekFrom = Duration.zero;
   int _seekOffset = 0;
   bool _seekShown = false;
+  // PC 双模状态（pcMode=false 时全程不参与，TV 零回归）。
+  late bool _pcFullscreen = widget.pcFullscreen;
+  bool _pcKeyboardFocus = true;
+  bool _pcOverPanel = false;
+  bool _pcOverCard = false;
+  bool _pcProgressHover = false;
+  bool _pcContextMenuOpen = false;
+  Offset? _pcDoubleTapAt;
+  int? _pcSecondaryPointer;
+  Offset? _pcSecondaryDown;
+  late final _pcInputs = PlayerInputController(
+    session: () => _session,
+    scope: PlayerInputScope.video,
+    onFullscreen: _togglePcFullscreen,
+    onHint: _sayNotice,
+    forceDesktop: true,
+  );
+
+  bool get _pc => widget.pcMode;
+
+  /// PC 窗口边距按窗口宽钳制（小窗不吃 TV overscan 58），
+  /// TV 保持 televisionInset 不变。
+  double get _inset {
+    if (!_pc) return televisionInset;
+    final width = MediaQuery.sizeOf(context).width;
+    return width < 760
+        ? 16
+        : width < 1100
+        ? 28
+        : 40;
+  }
+
+  /// 焦点白边：TV 恒显；PC 键盘操作时显、鼠标操作时隐
+  /// （hover 另有微亮高亮，不抢键盘焦点）。
+  bool get _focusRingVisible => !_pc || _pcKeyboardFocus;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -277,6 +333,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   @override
   void didUpdateWidget(TelevisionPlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.pcFullscreen != oldWidget.pcFullscreen &&
+        widget.pcFullscreen != _pcFullscreen) {
+      _pcFullscreen = widget.pcFullscreen;
+    }
     if (!identical(oldWidget.handle.session, _session)) {
       oldWidget.handle.session.removeListener(_changed);
       oldWidget.handle.session.skipNotice.removeListener(_onSkipNotice);
@@ -362,6 +422,18 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_pc && _pcFullscreen) {
+      // 退页不留窗口全屏（小窗中退页由 playback_page 还原，
+      // 此处只在非小窗时退出，避免与迷你贴边还原打架）。
+      if (!PictureInPicture.instance.window) {
+        unawaited(
+          WideWindow.instance.transition(
+            () => setWindowFullScreen(false, waitForTransition: true),
+          ),
+        );
+      }
+      widget.onPcFullscreenChanged?.call(false);
+    }
     _session.removeListener(_changed);
     _session.skipNotice.removeListener(_onSkipNotice);
     EpisodeOrder.reversed.removeListener(_orderChanged);
@@ -456,20 +528,25 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     });
   }
 
-  void _scheduleHide() {
+  void _scheduleHide({Duration? delay}) {
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 8), () {
-      if (!mounted ||
-          !_visible ||
-          _menu != null ||
-          _settings ||
-          _panel ||
-          !_session.player.state.playing ||
-          _session.error != null) {
-        return;
-      }
-      _hide();
-    });
+    // PC 鼠标静止隐播控（2.5 秒）；TV 遥控 8 秒不变。
+    _hideTimer = Timer(
+      delay ?? Duration(seconds: _pc ? 2 : 8, milliseconds: _pc ? 500 : 0),
+      () {
+        if (!mounted ||
+            !_visible ||
+            _menu != null ||
+            _settings ||
+            _panel ||
+            _pcContextMenuOpen ||
+            !_session.player.state.playing ||
+            _session.error != null) {
+          return;
+        }
+        _hide();
+      },
+    );
   }
 
   void _hide() {
@@ -485,8 +562,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     });
   }
 
-  void _reveal({bool force = false, bool landingNext = false}) {
+  void _reveal({
+    bool force = false,
+    bool landingNext = false,
+    bool focus = true,
+  }) {
     if (_visible && !force) {
+      if (!focus) return _scheduleHide();
       if (landingNext && _menu == null && !_settings && !_panel) {
         // 菜单键定版：呼菜单不暂停、焦点落下一集再左右移；
         // 末集下一集禁用落播放钮。
@@ -500,11 +582,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       return _scheduleHide();
     }
     setState(() => _visible = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _visible && _menu == null && !_settings && !_panel) {
-        (landingNext && _enabled(_next) ? _next : _play).requestFocus();
-      }
-    });
+    if (focus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _visible && _menu == null && !_settings && !_panel) {
+          (landingNext && _enabled(_next) ? _next : _play).requestFocus();
+        }
+      });
+    }
     _scheduleHide();
   }
 
@@ -524,6 +608,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       return;
     }
     final node = FocusManager.instance.primaryFocus;
+    if (_pc && !_pcKeyboardFocus) {
+      // 鼠标显播控不抢焦点：焦点只兜底回画面主体保证键盘
+      // 入口不断，白边保持隐藏，方向键按下再走段表。
+      if (node == null || node is FocusScopeNode) _surface.requestFocus();
+      return;
+    }
     if (node == null || node is FocusScopeNode || node == _surface) {
       final last = _lastFocus;
       if (last != null &&
@@ -609,7 +699,226 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (_menu != null) return _closeMenu();
     if (_panel) return _closePanel();
     if (_settings) return _closeSettings();
+    if (_pc) {
+      // PC 双击：中间暂停/继续，其余区域进/出全屏
+      // （单击只显隐播控不暂停，定版不变）。
+      final at = _pcDoubleTapAt;
+      final width = MediaQuery.sizeOf(context).width;
+      if (at != null && at.dx > width / 3 && at.dx < width * 2 / 3) {
+        _togglePause();
+      } else {
+        _togglePcFullscreen();
+      }
+      return;
+    }
     _togglePause();
+  }
+
+  // ---- PC 双模（pcMode 专属，TV 不走这里） ----
+
+  void _setPcFullscreen(bool value) {
+    if (!_pc || _pcFullscreen == value) return;
+    setState(() => _pcFullscreen = value);
+    widget.onPcFullscreenChanged?.call(value);
+    unawaited(
+      WideWindow.instance.transition(
+        () => setWindowFullScreen(value, waitForTransition: true),
+      ),
+    );
+    _reveal(focus: _pcKeyboardFocus);
+  }
+
+  void _togglePcFullscreen() => _setPcFullscreen(!_pcFullscreen);
+
+  /// 鼠标移动显播控、静止隐：移动不抢键盘焦点、白边隐藏；
+  /// 面板/设置卡/子菜单/右键菜单开着时只续计时不藏层。
+  void _pcHover(PointerHoverEvent event) {
+    if (!_pc || _session.error != null) return;
+    if (_pcKeyboardFocus) {
+      setState(() => _pcKeyboardFocus = false);
+    }
+    if (!_visible) {
+      setState(() => _visible = true);
+      final node = FocusManager.instance.primaryFocus;
+      if (node == null || node is FocusScopeNode) _surface.requestFocus();
+    }
+    _scheduleHide();
+  }
+
+  void _pcExit() {
+    if (!_pc) return;
+    // 移出窗口尽快隐播控（面板开着时 _scheduleHide 守卫不藏）。
+    _scheduleHide(delay: const Duration(milliseconds: 300));
+  }
+
+  /// 滚轮：面板/设置卡上滚动面板，其余按桌面键位绑定
+  /// （默认音量，可自定义，与旧 PC 面同口径）。
+  void _pcWheel(PointerSignalEvent event) {
+    if (!_pc || event is! PointerScrollEvent || event.scrollDelta.dy == 0) {
+      return;
+    }
+    final down = event.scrollDelta.dy > 0;
+    if (_panel && _pcOverPanel) {
+      // 面板是游标分页（非滚动列表）：滚轮逐行移游标，
+      // 可见行随游标滚动，与方向键上下同口径。
+      final size = _groupEnd - _groupStart;
+      if (size <= 0) return;
+      final offset = (_offsetOf(_panelIndex) + (down ? 2 : -2))
+          .clamp(0, size - 1)
+          .toInt();
+      setState(() {
+        _panelZone = 0;
+        _panelIndex = _indexAt(offset);
+      });
+      return;
+    }
+    if ((_settings || _menu != null) && _pcOverCard) {
+      final controller = _menu != null ? _menuScroll : _settingsScroll;
+      if (controller.hasClients) {
+        final position = controller.position;
+        controller.jumpTo(
+          (position.pixels + event.scrollDelta.dy).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          ),
+        );
+      }
+      return;
+    }
+    if (_panel || _settings || _menu != null) return;
+    _pcInputs.wheel(event, context);
+    _reveal(focus: false);
+  }
+
+  void _pcPointerDown(PointerDownEvent event) {
+    if (!_pc) return;
+    if (event.buttons == kSecondaryMouseButton) {
+      _pcSecondaryPointer = event.pointer;
+      _pcSecondaryDown = event.position;
+      return;
+    }
+    // 中键/侧键走桌面键位绑定（默认未绑）；面板开着不触发。
+    if (_panel || _settings || _menu != null) return;
+    _pcInputs.pointerDown(event, context);
+  }
+
+  void _pcPointerUp(PointerUpEvent event) {
+    if (!_pc || event.pointer != _pcSecondaryPointer) return;
+    final down = _pcSecondaryDown;
+    _pcSecondaryPointer = null;
+    _pcSecondaryDown = null;
+    if (down == null || (event.position - down).distance > kTouchSlop) {
+      return;
+    }
+    unawaited(_showPcContextMenu(event.position));
+  }
+
+  void _pcPointerCancel(PointerCancelEvent event) {
+    if (event.pointer == _pcSecondaryPointer) {
+      _pcSecondaryPointer = null;
+      _pcSecondaryDown = null;
+    }
+  }
+
+  /// 右键菜单：复用已有动作（暂停/上下集/倍速/清晰度/选集/
+  /// 弹幕/听剧/小窗/静音/全屏），不新造功能。面板开着时
+  /// 右键先关层，与单击面板外同口径。
+  PopupMenuItem<String> _pcMenuItem(
+    String value,
+    String label, {
+    bool enabled = true,
+  }) => PopupMenuItem(
+    value: value,
+    enabled: enabled,
+    height: 40,
+    child: Text(label, style: const TextStyle(fontSize: 15)),
+  );
+
+  Future<void> _showPcContextMenu(Offset position) async {
+    if (!_pc || _pcContextMenuOpen || _session.error != null) return;
+    if (_menu != null) return _closeMenu();
+    if (_panel) return _closePanel();
+    if (_settings) return _closeSettings();
+    _reveal(focus: false);
+    _hideTimer?.cancel();
+    _pcContextMenuOpen = true;
+    final size = MediaQuery.sizeOf(context);
+    // 菜单项多：锚点钳进屏内并限高滚动，右键点在下半屏
+    // 时末项（全屏）不能落到屏外点不到。
+    final menuHeight = math.min(460.0, math.max(240.0, size.height - 24));
+    final anchor = Offset(
+      position.dx.clamp(12.0, math.max(12.0, size.width - 292)),
+      position.dy.clamp(12.0, math.max(12.0, size.height - menuHeight - 12)),
+    );
+    String? picked;
+    try {
+      picked = await showMenu<String>(
+        context: context,
+        constraints: BoxConstraints(maxWidth: 280, maxHeight: menuHeight),
+        position: RelativeRect.fromRect(
+          Rect.fromPoints(anchor, anchor),
+          Offset.zero & size,
+        ),
+        items: [
+          _pcMenuItem('toggle', _session.paused ? tr('播放') : tr('暂停')),
+          _pcMenuItem('previous', tr('上一集'), enabled: _session.hasPrevious),
+          _pcMenuItem('next', tr('下一集'), enabled: _session.hasNextOrSeason),
+          const PopupMenuDivider(height: 9),
+          _pcMenuItem('speed', tr('倍速'), enabled: _session.ready),
+          _pcMenuItem(
+            'quality',
+            tr('清晰度'),
+            enabled: _session.ready && !_session.local,
+          ),
+          _pcMenuItem(
+            'episodes',
+            tr('选集'),
+            enabled: _session.detail.episodes.isNotEmpty,
+          ),
+          _pcMenuItem('danmaku', tr('弹幕开关')),
+          _pcMenuItem('listen', tr('听剧')),
+          const PopupMenuDivider(height: 9),
+          _pcMenuItem(
+            'mute',
+            _session.player.state.volume == 0 ? tr('取消静音') : tr('静音'),
+          ),
+          if (widget.onMiniWindow != null) _pcMenuItem('mini', tr('小窗播放')),
+          _pcMenuItem('fullscreen', _pcFullscreen ? tr('退出全屏') : tr('全屏')),
+        ],
+      );
+    } finally {
+      _pcContextMenuOpen = false;
+    }
+    if (!mounted || picked == null) {
+      if (mounted) _scheduleHide();
+      return;
+    }
+    switch (picked) {
+      case 'toggle':
+        _togglePause();
+      case 'previous':
+        _episode(-1);
+      case 'next':
+        _episode(1);
+      case 'speed':
+        _openMenu(_Menu.speed, origin: _speedButton);
+      case 'quality':
+        _openMenu(_Menu.quality, origin: _qualityButton);
+      case 'episodes':
+        _openPanel();
+      case 'danmaku':
+        _toggleDanmaku();
+        _scheduleHide();
+      case 'listen':
+        _toggleListen();
+      case 'mute':
+        _pcInputs.invoke(PlayerInputAction.mute);
+        _scheduleHide();
+      case 'mini':
+        widget.onMiniWindow?.call();
+      case 'fullscreen':
+        _togglePcFullscreen();
+    }
   }
 
   Duration? _seekFraction(double dx, double width) {
@@ -954,6 +1263,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 打开播放设置卡：落记忆行，记忆行不可见/禁用钳制首个
   /// 启用行（见 tvPlaybackSettingFocusIndex）。
   void _openSettings() {
+    _pcOverCard = false;
     _hideTimer?.cancel();
     setState(() {
       _settings = true;
@@ -973,6 +1283,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   /// 关设置卡回底栏：还焦播放设置钮并恢复自动藏计时。
   void _closeSettings() {
+    _pcOverCard = false;
     if (!_settings && _menu == null) return;
     setState(() {
       _settings = false;
@@ -1399,6 +1710,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   void _openPanel() {
+    _pcOverPanel = false;
     final episodes = _session.detail.episodes;
     if (episodes.isEmpty) return;
     _hideTimer?.cancel();
@@ -1442,6 +1754,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   /// 关闭面板并还焦：默认回「选集」按钮，选集播放后回播放键。
   void _closePanel({FocusNode? target}) {
+    _pcOverPanel = false;
     if (!_panel) return;
     setState(() {
       _panel = false;
@@ -1817,10 +2130,110 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return KeyEventResult.handled;
   }
 
+  /// PC 键盘层：空格暂停（面板/菜单/设置开着时空格=确认，
+  /// 与 TV 同口径）、F 全屏、M 静音及其余桌面键位绑定
+  /// （可自定义，与旧 PC 面同表）；方向键走 TV 段表
+  /// （播控显移焦、隐左右快进快退）、回车=确认、Esc 先关
+  /// 面板/退全屏再退页。返回 null 表示交回 TV 段表逻辑。
+  KeyEventResult? _pcKey(KeyEvent event) {
+    final key = event.logicalKey;
+    final down = event is KeyDownEvent;
+    final keyboard = HardwareKeyboard.instance;
+    final modified =
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed;
+    if (down && !_pcKeyboardFocus) {
+      setState(() => _pcKeyboardFocus = true);
+    }
+    final layered = _menu != null || _panel || _settings;
+    if (key == LogicalKeyboardKey.escape &&
+        !modified &&
+        !keyboard.isShiftPressed) {
+      if (layered) return null; // 交面板/菜单/设置卡逐层关
+      if (down) {
+        if (_pcFullscreen) {
+          _setPcFullscreen(false);
+        } else {
+          _exitPage();
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (_arrows.contains(key)) {
+      // Ctrl/Alt/Win+方向键不抢（老板键/系统快捷键不冲突）。
+      return modified ? KeyEventResult.ignored : null;
+    }
+    if (key == LogicalKeyboardKey.space && !layered && !modified) {
+      // 用户把空格自定义给别的功能时尊重自定义，否则空格暂停
+      // （焦点停在底栏钮上也暂停，不激活该钮，PC 习惯）。
+      final action = _pcInputs.bindings.resolveKey(
+        event,
+        PlayerInputScope.video,
+      );
+      if (down) {
+        if (action != null &&
+            action != PlayerInputAction.playPause &&
+            _pcInputs.bindings.isCustomized(action)) {
+          _pcInputs.invoke(action);
+        } else {
+          _togglePause();
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    final reserved = {
+      LogicalKeyboardKey.enter,
+      LogicalKeyboardKey.numpadEnter,
+      LogicalKeyboardKey.select,
+      LogicalKeyboardKey.gameButtonA,
+      LogicalKeyboardKey.space,
+      LogicalKeyboardKey.contextMenu,
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.mediaPlayPause,
+      LogicalKeyboardKey.mediaPlay,
+      LogicalKeyboardKey.mediaPause,
+      LogicalKeyboardKey.mediaTrackNext,
+      LogicalKeyboardKey.mediaTrackPrevious,
+      LogicalKeyboardKey.mediaFastForward,
+      LogicalKeyboardKey.mediaRewind,
+    };
+    if (reserved.contains(key)) return null;
+    final action = _pcInputs.bindings.resolveKey(event, PlayerInputScope.video);
+    if (action == null) return null;
+    final repeat =
+        action.repeats ||
+        action == PlayerInputAction.seekForward ||
+        action == PlayerInputAction.seekBackward;
+    if (down || repeat && event is KeyRepeatEvent) {
+      switch (action) {
+        case PlayerInputAction.playPause:
+          _togglePause();
+        case PlayerInputAction.nextEpisode:
+          _episode(1);
+        case PlayerInputAction.previousEpisode:
+          _episode(-1);
+        case PlayerInputAction.fullscreen:
+          _togglePcFullscreen();
+        case PlayerInputAction.danmakuToggle:
+          _toggleDanmaku();
+          if (_visible) _scheduleHide();
+        default:
+          _pcInputs.invoke(action);
+          if (_visible) _scheduleHide();
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
   KeyEventResult _key(FocusNode _, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final down = event is KeyDownEvent;
+    if (_pc) {
+      final result = _pcKey(event);
+      if (result != null) return result;
+    }
     // 方向 repeat 连续移焦与面板/菜单/设置卡一致；确认
     // repeat 防抖在下面单独拦，不受影响。
     if (_session.error != null) {
@@ -2072,13 +2485,99 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         listenable: _session,
         builder: (context, _) {
           final failed = _session.error != null;
+          final body = Stack(
+            fit: StackFit.expand,
+            children: [
+              PlayerVideo(
+                key: ValueKey(_session.player),
+                handle: widget.handle,
+                player: _session.player,
+                fit: _session.videoFit,
+              ),
+              DanmakuOverlay(
+                controller: _session.danmaku,
+                video: _session.videoSize,
+                fit: _session.videoFit,
+                style: _session.danmakuStyle,
+              ),
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: failed ? null : _tapSurface,
+                  onDoubleTapDown: _pc
+                      ? (details) => _pcDoubleTapAt = details.localPosition
+                      : null,
+                  onDoubleTap: failed ? null : _doubleTapSurface,
+                ),
+              ),
+              FadePresence(
+                child: !_visible && _seekShown
+                    ? const _Shade(top: false)
+                    : null,
+              ),
+              FadePresence(
+                child: !_visible && _seekShown
+                    ? ValueListenableBuilder<Duration?>(
+                        valueListenable: _seekTarget,
+                        builder: (context, _, _) => _bubble(),
+                      )
+                    : null,
+              ),
+              FadePresence(child: _notice.isNotEmpty ? _noticeBubble() : null),
+              if (!_visible && _seekShown)
+                _progress(bottom: 27, focusable: false),
+              ExcludeFocus(
+                excluding: !_visible || failed,
+                child: Visibility(
+                  visible: _visible,
+                  maintainState: true,
+                  child: _controls(context),
+                ),
+              ),
+              // 加载/卡住层在播控之上：换线路按钮浮现即
+              // autofocus，遥控确认键直接可达（见 _key 守卫）。
+              FadePresence(
+                duration: Motion.medium,
+                child: _session.loading
+                    ? PlaybackLoading(session: _session)
+                    : null,
+              ),
+              FadePresence(
+                duration: Motion.medium,
+                child: _session.ready && _session.stalled
+                    ? Center(child: PlaybackStalled(session: _session))
+                    : null,
+              ),
+              if (_panel && !failed) _episodePanel(),
+              if (_session.saveWarning case final warning?)
+                _saveWarning(warning),
+              if (_session.error case final error?)
+                PlaybackFailure(
+                  session: _session,
+                  error: error,
+                  retryFocus: _retry,
+                ),
+            ],
+          );
           return PopScope(
             // 无浮层直接退（控制条显着也退，301 定版）；
             // 子菜单/选集面板/设置卡开着先关层再退。
+            // PC 全屏时先退全屏再退页（Esc 同口径）。
             canPop:
-                _exiting || failed || (_menu == null && !_settings && !_panel),
+                _exiting ||
+                (failed || (_menu == null && !_settings && !_panel)) &&
+                    !(_pc && _pcFullscreen),
             onPopInvokedWithResult: (didPop, _) {
-              if (!didPop) _back();
+              if (didPop) return;
+              if (_pc &&
+                  _pcFullscreen &&
+                  _menu == null &&
+                  !_settings &&
+                  !_panel) {
+                _setPcFullscreen(false);
+              } else {
+                _back();
+              }
             },
             child: Focus(
               focusNode: _surface,
@@ -2086,79 +2585,28 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               onKeyEvent: _key,
               child: Scaffold(
                 backgroundColor: Colors.black,
-                body: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    PlayerVideo(
-                      key: ValueKey(_session.player),
-                      handle: widget.handle,
-                      player: _session.player,
-                      fit: _session.videoFit,
-                    ),
-                    DanmakuOverlay(
-                      controller: _session.danmaku,
-                      video: _session.videoSize,
-                      fit: _session.videoFit,
-                      style: _session.danmakuStyle,
-                    ),
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: failed ? null : _tapSurface,
-                        onDoubleTap: failed ? null : _doubleTapSurface,
-                      ),
-                    ),
-                    FadePresence(
-                      child: !_visible && _seekShown
-                          ? const _Shade(top: false)
-                          : null,
-                    ),
-                    FadePresence(
-                      child: !_visible && _seekShown
-                          ? ValueListenableBuilder<Duration?>(
-                              valueListenable: _seekTarget,
-                              builder: (context, _, _) => _bubble(),
-                            )
-                          : null,
-                    ),
-                    FadePresence(
-                      child: _notice.isNotEmpty ? _noticeBubble() : null,
-                    ),
-                    if (!_visible && _seekShown)
-                      _progress(bottom: 27, focusable: false),
-                    ExcludeFocus(
-                      excluding: !_visible || failed,
-                      child: Visibility(
-                        visible: _visible,
-                        maintainState: true,
-                        child: _controls(context),
-                      ),
-                    ),
-                    // 加载/卡住层在播控之上：换线路按钮浮现即
-                    // autofocus，遥控确认键直接可达（见 _key 守卫）。
-                    FadePresence(
-                      duration: Motion.medium,
-                      child: _session.loading
-                          ? PlaybackLoading(session: _session)
-                          : null,
-                    ),
-                    FadePresence(
-                      duration: Motion.medium,
-                      child: _session.ready && _session.stalled
-                          ? Center(child: PlaybackStalled(session: _session))
-                          : null,
-                    ),
-                    if (_panel && !failed) _episodePanel(),
-                    if (_session.saveWarning case final warning?)
-                      _saveWarning(warning),
-                    if (_session.error case final error?)
-                      PlaybackFailure(
-                        session: _session,
-                        error: error,
-                        retryFocus: _retry,
-                      ),
-                  ],
-                ),
+                body: _pc
+                    ? MouseRegion(
+                        onHover: _pcHover,
+                        onExit: (_) => _pcExit(),
+                        cursor:
+                            !_visible &&
+                                !_panel &&
+                                !_settings &&
+                                _menu == null &&
+                                !failed
+                            ? SystemMouseCursors.none
+                            : MouseCursor.defer,
+                        child: Listener(
+                          behavior: HitTestBehavior.translucent,
+                          onPointerSignal: _pcWheel,
+                          onPointerDown: _pcPointerDown,
+                          onPointerUp: _pcPointerUp,
+                          onPointerCancel: _pcPointerCancel,
+                          child: body,
+                        ),
+                      )
+                    : body,
               ),
             ),
           );
@@ -2202,8 +2650,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         // 顶栏：返回 + 剧名 · 第X集，右上投屏（网速/时钟
         // 偏好开时排在投屏左侧，不删功能）。
         Positioned(
-          left: televisionInset,
-          right: televisionInset,
+          left: _inset,
+          right: _inset,
           top: short ? 12 : 24,
           child: Row(
             spacing: 16,
@@ -2245,7 +2693,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         ),
         // 右侧弹幕钮：红「弹」开关 + 弹幕设置（调参图标）。
         Positioned(
-          right: televisionInset,
+          right: _inset,
           top: size.height * (short ? .3 : .34),
           child: Container(
             padding: const EdgeInsets.all(4),
@@ -2308,80 +2756,93 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         // 不支持的设备不摆钮。设置钮开播放设置卡（片头尾/比例/音量/
         // 定时等图外功能安放处）。
         Positioned(
-          left: televisionInset,
-          right: televisionInset,
+          left: _inset,
+          right: _inset,
           bottom: short ? 52 : 62,
           height: 52,
-          child: Row(
-            children: [
-              _pill(
-                _speedButton,
-                _speedText,
-                tr('倍速'),
-                () => _openMenu(_Menu.speed, origin: _speedButton),
-              ),
-              const SizedBox(width: 12),
-              _pill(
-                _qualityButton,
-                _session.actualQuality > 0
-                    ? '${_session.actualQuality}P'
-                    : _session.qualityLabel,
-                tr('清晰度'),
-                () => _openMenu(_Menu.quality, origin: _qualityButton),
-              ),
-              const SizedBox(width: 12),
-              _round(
-                _danmakuButton,
-                Icons.chat_bubble_outline_rounded,
-                tr('弹幕开关'),
-                _toggleDanmaku,
-                size: 48,
-                color: danmakuOn ? const Color(0xFFE5484D) : null,
-              ),
-              const Spacer(),
-              _pill(_episodesButton, tr('选集'), tr('选集'), _openPanel),
-              const SizedBox(width: 12),
-              _round(
-                _listenButton,
-                Icons.headphones_rounded,
-                tr('听剧'),
-                _toggleListen,
-                size: 48,
-                color: _session.listenOnly ? V3.switchOn : null,
-              ),
-              if (widget.onMiniWindow case final mini?) ...[
-                const SizedBox(width: 12),
-                _round(
-                  _miniButton,
-                  Icons.picture_in_picture_alt_rounded,
-                  tr('小窗播放'),
-                  mini,
-                  size: 48,
+          // PC 窗口可任意缩放：底栏整行等比缩进窄窗，
+          // 功能钮一个不少；TV 宽度恒够不缩放。
+          child: LayoutBuilder(
+            builder: (context, constraints) => FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.center,
+              child: SizedBox(
+                width: _pc
+                    ? math.max(constraints.maxWidth, 640)
+                    : constraints.maxWidth,
+                child: Row(
+                  children: [
+                    _pill(
+                      _speedButton,
+                      _speedText,
+                      tr('倍速'),
+                      () => _openMenu(_Menu.speed, origin: _speedButton),
+                    ),
+                    const SizedBox(width: 12),
+                    _pill(
+                      _qualityButton,
+                      _session.actualQuality > 0
+                          ? '${_session.actualQuality}P'
+                          : _session.qualityLabel,
+                      tr('清晰度'),
+                      () => _openMenu(_Menu.quality, origin: _qualityButton),
+                    ),
+                    const SizedBox(width: 12),
+                    _round(
+                      _danmakuButton,
+                      Icons.chat_bubble_outline_rounded,
+                      tr('弹幕开关'),
+                      _toggleDanmaku,
+                      size: 48,
+                      color: danmakuOn ? const Color(0xFFE5484D) : null,
+                    ),
+                    const Spacer(),
+                    _pill(_episodesButton, tr('选集'), tr('选集'), _openPanel),
+                    const SizedBox(width: 12),
+                    _round(
+                      _listenButton,
+                      Icons.headphones_rounded,
+                      tr('听剧'),
+                      _toggleListen,
+                      size: 48,
+                      color: _session.listenOnly ? V3.switchOn : null,
+                    ),
+                    if (widget.onMiniWindow case final mini?) ...[
+                      const SizedBox(width: 12),
+                      _round(
+                        _miniButton,
+                        Icons.picture_in_picture_alt_rounded,
+                        tr('小窗播放'),
+                        mini,
+                        size: 48,
+                      ),
+                    ],
+                    const SizedBox(width: 12),
+                    _round(
+                      _settingsButton,
+                      Icons.settings_rounded,
+                      tr('播放设置'),
+                      () => _settings ? _closeSettings() : _openSettings(),
+                      size: 48,
+                    ),
+                    const SizedBox(width: 12),
+                    // 名实一致：TV 画面本已满屏且电视模式已 immersiveSticky
+                    // 隐藏系统栏，此钮实际只隐藏播控进沉浸观看（糖葫芦
+                    // 「全屏观看」是收起常驻右栏，糖果面板是浮层不常驻，
+                    // 不照搬右栏）。故不用全屏图标/文案，写明隐藏播控；
+                    // 隐藏后上/下键呼回播控、左右快退快进、OK 暂停并呼出，
+                    // 六键闭环不依赖菜单键。
+                    _round(
+                      _immersiveButton,
+                      Icons.visibility_off_rounded,
+                      tr('沉浸观看，隐藏播控'),
+                      _hide,
+                      size: 48,
+                    ),
+                  ],
                 ),
-              ],
-              const SizedBox(width: 12),
-              _round(
-                _settingsButton,
-                Icons.settings_rounded,
-                tr('播放设置'),
-                () => _settings ? _closeSettings() : _openSettings(),
-                size: 48,
               ),
-              const SizedBox(width: 12),
-              // 名实一致：TV 画面本已满屏且电视模式已 immersiveSticky
-              // 隐藏系统栏，此钮实际只隐藏播控进沉浸观看（糖葫芦
-              // 「全屏观看」是收起常驻右栏，糖果面板是浮层不常驻，
-              // 不照搬右栏）。故不用全屏图标/文案，写明隐藏播控；
-              // 隐藏后上/下键呼回播控、左右快退快进、OK 暂停并呼出，
-              // 六键闭环不依赖菜单键。
-              _round(
-                _immersiveButton,
-                Icons.visibility_off_rounded,
-                tr('沉浸观看，隐藏播控'),
-                _hide,
-                size: 48,
-              ),
-            ],
+            ),
           ),
         ),
         // 最底进度条 + 两端时间。
@@ -2407,7 +2868,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       tr('弹幕开关'),
       _toggleDanmaku,
       shape: shape,
-      builder: (focused, enabled) => AnimatedContainer(
+      builder: (focused, enabled, hovered) => AnimatedContainer(
         duration: Motion.of(context, const Duration(milliseconds: 120)),
         width: 44,
         height: 44,
@@ -2442,31 +2903,35 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     // 卡贴右下（设置钮上方）。
     final direct = menu != null && !_settings;
     return Positioned(
-      left: direct ? televisionInset : null,
-      right: direct ? null : televisionInset,
+      left: direct ? _inset : null,
+      right: direct ? null : _inset,
       bottom: size.height < 600 ? 112 : 126,
-      width: math.min(420, size.width - televisionInset * 2),
-      child: _MenuEnter(
-        key: ValueKey<Object>(menu ?? 'settings'),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: V3.bgCard.withValues(alpha: .95),
-            borderRadius: BorderRadius.circular(V3.radiusCard),
-            border: Border.all(color: V3.glassCardBorder),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x80000000),
-                blurRadius: 32,
-                offset: Offset(0, 12),
-              ),
-            ],
+      width: math.min(420, size.width - _inset * 2),
+      child: MouseRegion(
+        onEnter: _pc ? (_) => _pcOverCard = true : null,
+        onExit: _pc ? (_) => _pcOverCard = false : null,
+        child: _MenuEnter(
+          key: ValueKey<Object>(menu ?? 'settings'),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: V3.bgCard.withValues(alpha: .95),
+              borderRadius: BorderRadius.circular(V3.radiusCard),
+              border: Border.all(color: V3.glassCardBorder),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x80000000),
+                  blurRadius: 32,
+                  offset: Offset(0, 12),
+                ),
+              ],
+            ),
+            // 矮屏（540）卡限高滚动，落焦行 showOnScreen 入可见。
+            constraints: BoxConstraints(
+              maxHeight: math.max(150.0, size.height - 150),
+            ),
+            child: menu != null ? _menuBody(menu) : _settingsRows(),
           ),
-          // 矮屏（540）卡限高滚动，落焦行 showOnScreen 入可见。
-          constraints: BoxConstraints(
-            maxHeight: math.max(150.0, size.height - 150),
-          ),
-          child: menu != null ? _menuBody(menu) : _settingsRows(),
         ),
       ),
     );
@@ -2565,7 +3030,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return ListenableBuilder(
       listenable: node,
       builder: (context, _) {
-        final focused = row.enabled && node.hasPrimaryFocus;
+        final focused =
+            row.enabled && node.hasPrimaryFocus && _focusRingVisible;
         final ink = Colors.white.withValues(alpha: row.enabled ? .92 : .3);
         final valueInk = !row.enabled
             ? Colors.white.withValues(alpha: .3)
@@ -2595,7 +3061,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             },
             borderRadius: BorderRadius.circular(10),
             focusColor: Colors.transparent,
-            hoverColor: Colors.transparent,
+            hoverColor: _pc
+                ? Colors.white.withValues(alpha: .06)
+                : Colors.transparent,
             highlightColor: Colors.transparent,
             splashColor: Colors.transparent,
             child: Container(
@@ -2652,7 +3120,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Widget _sourceRow() => ListenableBuilder(
     listenable: _sourceButton,
     builder: (context, _) {
-      final focused = _sourceButton.hasPrimaryFocus;
+      final focused = _sourceButton.hasPrimaryFocus && _focusRingVisible;
       return Semantics(
         label: tr('换源播放'),
         button: true,
@@ -2778,8 +3246,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   Widget _progress({required double bottom, required bool focusable}) =>
       Positioned(
-        left: televisionInset,
-        right: televisionInset,
+        left: _inset,
+        right: _inset,
         bottom: bottom,
         height: 28,
         child: PlaybackProgressBuilder(
@@ -2790,7 +3258,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             builder: (context, _) => ValueListenableBuilder<Duration?>(
               valueListenable: _seekTarget,
               builder: (context, _, _) => _progressRow(
-                focused: focusable && _bar.hasPrimaryFocus,
+                focused: focusable && _bar.hasPrimaryFocus && _focusRingVisible,
                 focusable: focusable,
               ),
             ),
@@ -2808,12 +3276,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final played = fraction(position);
     final thickness = focused
         ? 8.0
-        : _seekShown
+        : _seekShown || _pc && _pcProgressHover
         ? 6.0
         : 4.0;
     final knob = focused
         ? 18.0
-        : _seekShown
+        : _seekShown || _pc && _pcProgressHover
         ? 14.0
         : 12.0;
     const clock = TextStyle(
@@ -2931,21 +3399,38 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           ],
         );
         if (!focusable) return bar;
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (details) => _commitPointerSeek(
-            _seekFraction(details.localPosition.dx, width),
+        return MouseRegion(
+          onEnter: _pc
+              ? (_) {
+                  if (!_pcProgressHover) {
+                    setState(() => _pcProgressHover = true);
+                  }
+                }
+              : null,
+          onExit: _pc
+              ? (_) {
+                  if (_pcProgressHover) {
+                    setState(() => _pcProgressHover = false);
+                  }
+                }
+              : null,
+          cursor: _pc ? SystemMouseCursors.click : MouseCursor.defer,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) => _commitPointerSeek(
+              _seekFraction(details.localPosition.dx, width),
+            ),
+            onHorizontalDragStart: (details) =>
+                _previewSeekAt(details.localPosition.dx, width),
+            onHorizontalDragUpdate: (details) =>
+                _previewSeekAt(details.localPosition.dx, width),
+            onHorizontalDragEnd: (_) => _commitPointerSeek(),
+            onHorizontalDragCancel: () {
+              _seekTarget.value = null;
+              if (_seekShown) setState(() => _seekShown = false);
+            },
+            child: bar,
           ),
-          onHorizontalDragStart: (details) =>
-              _previewSeekAt(details.localPosition.dx, width),
-          onHorizontalDragUpdate: (details) =>
-              _previewSeekAt(details.localPosition.dx, width),
-          onHorizontalDragEnd: (_) => _commitPointerSeek(),
-          onHorizontalDragCancel: () {
-            _seekTarget.value = null;
-            if (_seekShown) setState(() => _seekShown = false);
-          },
-          child: bar,
         );
       },
     );
@@ -2989,7 +3474,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     String label,
     VoidCallback onPressed, {
     required ShapeBorder shape,
-    required Widget Function(bool focused, bool enabled) builder,
+    required Widget Function(bool focused, bool enabled, bool hovered) builder,
   }) {
     final enabled = _enabled(node);
     return Semantics(
@@ -2997,38 +3482,31 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       button: true,
       enabled: enabled,
       excludeSemantics: true,
-      child: ListenableBuilder(
-        listenable: node,
-        builder: (context, _) {
-          final focused = enabled && node.hasPrimaryFocus;
-          return AnimatedScale(
-            scale: focused ? 1.08 : 1,
-            duration: Motion.of(context, const Duration(milliseconds: 120)),
-            curve: Motion.enter,
-            child: InkWell(
-              focusNode: node,
-              canRequestFocus: enabled,
-              onTap: enabled
-                  ? () {
-                      onPressed();
-                      if (_menu == null && _visible) _scheduleHide();
-                    }
-                  : null,
-              customBorder: shape,
-              focusColor: Colors.transparent,
-              hoverColor: Colors.transparent,
-              highlightColor: Colors.transparent,
-              splashColor: Colors.transparent,
-              child: builder(focused, enabled),
-            ),
-          );
-        },
+      child: _ControlShell(
+        node: node,
+        enabled: enabled,
+        shape: shape,
+        hoverable: _pc,
+        focusRingVisible: _focusRingVisible,
+        onTap: enabled
+            ? () {
+                onPressed();
+                if (_menu == null && _visible) _scheduleHide();
+              }
+            : null,
+        builder: builder,
       ),
     );
   }
 
   /// 焦点=白色细边（定版），底色只微亮，不再白底黑字。
-  Decoration _look(bool focused, bool enabled, ShapeBorder shape, double rest) {
+  Decoration _look(
+    bool focused,
+    bool enabled,
+    ShapeBorder shape,
+    double rest, {
+    bool hovered = false,
+  }) {
     final bordered = switch (shape) {
       CircleBorder() => const CircleBorder(
         side: BorderSide(color: Colors.white, width: 2),
@@ -3041,7 +3519,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return ShapeDecoration(
       shape: focused ? bordered : shape,
       color: Colors.black.withValues(
-        alpha: enabled ? (focused ? .55 : .42) : .25,
+        alpha: enabled
+            ? (focused
+                  ? .55
+                  : hovered
+                  ? .52
+                  : .42)
+            : .25,
       ),
     );
   }
@@ -3067,13 +3551,19 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       label,
       onPressed,
       shape: shape,
-      builder: (focused, enabled) => AnimatedContainer(
+      builder: (focused, enabled, hovered) => AnimatedContainer(
         duration: Motion.of(context, const Duration(milliseconds: 120)),
         width: size,
         height: size,
-        decoration: bare && !focused
+        decoration: bare && !focused && !hovered
             ? const ShapeDecoration(shape: shape, color: Colors.transparent)
-            : _look(focused, enabled, shape, strong ? .22 : .14),
+            : _look(
+                focused,
+                enabled,
+                shape,
+                strong ? .22 : .14,
+                hovered: hovered,
+              ),
         child: ToggleIconSwitcher(
           child: Icon(
             icon,
@@ -3100,12 +3590,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       label,
       onPressed,
       shape: shape,
-      builder: (focused, enabled) => AnimatedContainer(
+      builder: (focused, enabled, hovered) => AnimatedContainer(
         duration: Motion.of(context, const Duration(milliseconds: 120)),
         height: 48,
         padding: const EdgeInsets.symmetric(horizontal: 20),
         alignment: Alignment.center,
-        decoration: _look(focused, enabled, shape, .14),
+        decoration: _look(focused, enabled, shape, .14, hovered: hovered),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           spacing: 6,
@@ -3164,7 +3654,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               ListenableBuilder(
                 listenable: _options[index],
                 builder: (context, _) {
-                  final focused = _options[index].hasPrimaryFocus;
+                  final focused =
+                      _options[index].hasPrimaryFocus && _focusRingVisible;
                   final current = value == selected;
                   final mark = menu == _Menu.quality
                       ? qualityMark(
@@ -3204,7 +3695,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       },
                       borderRadius: BorderRadius.circular(10),
                       focusColor: Colors.transparent,
-                      hoverColor: Colors.transparent,
+                      hoverColor: _pc
+                          ? Colors.white.withValues(alpha: .06)
+                          : Colors.transparent,
                       highlightColor: Colors.transparent,
                       splashColor: Colors.transparent,
                       child: Container(
@@ -3282,191 +3775,203 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     const gap = 8.0;
     final short = MediaQuery.sizeOf(context).height < 600;
     return Positioned(
-      right: 32,
+      right: _pc ? _inset : 32,
       top: short ? 24 : 84,
       bottom: short ? 112 : 126,
-      width: 356,
-      child: _MenuEnter(
-        key: const ValueKey('episodes'),
-        child: Focus(
-          focusNode: _panelFocus,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-            decoration: BoxDecoration(
-              color: V3.bgCard.withValues(alpha: .92),
-              borderRadius: BorderRadius.circular(V3.radiusCard),
-              border: Border.all(color: V3.glassCardBorder),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x80000000),
-                  blurRadius: 32,
-                  offset: Offset(0, 12),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  spacing: 10,
-                  children: [
-                    Text(
-                      tr('选集'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 25,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (episodes.length > 1)
-                      EpisodeOrderToggle(
-                        dark: true,
-                        focused: _panelZone == 2,
-                        focusable: false,
-                        onTap: () {
-                          setState(() => _panelZone = 2);
-                          _panelFocus.requestFocus();
-                          EpisodeOrder.toggle();
-                        },
-                      ),
-                    if (_panelTop > 0)
-                      const Text(
-                        '▲',
-                        style: TextStyle(color: Colors.white54, fontSize: 10),
-                      ),
-                    Text(
-                      episodeCountLabel(episodes.length),
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: .65),
-                        fontSize: 15,
-                      ),
-                    ),
-                    if (_panelTop + _panelRows < rows)
-                      const Text(
-                        '▼',
-                        style: TextStyle(color: Colors.white54, fontSize: 10),
-                      ),
-                  ],
-                ),
-                if (_hasSeasons) ...[
-                  const SizedBox(height: 12),
-                  _seasonChips(),
-                ],
-                if (_grouped) ...[
-                  const SizedBox(height: 12),
-                  _groupChips(episodes),
-                ],
-                const SizedBox(height: 14),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final visible = math.max(
-                        1,
-                        ((constraints.maxHeight + gap) / (cellHeight + gap))
-                            .floor(),
-                      );
-                      _panelRows = visible;
-                      var top = _panelTop
-                          .clamp(0, math.max(0, rows - visible))
-                          .toInt();
-                      final focusRow = _offsetOf(_panelIndex) ~/ 2;
-                      if (focusRow < top) top = focusRow;
-                      if (focusRow >= top + visible) {
-                        top = focusRow - visible + 1;
-                      }
-                      _panelTop = top;
-                      return Column(
-                        spacing: gap,
-                        children: [
-                          for (
-                            var row = top;
-                            row < math.min(rows, top + visible);
-                            row++
-                          )
-                            Row(
-                              spacing: 10,
-                              children: [
-                                for (var column = 0; column < 2; column++)
-                                  Expanded(
-                                    child:
-                                        row * 2 + column <
-                                            _groupEnd - _groupStart
-                                        ? _episodeCell(
-                                            _indexAt(row * 2 + column),
-                                            named: named,
-                                            height: cellHeight,
-                                          )
-                                        : const SizedBox.shrink(),
-                                  ),
-                              ],
-                            ),
-                        ],
-                      );
-                    },
+      width: _pc
+          ? math.min(356, MediaQuery.sizeOf(context).width - _inset * 2)
+          : 356,
+      child: MouseRegion(
+        onEnter: _pc ? (_) => _pcOverPanel = true : null,
+        onExit: _pc ? (_) => _pcOverPanel = false : null,
+        child: _MenuEnter(
+          key: const ValueKey('episodes'),
+          child: Focus(
+            focusNode: _panelFocus,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+              decoration: BoxDecoration(
+                color: V3.bgCard.withValues(alpha: .92),
+                borderRadius: BorderRadius.circular(V3.radiusCard),
+                border: Border.all(color: V3.glassCardBorder),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x80000000),
+                    blurRadius: 32,
+                    offset: Offset(0, 12),
                   ),
-                ),
-                const SizedBox(height: 14),
-                Divider(height: 1, color: Colors.white.withValues(alpha: .1)),
-                const SizedBox(height: 12),
-                Row(
-                  spacing: 10,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 5),
-                      child: Text(
-                        tr('片源'),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    spacing: 10,
+                    children: [
+                      Text(
+                        tr('选集'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 25,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (episodes.length > 1)
+                        EpisodeOrderToggle(
+                          dark: true,
+                          focused: _panelZone == 2,
+                          focusable: false,
+                          onTap: () {
+                            setState(() => _panelZone = 2);
+                            _panelFocus.requestFocus();
+                            EpisodeOrder.toggle();
+                          },
+                        ),
+                      if (_panelTop > 0)
+                        const Text(
+                          '▲',
+                          style: TextStyle(color: Colors.white54, fontSize: 10),
+                        ),
+                      Text(
+                        episodeCountLabel(episodes.length),
                         style: TextStyle(
                           color: Colors.white.withValues(alpha: .65),
                           fontSize: 15,
                         ),
                       ),
-                    ),
-                    Expanded(
-                      child: _hasLines
-                          ? Wrap(
-                              spacing: V3.chipGapTv,
-                              runSpacing: V3.chipGapTv,
-                              children: [
-                                for (final (index, line)
-                                    in _session.detail.playLines.indexed)
-                                  _panelChip(
-                                    line.name,
-                                    selected: line.id == _session.detail.lineId,
-                                    mark: lineMark(
-                                      id: line.id,
-                                      selectedId: _session.store.playLineOf(
-                                        _session.detail.drama.id,
-                                      ),
-                                      playingId: _session.ready
-                                          ? _session.detail.lineId
-                                          : null,
-                                    ),
-                                    focused:
-                                        _panelZone == 1 && _lineIndex == index,
-                                    onTap: () {
-                                      setState(() => _panelZone = 1);
-                                      _panelFocus.requestFocus();
-                                      _pickLine(index);
-                                    },
-                                  ),
-                              ],
-                            )
-                          : Align(
-                              alignment: Alignment.centerLeft,
-                              child: _panelChip(
-                                SourceSite.byId(
-                                  _session.detail.drama.source,
-                                ).name,
-                                selected: true,
-                                focused: false,
-                              ),
-                            ),
-                    ),
+                      if (_panelTop + _panelRows < rows)
+                        const Text(
+                          '▼',
+                          style: TextStyle(color: Colors.white54, fontSize: 10),
+                        ),
+                    ],
+                  ),
+                  if (_hasSeasons) ...[
+                    const SizedBox(height: 12),
+                    _seasonChips(),
                   ],
-                ),
-              ],
+                  if (_grouped) ...[
+                    const SizedBox(height: 12),
+                    _groupChips(episodes),
+                  ],
+                  const SizedBox(height: 14),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final visible = math.max(
+                          1,
+                          ((constraints.maxHeight + gap) / (cellHeight + gap))
+                              .floor(),
+                        );
+                        _panelRows = visible;
+                        var top = _panelTop
+                            .clamp(0, math.max(0, rows - visible))
+                            .toInt();
+                        final focusRow = _offsetOf(_panelIndex) ~/ 2;
+                        if (focusRow < top) top = focusRow;
+                        if (focusRow >= top + visible) {
+                          top = focusRow - visible + 1;
+                        }
+                        _panelTop = top;
+                        return Column(
+                          spacing: gap,
+                          children: [
+                            for (
+                              var row = top;
+                              row < math.min(rows, top + visible);
+                              row++
+                            )
+                              Row(
+                                spacing: 10,
+                                children: [
+                                  for (var column = 0; column < 2; column++)
+                                    Expanded(
+                                      child:
+                                          row * 2 + column <
+                                              _groupEnd - _groupStart
+                                          ? _episodeCell(
+                                              _indexAt(row * 2 + column),
+                                              named: named,
+                                              height: cellHeight,
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                ],
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Divider(height: 1, color: Colors.white.withValues(alpha: .1)),
+                  const SizedBox(height: 12),
+                  Row(
+                    spacing: 10,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Text(
+                          tr('片源'),
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: .65),
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: _hasLines
+                            ? Wrap(
+                                spacing: V3.chipGapTv,
+                                runSpacing: V3.chipGapTv,
+                                children: [
+                                  for (final (index, line)
+                                      in _session.detail.playLines.indexed)
+                                    _panelChip(
+                                      line.name,
+                                      selected:
+                                          line.id == _session.detail.lineId,
+                                      mark: lineMark(
+                                        id: line.id,
+                                        selectedId: _session.store.playLineOf(
+                                          _session.detail.drama.id,
+                                        ),
+                                        playingId: _session.ready
+                                            ? _session.detail.lineId
+                                            : null,
+                                      ),
+                                      focused:
+                                          _panelZone == 1 &&
+                                          _lineIndex == index,
+                                      onHover: () => setState(() {
+                                        _panelZone = 1;
+                                        _lineIndex = index;
+                                      }),
+                                      onTap: () {
+                                        setState(() => _panelZone = 1);
+                                        _panelFocus.requestFocus();
+                                        _pickLine(index);
+                                      },
+                                    ),
+                                ],
+                              )
+                            : Align(
+                                alignment: Alignment.centerLeft,
+                                child: _panelChip(
+                                  SourceSite.byId(
+                                    _session.detail.drama.source,
+                                  ).name,
+                                  selected: true,
+                                  focused: false,
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -3511,6 +4016,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       : season.label,
                   selected: season.drama.id == _session.detail.drama.id,
                   focused: _panelZone == 4 && _seasonIndex == index,
+                  onHover: () => setState(() {
+                    _panelZone = 4;
+                    _seasonIndex = index;
+                  }),
                   onTap: () {
                     setState(() {
                       _panelZone = 4;
@@ -3576,6 +4085,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       ),
                       selected: group == _groupIndex,
                       focused: _panelZone == 3 && _groupIndex == group,
+                      onHover: () => setState(() {
+                        _panelZone = 3;
+                        _groupIndex = group;
+                      }),
                       onTap: () {
                         setState(() {
                           _panelZone = 3;
@@ -3599,46 +4112,51 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     required bool selected,
     required bool focused,
     VoidCallback? onTap,
+    VoidCallback? onHover,
     PlaybackMark mark = PlaybackMark.none,
-  }) => GestureDetector(
-    onTap: onTap,
-    child: AnimatedScale(
-      scale: focused ? V3.focusScale : 1,
-      duration: V3.short,
-      curve: V3.ease,
-      child: Container(
-        height: V3.chipHeightTv,
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingHTv),
-        decoration: BoxDecoration(
-          color: selected ? V3.pillWhite : V3.glassCard,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: focused
-                ? selected
-                      ? V3.onPillWhite
-                      : Colors.white
-                : selected
-                ? Colors.transparent
-                : V3.glassCardBorder,
-            width: focused ? V3.focusStroke : 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            Text(
-              text,
-              style: TextStyle(
-                fontSize: V3.fontChipTv,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
-                color: selected ? V3.onPillWhite : V3.textPrimary,
-              ),
+  }) => MouseRegion(
+    onEnter: _pc && onHover != null ? (_) => onHover() : null,
+    cursor: _pc && onTap != null ? SystemMouseCursors.click : MouseCursor.defer,
+    child: GestureDetector(
+      onTap: onTap,
+      child: AnimatedScale(
+        scale: focused ? V3.focusScale : 1,
+        duration: V3.short,
+        curve: V3.ease,
+        child: Container(
+          height: V3.chipHeightTv,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingHTv),
+          decoration: BoxDecoration(
+            color: selected ? V3.pillWhite : V3.glassCard,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: focused
+                  ? selected
+                        ? V3.onPillWhite
+                        : Colors.white
+                  : selected
+                  ? Colors.transparent
+                  : V3.glassCardBorder,
+              width: focused ? V3.focusStroke : 1,
             ),
-            if (mark != PlaybackMark.none)
-              PlaybackMarkBadge(mark: mark, onLight: selected),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 6,
+            children: [
+              Text(
+                text,
+                style: TextStyle(
+                  fontSize: V3.fontChipTv,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
+                  color: selected ? V3.onPillWhite : V3.textPrimary,
+                ),
+              ),
+              if (mark != PlaybackMark.none)
+                PlaybackMarkBadge(mark: mark, onLight: selected),
+            ],
+          ),
         ),
       ),
     ),
@@ -3667,74 +4185,87 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       selected: current,
       button: true,
       excludeSemantics: true,
-      child: GestureDetector(
-        onTap: () => _pickEpisode(index),
-        child: AnimatedScale(
-          scale: focused ? 1.04 : 1,
-          duration: Motion.of(context, const Duration(milliseconds: 120)),
-          curve: Motion.enter,
-          child: Container(
-            height: height,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: current ? V3.pillWhite : V3.glassCard,
-              borderRadius: BorderRadius.circular(14),
-              border: focused
-                  ? Border.all(
-                      color: current ? V3.onPillWhite : Colors.white,
-                      width: 2,
-                    )
-                  : current
-                  ? null
-                  : Border.all(color: V3.glassCardBorder),
-              boxShadow: focused
-                  ? const [
-                      BoxShadow(
-                        color: Color(0x73000000),
-                        blurRadius: 18,
-                        offset: Offset(0, 6),
+      child: MouseRegion(
+        onEnter: _pc
+            ? (_) {
+                if (_panelZone != 0 || _panelIndex != index) {
+                  setState(() {
+                    _panelZone = 0;
+                    _panelIndex = index;
+                  });
+                }
+              }
+            : null,
+        cursor: _pc ? SystemMouseCursors.click : MouseCursor.defer,
+        child: GestureDetector(
+          onTap: () => _pickEpisode(index),
+          child: AnimatedScale(
+            scale: focused ? 1.04 : 1,
+            duration: Motion.of(context, const Duration(milliseconds: 120)),
+            curve: Motion.enter,
+            child: Container(
+              height: height,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: current ? V3.pillWhite : V3.glassCard,
+                borderRadius: BorderRadius.circular(14),
+                border: focused
+                    ? Border.all(
+                        color: current ? V3.onPillWhite : Colors.white,
+                        width: 2,
+                      )
+                    : current
+                    ? null
+                    : Border.all(color: V3.glassCardBorder),
+                boxShadow: focused
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x73000000),
+                          blurRadius: 18,
+                          offset: Offset(0, 6),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 5,
+                children: [
+                  if (current)
+                    const Icon(
+                      Icons.play_arrow_rounded,
+                      size: 18,
+                      color: V3.onPillWhite,
+                    ),
+                  Flexible(
+                    child: Text(
+                      named ? episode.label : '${episode.number}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: current
+                            ? V3.onPillWhite
+                            : watched
+                            ? Colors.white.withValues(alpha: .45)
+                            : Colors.white.withValues(alpha: .88),
+                        fontSize: named ? 15 : 17,
+                        fontWeight: current || focused
+                            ? FontWeight.w600
+                            : FontWeight.w600,
                       ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: 5,
-              children: [
-                if (current)
-                  const Icon(
-                    Icons.play_arrow_rounded,
-                    size: 18,
-                    color: V3.onPillWhite,
-                  ),
-                Flexible(
-                  child: Text(
-                    named ? episode.label : '${episode.number}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: current
-                          ? V3.onPillWhite
-                          : watched
-                          ? Colors.white.withValues(alpha: .45)
-                          : Colors.white.withValues(alpha: .88),
-                      fontSize: named ? 15 : 17,
-                      fontWeight: current || focused
-                          ? FontWeight.w600
-                          : FontWeight.w600,
                     ),
                   ),
-                ),
-                if (episode.vip)
-                  const Text(
-                    'VIP',
-                    style: TextStyle(
-                      color: V3.rating,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
+                  if (episode.vip)
+                    const Text(
+                      'VIP',
+                      style: TextStyle(
+                        color: V3.rating,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -3806,7 +4337,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               ListenableBuilder(
                 listenable: _options[index],
                 builder: (context, _) {
-                  final focused = _options[index].hasPrimaryFocus;
+                  final focused =
+                      _options[index].hasPrimaryFocus && _focusRingVisible;
                   final ink = Colors.white.withValues(alpha: .92);
                   final subInk = Colors.white.withValues(alpha: .56);
                   if (item == _SkipItem.clear) {
@@ -3819,7 +4351,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                         onTap: () => _pick(_Menu.skip, item),
                         borderRadius: BorderRadius.circular(10),
                         focusColor: Colors.transparent,
-                        hoverColor: Colors.transparent,
+                        hoverColor: _pc
+                            ? Colors.white.withValues(alpha: .06)
+                            : Colors.transparent,
                         highlightColor: Colors.transparent,
                         splashColor: Colors.transparent,
                         child: Container(
@@ -3887,7 +4421,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       onTap: () => _pick(_Menu.skip, item),
                       borderRadius: BorderRadius.circular(10),
                       focusColor: Colors.transparent,
-                      hoverColor: Colors.transparent,
+                      hoverColor: _pc
+                          ? Colors.white.withValues(alpha: .06)
+                          : Colors.transparent,
                       highlightColor: Colors.transparent,
                       splashColor: Colors.transparent,
                       child: Container(
@@ -3992,8 +4528,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   Widget _saveWarning(String warning) => Positioned(
     top: 27,
-    left: televisionInset,
-    right: televisionInset,
+    left: _inset,
+    right: _inset,
     child: Align(
       alignment: Alignment.topCenter,
       child: Container(
@@ -4008,6 +4544,74 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         ),
       ),
     ),
+  );
+}
+
+/// 播控钮壳：焦点白边（PC 键盘显/鼠标隐）+ PC hover 微亮
+/// 放大，hover 不抢键盘焦点。TV hoverable=false 行为不变。
+class _ControlShell extends StatefulWidget {
+  const _ControlShell({
+    required this.node,
+    required this.enabled,
+    required this.shape,
+    required this.hoverable,
+    required this.focusRingVisible,
+    required this.onTap,
+    required this.builder,
+  });
+  final FocusNode node;
+  final bool enabled;
+  final ShapeBorder shape;
+  final bool hoverable;
+  final bool focusRingVisible;
+  final VoidCallback? onTap;
+  final Widget Function(bool focused, bool enabled, bool hovered) builder;
+
+  @override
+  State<_ControlShell> createState() => _ControlShellState();
+}
+
+class _ControlShellState extends State<_ControlShell> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.node,
+    builder: (context, _) {
+      final focused =
+          widget.enabled &&
+          widget.node.hasPrimaryFocus &&
+          widget.focusRingVisible;
+      final hovered = widget.hoverable && widget.enabled && _hovered;
+      return AnimatedScale(
+        scale: focused
+            ? 1.08
+            : hovered
+            ? 1.05
+            : 1,
+        duration: Motion.of(context, const Duration(milliseconds: 120)),
+        curve: Motion.enter,
+        child: InkWell(
+          focusNode: widget.node,
+          canRequestFocus: widget.enabled,
+          onTap: widget.onTap,
+          onHover: widget.hoverable
+              ? (value) {
+                  if (value != _hovered) setState(() => _hovered = value);
+                }
+              : null,
+          mouseCursor: widget.hoverable && widget.enabled
+              ? SystemMouseCursors.click
+              : MouseCursor.defer,
+          customBorder: widget.shape,
+          focusColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          splashColor: Colors.transparent,
+          child: widget.builder(focused, widget.enabled, hovered),
+        ),
+      );
+    },
   );
 }
 

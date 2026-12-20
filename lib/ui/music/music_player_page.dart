@@ -39,7 +39,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad;
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
   int _lastLyricIndex = -1;
   double? _seeking;
@@ -434,7 +435,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage> {
     // 队列底单落点（残留 P1 弹窗）：限高可滚、当前项预滚
     // + autofocus、方向键本单内逐格走。
     final form = AppScope.formFactorOf(context);
-    final remote = form == FormFactor.television || form == FormFactor.pad;
+    final remote =
+        AppScope.tvLayoutOf(context) || form == FormFactor.pad;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,

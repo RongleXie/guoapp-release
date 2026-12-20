@@ -84,7 +84,11 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
 
   /// 胶囊先滚再落焦：下一胶囊未构建时先滚本行再落焦，
   /// 长按连发 immediate 不叠动画。
-  void _focusTabNode(FocusNode node, {required bool forward, required bool repeat}) {
+  void _focusTabNode(
+    FocusNode node, {
+    required bool forward,
+    required bool repeat,
+  }) {
     if (focusNodeAttached(node)) {
       revealFocus(node);
       return;
@@ -119,7 +123,8 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
       return KeyEventResult.ignored;
     }
     final form = AppScope.formFactorOf(context);
-    if (form != FormFactor.pad && form != FormFactor.television) {
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    if (form != FormFactor.pad && !AppScope.tvLayoutOf(context)) {
       return KeyEventResult.ignored;
     }
     switch (event.logicalKey) {
@@ -234,7 +239,10 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   @override
   Widget build(BuildContext context) {
     if (widget.v3) return _v3Build(context);
-    final form = AppScope.formFactorOf(context);
+    // 版式认 tvLayout：PC A 方案走 TV 胶囊尺寸/行高。
+    final form = AppScope.tvLayoutOf(context)
+        ? FormFactor.television
+        : AppScope.formFactorOf(context);
     final colors = Theme.of(context).colorScheme;
     final (height, fontSize, padding, fade) = switch (form) {
       FormFactor.phone => (40.0, 14.0, 12.0, 32.0),
@@ -399,7 +407,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
     _keys.removeWhere(
       (value, _) => !widget.options.any((option) => option.value == value),
     );
-    final television = AppScope.formFactorOf(context) == FormFactor.television;
+    final television = AppScope.tvLayoutOf(context);
     // 与首页分类行同高同距，胶囊间距走令牌。
     return SizedBox(
       height: television ? V3.chipRowHeightTv : V3.chipRowHeight,

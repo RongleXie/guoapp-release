@@ -133,6 +133,7 @@ class AppScope extends InheritedWidget {
     required this.repository,
     this.backgroundPlayback,
     this.formFactor,
+    this.pcTvLayout = false,
     this.deviceTelevision = false,
     this.systemColorAvailable = false,
     this.version = '',
@@ -142,6 +143,10 @@ class AppScope extends InheritedWidget {
   final BackgroundPlaybackController? backgroundPlayback;
   final FormFactor? formFactor;
 
+  /// PC 全套照 TV 版式（A 方案）：window 形态复用 TV 版式分支，
+  /// 输入层仍按 PC 双模（鼠标+键盘），遥控专属逻辑只看 television。
+  final bool pcTvLayout;
+
   /// 设备本身是电视（原生判定），与用户手动选的显示模式区分：
   /// 设置页据此锁定界面模式，避免误切后遥控失效又切不回来。
   final bool deviceTelevision;
@@ -149,6 +154,18 @@ class AppScope extends InheritedWidget {
   final String version;
 
   bool get television => formFactor == FormFactor.television;
+
+  /// 版式走 TV 同族（真 TV 或 PC A 方案）：页面版式分支用这个，
+  /// 遥控专属（内置键盘/扫码/六键自救/overscan）仍只看 television。
+  bool get tvLayout => television || pcTvLayout;
+
+  static bool tvLayoutOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppScope>()?.tvLayout ??
+      false;
+
+  static bool pcTvLayoutOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AppScope>()?.pcTvLayout ??
+      false;
 
   static AppScope of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AppScope>()!;
@@ -209,6 +226,7 @@ class AppScope extends InheritedWidget {
       repository != oldWidget.repository ||
       backgroundPlayback != oldWidget.backgroundPlayback ||
       formFactor != oldWidget.formFactor ||
+      pcTvLayout != oldWidget.pcTvLayout ||
       deviceTelevision != oldWidget.deviceTelevision ||
       systemColorAvailable != oldWidget.systemColorAvailable ||
       version != oldWidget.version;

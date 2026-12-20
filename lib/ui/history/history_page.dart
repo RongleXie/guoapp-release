@@ -132,7 +132,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   }) => WidgetsBinding.instance.addPostFrameCallback((_) {
     if (!mounted) return;
     final form = AppScope.formFactorOf(context);
-    if (form != FormFactor.television && form != FormFactor.pad) return;
+    if (!AppScope.tvLayoutOf(context) && form != FormFactor.pad) return;
     final focused = FocusManager.instance.primaryFocus;
     if (focused != null && focused is! FocusScopeNode) {
       if (!entry) return;
@@ -390,7 +390,13 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _finishEditing();
         },
-        child: switch (AppScope.formFactorOf(context)) {
+        // 版式认 tvLayout：PC A 方案走 TV 历史版式，
+        // 搜索框真键盘（内置键盘只真 TV）。
+        child: switch (
+          AppScope.tvLayoutOf(context)
+              ? FormFactor.television
+              : AppScope.formFactorOf(context)
+        ) {
           FormFactor.phone => _phone(context, view),
           FormFactor.pad || FormFactor.window => _wide(context, view),
           FormFactor.television => _television(context, view),
@@ -922,6 +928,10 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     );
   }
 
+  double get _tvInset => AppScope.pcTvLayoutOf(context)
+      ? V3.pageInset(FormFactor.television)
+      : televisionInset;
+
   Widget _television(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
@@ -932,16 +942,11 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
         child: _content(
           context,
           view,
-          inset: televisionInset,
+          inset: _tvInset,
           top: 27,
           header: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                televisionInset,
-                0,
-                televisionInset,
-                8,
-              ),
+              padding: EdgeInsets.fromLTRB(_tvInset, 0, _tvInset, 8),
               child: SizedBox(
                 height: 48,
                 child: Row(
@@ -989,9 +994,14 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     // TV 栅格密度跟进追剧口径（301）：卡宽 ~150 按内容宽
     // 算列，不再固定 5 列大卡留白。手机/平板/PC 不动。
     final SliverGridDelegate delegate;
-    if (AppScope.of(context).television) {
-      final width = MediaQuery.sizeOf(context).width - inset * 2;
-      final columns = ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
+    if (AppScope.tvLayoutOf(context)) {
+      final width =
+          MediaQuery.sizeOf(context).width -
+          inset * 2 -
+          (AppScope.pcTvLayoutOf(context) ? 72 : 0);
+      final columns = AppScope.pcTvLayoutOf(context)
+          ? pcTvGridColumns(width)
+          : ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
       _gridColumns.value = columns;
       final tileWidth = (width - V3.cardGapTv * (columns - 1)) / columns;
       delegate = SliverGridDelegateWithFixedCrossAxisCount(
@@ -1122,7 +1132,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
           ],
           SliverPadding(
             padding: EdgeInsets.only(
-              bottom: AppScope.of(context).television
+              bottom: AppScope.tvLayoutOf(context)
                   ? 27
                   : AppScope.formFactorOf(context) == FormFactor.phone &&
                         _v3 &&
@@ -1395,6 +1405,25 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       onMore: selection == null
           ? () => setState(() => _selection = {drama.id})
           : null,
+      contextActions: selection == null
+          ? dramaContextActions(
+              context,
+              widget.store,
+              drama,
+              onDetail: () => openPage<void>(
+                context,
+                (_) => DetailPage(store: widget.store, drama: drama),
+              ),
+              onPlay: () => openPage<void>(
+                context,
+                (_) => DetailPage(
+                  store: widget.store,
+                  drama: drama,
+                  autoplay: true,
+                ),
+              ),
+            )
+          : const [],
     );
   }
 }

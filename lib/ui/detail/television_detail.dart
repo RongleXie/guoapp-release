@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -402,6 +403,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     });
     // status 重试钮获焦后刷新焦点环视觉。
     _statusFocus.addListener(_onStatusFocusChange);
+    // PC 双模：键盘/鼠标高亮模式切换时刷新白边显隐。
+    FocusManager.instance.addListener(_onStatusFocusChange);
     // 续播到远区间时季卡先滚入可见，不等第一次方向键。
     _reveal();
   }
@@ -445,6 +448,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   @override
   void dispose() {
     _stopRepeat();
+    FocusManager.instance.removeListener(_onStatusFocusChange);
     _statusFocus.removeListener(_onStatusFocusChange);
     _focus.dispose();
     _statusFocus.dispose();
@@ -1134,7 +1138,10 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     return keys[index];
   }
 
-  bool _zoneFocused(_Zone zone) => _focus.hasPrimaryFocus && _zone == zone;
+  // 焦点白边键盘显、鼠标隐（PC 双模）；真 TV 遥控恒
+  // traditional 模式，不受影响。
+  bool _zoneFocused(_Zone zone) =>
+      _focus.hasPrimaryFocus && _zone == zone && focusVisible(true);
 
   @override
   Widget build(BuildContext context) {
@@ -2360,7 +2367,19 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   Widget _grid() {
     final current = _details.currentIndex;
     final focusedRow = _zoneFocused(_Zone.grid);
-    return ClipRect(
+    // PC 滚轮滚集数窗口行（不抢键盘游标）；真 TV 无滚轮事件。
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) {
+          return;
+        }
+        final next = (_top + (event.scrollDelta.dy > 0 ? 1 : -1)).clamp(
+          0,
+          _maxTop,
+        );
+        if (next != _top) setState(() => _top = next);
+      },
+      child: ClipRect(
       clipper: const _BleedClip(),
       child: TweenAnimationBuilder<double>(
         key: ValueKey((_details.drama.id, _range)),
@@ -2411,6 +2430,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -2428,7 +2448,7 @@ class _BleedClip extends CustomClipper<Rect> {
 
 /// 焦点表面：白色细边（红底当前季/播放钮上白边同样可见），
 /// 未聚焦细玻璃描边，聚焦轻微放大+投影。
-class _Surface extends StatelessWidget {
+class _Surface extends StatefulWidget {
   const _Surface({
     required this.focused,
     required this.scale,
@@ -2457,35 +2477,63 @@ class _Surface extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
-    onTap: onTap,
-    child: AnimatedScale(
-      scale: focused ? scale : 1,
-      duration: const Duration(milliseconds: 80),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(radius),
-          border: focused
-              ? Border.all(color: _accent, width: 2)
-              : idleBorder != null
-              ? Border.all(color: idleBorder!, width: 1)
-              : null,
-          boxShadow: focused ? _focusShadow : null,
-        ),
-        child: SizedBox(
-          height: height,
-          width: width,
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: padding),
-            child: alignLeft
-                ? Align(alignment: Alignment.centerLeft, child: child)
-                : Center(widthFactor: expand ? null : 1, child: child),
+  State<_Surface> createState() => _SurfaceState();
+}
+
+class _SurfaceState extends State<_Surface> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final focused = widget.focused;
+    // PC 双模：hover 提亮+手型光标，不抢键盘游标；
+    // 白边只认键盘焦点（focused 已按高亮模式门控）。
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedScale(
+          scale: focused ? widget.scale : 1,
+          duration: const Duration(milliseconds: 80),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: _hovered && !focused
+                  ? Color.alphaBlend(
+                      Colors.white.withValues(alpha: 0.10),
+                      widget.color,
+                    )
+                  : widget.color,
+              borderRadius: BorderRadius.circular(widget.radius),
+              border: focused
+                  ? Border.all(color: _accent, width: 2)
+                  : widget.idleBorder != null
+                  ? Border.all(color: widget.idleBorder!, width: 1)
+                  : null,
+              boxShadow: focused ? _focusShadow : null,
+            ),
+            child: SizedBox(
+              height: widget.height,
+              width: widget.width,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: widget.padding),
+                child: widget.alignLeft
+                    ? Align(
+                        alignment: Alignment.centerLeft,
+                        child: widget.child,
+                      )
+                    : Center(
+                        widthFactor: widget.expand ? null : 1,
+                        child: widget.child,
+                      ),
+              ),
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _EpisodeTile extends StatelessWidget {

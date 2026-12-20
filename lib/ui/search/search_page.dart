@@ -420,10 +420,27 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  void _open(Drama drama) => openPage<void>(
+  void _open(Drama drama, {bool autoplay = false}) => openPage<void>(
     context,
-    (_) => DetailPage(store: widget.store, drama: drama),
+    (_) => DetailPage(store: widget.store, drama: drama, autoplay: autoplay),
   );
+
+  /// 版式认 tvLayout；内置字母键盘只真 TV（_keyboardPanel
+  /// 认 television），PC 搜索框真键盘打字、autofocus。
+  bool get _tvLayout => AppScope.tvLayoutOf(context);
+
+  /// TV 页边距：overscan 只真 TV，PC 用 40。
+  double get _inset =>
+      AppScope.pcTvLayoutOf(context) ? 40.0 : televisionInset;
+
+  List<DramaContextAction> _contextActions(Drama drama) =>
+      dramaContextActions(
+        context,
+        widget.store,
+        drama,
+        onDetail: () => _open(drama),
+        onPlay: () => _open(drama, autoplay: true),
+      );
 
   bool get _keyboardPanel =>
       AppScope.of(context).television && widget.store.televisionKeyboard;
@@ -566,7 +583,7 @@ class _SearchPageState extends State<SearchPage> {
         return null;
       }
       if (progress.groups.isEmpty) return 'status';
-      if (AppScope.of(context).television) {
+      if (_tvLayout) {
         final entries = _aggEntries;
         if (entries.isEmpty) return null;
         return _aggEntryKey(entries.first);
@@ -694,7 +711,8 @@ class _SearchPageState extends State<SearchPage> {
   /// 遥控形态（TV/pad）：空态落点只给遥控形态，手机/PC 不动。
   bool _isRemote(BuildContext context) {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.television || form == FormFactor.pad;
+    // PC 全套照 TV：方向键段表生效，输入框光标键让行。
+    return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
 
   /// 正文切换：TV/pad 不用 FadeSwitcher——AnimatedSwitcher
@@ -973,18 +991,20 @@ class _SearchPageState extends State<SearchPage> {
           ? (query) => _repository.suggestions(widget.source.id, query)
           : null,
     );
-    if (AppScope.of(context).television) {
+    if (_tvLayout) {
       // TV 横版参考 FongMi：左字母键盘、右输入框与联想/历史/
       // 结果，遥控方向键在键盘与结果间移动，输入即联想、确定
       // 搜索。关掉「搜索用字母键盘」时退回整宽输入框+系统输入法。
-      final keyboard = widget.store.televisionKeyboard;
+      // PC 同版式但无内置键盘：整宽输入框真键盘打字。
+      final keyboard =
+          AppScope.of(context).television && widget.store.televisionKeyboard;
       final content = Column(
         children: [
           Padding(
             padding: EdgeInsets.fromLTRB(
-              keyboard ? 0 : televisionInset,
+              keyboard ? 0 : _inset,
               27,
-              televisionInset,
+              _inset,
               0,
             ),
             child: field,
@@ -1054,9 +1074,9 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _modeChips(BuildContext context) {
     if (!_canAggregate) return const SizedBox.shrink();
-    final television = AppScope.of(context).television;
+    final television = _tvLayout;
     return Padding(
-      padding: EdgeInsets.fromLTRB(television ? televisionInset : 16, 8, 16, 0),
+      padding: EdgeInsets.fromLTRB(television ? _inset : 16, 8, 16, 0),
       child: Row(
         children: [
           for (final (aggregate, label) in [
@@ -1108,7 +1128,7 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _aggregateBody(BuildContext context) {
     final progress = _aggProgress;
-    final television = AppScope.of(context).television;
+    final television = _tvLayout;
     if (progress == null || (progress.groups.isEmpty && !progress.finished)) {
       return StatusView.loading(
         key: ValueKey('agg-loading'),
@@ -1151,12 +1171,7 @@ class _SearchPageState extends State<SearchPage> {
         builder: (context, _) => ListView.builder(
           key: ValueKey(('agg', _submitted)),
           controller: _aggScroll,
-          padding: const EdgeInsets.fromLTRB(
-            televisionInset,
-            8,
-            televisionInset,
-            24,
-          ),
+          padding: EdgeInsets.fromLTRB(_inset, 8, _inset, 24),
           itemCount: entries.length,
           // keyed 行流式换位按稳定键找新下标迁移 element，
           // 不按下标复用（焦点节点同认稳定键，双保险）。
@@ -1211,7 +1226,7 @@ class _SearchPageState extends State<SearchPage> {
               );
             }
             final drama = group.variants[variantIndex];
-            return AggregateDramaTile(
+            final tile = AggregateDramaTile(
               // key/行节点/追剧节点同认剧稳定键（站源+剧
               // id）：流式插入/重排焦点随剧走，不串到
               // 占住原下标的新剧。
@@ -1228,6 +1243,18 @@ class _SearchPageState extends State<SearchPage> {
               onFollow: () => quickFollow(context, widget.store, drama),
               onTap: () => _open(drama),
             );
+            // PC 右键菜单（聚合行同卡片口径）。
+            return AppScope.pcTvLayoutOf(context)
+                ? GestureDetector(
+                    behavior: HitTestBehavior.deferToChild,
+                    onSecondaryTapDown: (details) => showDramaContextMenu(
+                      context,
+                      details.globalPosition,
+                      _contextActions(drama),
+                    ),
+                    child: tile,
+                  )
+                : tile;
           },
         ),
       );
@@ -1383,6 +1410,7 @@ class _SearchPageState extends State<SearchPage> {
                       onFollow: () => quickFollow(context, widget.store, drama),
                       onTap: () => _open(drama),
                       onMore: () => quickFollow(context, widget.store, drama),
+                      contextActions: _contextActions(drama),
                     );
                   },
                 ),
@@ -1424,13 +1452,13 @@ class _SearchPageState extends State<SearchPage> {
         ],
       );
     }
-    final television = AppScope.of(context).television;
+    final television = _tvLayout;
     if (_suggestions.isNotEmpty && _controller.text.trim() != _submitted) {
       return ListView(
         key: const ValueKey('suggest'),
         controller: _suggestScroll,
         padding: television
-            ? const EdgeInsets.fromLTRB(televisionInset, 8, televisionInset, 27)
+            ? EdgeInsets.fromLTRB(_inset, 8, _inset, 27)
             : EdgeInsets.fromLTRB(
                 0,
                 8,
@@ -1513,7 +1541,7 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     final inset = television
-        ? televisionInset
+        ? _inset
         : AppScope.formFactorOf(context) == FormFactor.phone
         ? 16.0
         : 24.0;
@@ -1545,6 +1573,7 @@ class _SearchPageState extends State<SearchPage> {
                   focusHandle: _gridFocusHandle,
                   onOpen: _open,
                   onMore: (drama) => quickFollow(context, widget.store, drama),
+                  contextActionsOf: _contextActions,
                 ),
               ),
               SliverPadding(
@@ -1648,18 +1677,13 @@ class _SearchPageState extends State<SearchPage> {
   /// 无结果空态下挂热搜词（有才挂），换个词不用退回上一页。
   Widget _emptyWithHot(BuildContext context, Widget status) {
     if (_hotWords.isEmpty) return status;
-    final television = AppScope.of(context).television;
+    final television = _tvLayout;
     return Column(
       children: [
         Expanded(child: status),
         Padding(
           padding: television
-              ? const EdgeInsets.fromLTRB(
-                  televisionInset,
-                  0,
-                  televisionInset,
-                  27,
-                )
+              ? EdgeInsets.fromLTRB(_inset, 0, _inset, 27)
               : EdgeInsets.fromLTRB(
                   16,
                   0,
@@ -1694,7 +1718,7 @@ class _SearchPageState extends State<SearchPage> {
     if (_isRemote(context)) {
       // 遥控形态：最近词纵向列表（词行 + 行尾删除钮两列），
       // 清空钮在首行，热搜列表接其后，全部进段表逐条走。
-      final television = AppScope.of(context).television;
+      final television = _tvLayout;
       return Column(
         children: [
           _modeChips(context),
@@ -1703,12 +1727,7 @@ class _SearchPageState extends State<SearchPage> {
               key: const ValueKey('recent'),
               controller: _recentScroll,
               padding: television
-                  ? const EdgeInsets.fromLTRB(
-                      televisionInset,
-                      8,
-                      televisionInset,
-                      27,
-                    )
+                  ? EdgeInsets.fromLTRB(_inset, 8, _inset, 27)
                   : const EdgeInsets.fromLTRB(16, 8, 16, 24),
               children: [
                 if (recent.isNotEmpty) ...[
@@ -1769,8 +1788,8 @@ class _SearchPageState extends State<SearchPage> {
     }
     return ListView(
       key: const ValueKey('recent'),
-      padding: AppScope.of(context).television
-          ? const EdgeInsets.fromLTRB(televisionInset, 8, televisionInset, 27)
+      padding: _tvLayout
+          ? EdgeInsets.fromLTRB(_inset, 8, _inset, 27)
           : EdgeInsets.fromLTRB(
               16,
               8,

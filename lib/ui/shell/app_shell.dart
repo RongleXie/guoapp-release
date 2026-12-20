@@ -362,6 +362,33 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 还焦落点不被 land 覆盖（v3_home 详情返回还焦用）。
   void noteFocusRestore() => _bumpFocusGeneration();
 
+  /// PC A 方案（window + TV 同族版式）：壳层版式/段表与 TV
+  /// 共用，输入双模（鼠标点击/hover/滚轮 + 键盘快捷键/方向键）。
+  bool get _pcTv => AppScope.of(context).pcTvLayout;
+
+  /// 版式走 TV 同族（真 TV 或 PC A 方案）。
+  bool get _tvLayout => AppScope.of(context).tvLayout;
+
+  /// PC 侧栏展开带字（仅窗口宽 >=1200 可展开，<1200 强制
+  /// 窄栏但保留此状态，窗口拉宽后恢复）。默认窄栏对齐 TV；
+  /// 不写 sideBarExpanded 偏好（那是旧形态的），重启回窄栏。
+  var _pcSideExpanded = false;
+
+  /// PC 壳层根焦点：autofocus 接快捷键；方向键在焦点悬空/
+  /// 停根节点时由 _onPcShellKey 转交侧栏段表同键位移。
+  final _pcShellFocus = FocusNode(debugLabel: 'pc-shell');
+
+  /// 当前 push 打开的侧栏动作项（推荐/下载/设置）与代际：
+  /// PC 侧栏在子页打开时仍可见，再点同一项关闭、点另一项
+  /// 替换（不叠栈）；被替换的旧页返回时不还焦抢新页。
+  TvSideDestination? _pushedAction;
+  var _pushedActionToken = 0;
+
+  /// PC 搜索页打开中（根路由全屏）：Esc/Ctrl+数字接管
+  /// 判据，与动作页同口径；详情/播放页不登记，Esc 仍归
+  /// 页面自身与 app 层 late handler。
+  var _searchOpen = false;
+
   /// 供首页板块标题/「全部」等入口切到追剧等 tab。
   /// 不可见的 tab（如关掉的历史）不切，免得 build 把它重置跳发现。
   void selectTab(AppTab tab) {
@@ -390,9 +417,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void focusSideCalendar() {
     if (!_shellCurrent) return;
     _bumpFocusGeneration();
-    final node = AppScope.of(context).television
-        ? _topCalendarFocus
-        : _sideCalendarFocus;
+    final node = _tvLayout ? _topCalendarFocus : _sideCalendarFocus;
     if (focusNodeAttached(node)) node.requestFocus();
   }
 
@@ -537,6 +562,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   late final _visitedTabs = <AppTab>{_tab};
   var _headerFocused = false;
   var _wasTelevision = false;
+  var _wasPcWide = false;
   var _wasCovered = false;
   AppTab? _wasTab;
   Timer? _exitWindow;
@@ -561,6 +587,13 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // PC A 方案键盘段表走 early handler：app 层对 desktop
+    // 吞方向/确认键（旧 PC 鼠标口径，shouldBlockFocusKey），
+    // 焦点链 handler 永远轮不到；early handler 全部运行后
+    // 合并结果，这里在壳层段表内实际移焦/激活并 handled，
+    // 焦点链不再重复处理。内容区内部段表仍需 app 层放行
+    // pcTvLayout 才能走焦点链（见汇报）。
+    FocusManager.instance.addEarlyKeyEventHandler(_pcEarlyKey);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
@@ -618,6 +651,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_pcEarlyKey);
     WidgetsBinding.instance.removeObserver(this);
     for (final node in _tabFocus) {
       node.dispose();
@@ -632,6 +666,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _sideMenuFocus.dispose();
     _sideCalendarFocus.dispose();
     _sideSettingsFocus.dispose();
+    _pcShellFocus.dispose();
     _sideRecommendFocus.dispose();
     _sideDownloadsFocus.dispose();
     _topSourceFocus.dispose();
@@ -654,9 +689,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   List<AppTab> get _tabs {
     // TV 壳层对齐糖葫芦：真 tab 只留发现/我的；推荐/下载/
     // 设置是侧栏动作项 push 打开，追剧收进「我的」瓷砖、
-    // 历史在「我的」最近观看排，不再占 tab。手机/平板/PC
-    // 原样（历史 tab 开关照旧）。
-    if (AppScope.of(context).television) {
+    // 历史在「我的」最近观看排，不再占 tab。PC A 方案同
+    // 口径；手机/平板/PC 旧形态原样（历史 tab 开关照旧）。
+    if (_tvLayout) {
       return [if (widget.store.canBrowse) AppTab.explore, AppTab.mine];
     }
     return [
@@ -679,8 +714,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         .where((item) => item.id == id)
         .firstOrNull;
     if (drama == null) {
-      // TV 无追剧 tab，落「我的」从追剧瓷砖进。
-      _select(AppScope.of(context).television ? AppTab.mine : AppTab.follow);
+      // TV/PC A 方案无追剧 tab，落「我的」从追剧瓷砖进。
+      _select(_tvLayout ? AppTab.mine : AppTab.follow);
       return;
     }
     await openPage<void>(
@@ -700,11 +735,12 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _tap(AppTab tab) {
     if (tab != _tab) {
       _select(tab);
-      // TV 侧栏 OK 切 tab：焦点同步到新 tab 钮，选中与
-      // 焦点不脱节（此前焦点留旧钮、选中已切走，下一键
-      // 方向从旧钮算、OK 还会切回去）。代际递增作废
-      // 切 tab 触发的迟到 land，不被它覆盖。
-      if (AppScope.of(context).television) {
+      // TV 侧栏 OK / PC 点击与 Ctrl+数字切 tab：焦点同步到
+      // 新 tab 钮，选中与焦点不脱节（此前焦点留旧钮、选中
+      // 已切走，下一键方向从旧钮算、OK 还会切回去）。代际
+      // 递增作废切 tab 触发的迟到 land，不被它覆盖。PC 鼠标
+      // 点击时焦点环由 highlightMode 自动隐藏，不抢视觉。
+      if (_tvLayout) {
         _bumpFocusGeneration();
         final node = _tabFocus[tab.index];
         if (focusNodeAttached(node)) node.requestFocus();
@@ -807,15 +843,23 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     });
   }
 
+  /// PC 侧栏可展开带字的窗口宽下限；窄于此强制 TV 窄栏。
+  static const pcSideExpandMinWidth = 1200.0;
+
+  bool get _pcSideExpandable =>
+      _pcTv && MediaQuery.sizeOf(context).width >= pcSideExpandMinWidth;
+
   /// 侧栏钮序：TV 五项发现/推荐/我的/下载/设置（无发现
-  /// tab 时四项）；平板 tab 们+日历（无数据跳过）+设置。
-  List<FocusNode> get _sideNodes => AppScope.of(context).television
+  /// tab 时四项），PC A 方案同序、宽窗末尾多展开/收起钮；
+  /// 平板 tab 们+日历（无数据跳过）+设置。
+  List<FocusNode> get _sideNodes => _tvLayout
       ? [
           if (widget.store.canBrowse) _tabFocus[AppTab.explore.index],
           _sideRecommendFocus,
           _tabFocus[AppTab.mine.index],
           _sideDownloadsFocus,
           _sideSettingsFocus,
+          if (_pcSideExpandable) _sideMenuFocus,
         ]
       : [
           for (final tab in _tabs) _tabFocus[tab.index],
@@ -823,14 +867,53 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
           _sideSettingsFocus,
         ];
 
-  /// 侧栏动作项 push 打开（推荐/下载/设置）：TV 返回后
-  /// 焦点落回对应侧栏钮；平板保持原样不抢焦。
+  /// PC 动作页已打开时再触发动作项的闸（Ctrl+数字/下载
+  /// 页自带侧栏分发）：动作页走根路由全屏盖住壳层，同一
+  /// 项再触发关闭（返回 false，不再 push）；另一项先关
+  /// 旧页再打开替换，不叠栈。真 TV/平板/旧形态保持原样，
+  /// 直接放行。
+  bool _prepareSideAction(TvSideDestination destination) {
+    if (!_pcTv) return true;
+    if (_searchOpen) {
+      _searchOpen = false;
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    if (_pushedAction == null) return true;
+    final same = _pushedAction == destination;
+    Navigator.of(context, rootNavigator: true).pop();
+    return !same;
+  }
+
+  /// PC 切 tab 前关掉盖住壳层的动作/搜索页（Ctrl+1/3）：
+  /// 作废旧页还焦登记，焦点由 _tap 同步到目标 tab 钮。
+  void _closePushedRoot() {
+    if (!_pcTv || (_pushedAction == null && !_searchOpen)) return;
+    _pushedActionToken++;
+    _pushedAction = null;
+    _searchOpen = false;
+    Navigator.of(context, rootNavigator: true).pop();
+  }
+
+  /// 侧栏动作项 push 打开（推荐/下载/设置）：TV/PC 返回后
+  /// 焦点落回对应侧栏钮；平板保持原样不抢焦。PC 同项再点
+  /// 关闭（见 [_prepareSideAction]），被另一动作项替换时
+  /// 旧页返回不还焦、不清新页的登记。
   Future<void> _pushSideAction(
     Future<void> Function() open,
     FocusNode node,
+    TvSideDestination destination,
   ) async {
+    if (!_prepareSideAction(destination)) {
+      _bumpFocusGeneration();
+      if (focusNodeAttached(node)) node.requestFocus();
+      return;
+    }
+    final token = ++_pushedActionToken;
+    _pushedAction = destination;
     await open();
-    if (!mounted || !AppScope.of(context).television) return;
+    if (token != _pushedActionToken) return;
+    _pushedAction = null;
+    if (!mounted || !_tvLayout) return;
     // 还焦优先：递增代际作废返回时 build 调度的 land，
     // 焦点停在触发的侧栏动作钮，不被 land 拉回当前 tab。
     _bumpFocusGeneration();
@@ -845,13 +928,24 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         target: ('swipe-feed', null),
       ),
       _sideRecommendFocus,
+      TvSideDestination.recommend,
     ),
   );
 
   void _openDownloads() => unawaited(() async {
+    if (!_prepareSideAction(TvSideDestination.downloads)) {
+      _bumpFocusGeneration();
+      if (focusNodeAttached(_sideDownloadsFocus)) {
+        _sideDownloadsFocus.requestFocus();
+      }
+      return;
+    }
+    final token = ++_pushedActionToken;
+    _pushedAction = TvSideDestination.downloads;
     // 下载页自带侧栏（302）：OK 切其他入口以 result 回来，
     // 壳层分发（切 tab 焦点同步/推荐设置 push），不叠栈、
-    // 不把焦点抢回下载钮；普通返回才还焦下载钮。
+    // 不把焦点抢回下载钮；普通返回才还焦下载钮。PC 被
+    // 另一动作项替换时旧结果作废，不分发不还焦。
     final destination = await openPage<TvSideDestination>(
       context,
       (_) => DownloadsPage(
@@ -862,7 +956,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ),
       target: ('downloads', null),
     );
-    if (!mounted) return;
+    if (!mounted || token != _pushedActionToken) return;
+    _pushedAction = null;
     switch (destination) {
       case TvSideDestination.explore:
         _tap(AppTab.explore);
@@ -873,7 +968,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       case TvSideDestination.settings:
         _openSettings();
       case TvSideDestination.downloads || null:
-        if (AppScope.of(context).television) {
+        if (_tvLayout) {
           _bumpFocusGeneration();
           if (focusNodeAttached(_sideDownloadsFocus)) {
             _sideDownloadsFocus.requestFocus();
@@ -890,8 +985,51 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         target: ('settings', null),
       ),
       _sideSettingsFocus,
+      TvSideDestination.settings,
     ),
   );
+
+  /// PC 五入口统一分发（侧栏点击/Ctrl+1~5 共用）：发现/
+  /// 我的切 tab，其余 push；焦点同步到入口钮，键盘用户
+  /// 看得见落点、鼠标用户焦点环自动隐藏。
+  void _selectDestination(TvSideDestination destination) {
+    switch (destination) {
+      case TvSideDestination.explore:
+        if (widget.store.canBrowse) {
+          _closePushedRoot();
+          _tap(AppTab.explore);
+        }
+      case TvSideDestination.mine:
+        _closePushedRoot();
+        _tap(AppTab.mine);
+      case TvSideDestination.recommend:
+        _bumpFocusGeneration();
+        if (focusNodeAttached(_sideRecommendFocus)) {
+          _sideRecommendFocus.requestFocus();
+        }
+        _openRecommend();
+      case TvSideDestination.downloads:
+        _bumpFocusGeneration();
+        if (focusNodeAttached(_sideDownloadsFocus)) {
+          _sideDownloadsFocus.requestFocus();
+        }
+        _openDownloads();
+      case TvSideDestination.settings:
+        _bumpFocusGeneration();
+        if (focusNodeAttached(_sideSettingsFocus)) {
+          _sideSettingsFocus.requestFocus();
+        }
+        _openSettings();
+    }
+  }
+
+  /// PC Ctrl+B/侧栏底钮折叠展开：宽窗在 TV 窄栏与展开
+  /// 带字间切换；窄窗强制窄栏、按键不改状态（免得拉宽
+  /// 后状态被窄窗误触改掉），焦点原地不动。
+  void _togglePcSidebar() {
+    if (!_pcSideExpandable) return;
+    setState(() => _pcSideExpanded = !_pcSideExpanded);
+  }
 
   void _openCalendar() =>
       openPage(context, (_) => CalendarPage(store: widget.store));
@@ -959,13 +1097,19 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       nodes[(at + delta) % nodes.length].requestFocus();
       return KeyEventResult.handled;
     }
-    // 遥控 OK（DPAD_CENTER/手柄 A）：InkWell 只认回车/空格，
-    // 这里补确认键进入当前钮，避免焦点到了按 OK 没反应。
+    // 遥控 OK（DPAD_CENTER/手柄 A）与 PC 回车/空格：统一
+    // 在段表内激活当前钮，避免焦点到了按确认没反应；
+    // handled 后 InkWell 激活意图不再重复触发。
     if (at >= 0 &&
         event is KeyDownEvent &&
         (event.logicalKey == LogicalKeyboardKey.select ||
-            event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
-      if (primary == _sideCalendarFocus) {
+            event.logicalKey == LogicalKeyboardKey.gameButtonA ||
+            event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+            event.logicalKey == LogicalKeyboardKey.space)) {
+      if (primary == _sideMenuFocus) {
+        _togglePcSidebar();
+      } else if (primary == _sideCalendarFocus) {
         _openCalendar();
       } else if (primary == _sideRecommendFocus) {
         _openRecommend();
@@ -984,9 +1128,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (event.logicalKey != LogicalKeyboardKey.arrowRight) {
       return KeyEventResult.ignored;
     }
-    // TV 侧栏右键进顶功能区首钮（站源；动作项右键同样进，
-    // 不停住装死）；无可见功能钮时直进内容，闭环不困死。
-    if (AppScope.of(context).television) {
+    // TV/PC A 方案侧栏右键进顶功能区首钮（站源；动作项
+    // 右键同样进，不停住装死）；无可见功能钮时直进内容，
+    // 闭环不困死。
+    if (_tvLayout) {
       for (final node in _topNodes) {
         if (focusNodeAttached(node)) {
           _topOriginSide = primary;
@@ -1148,9 +1293,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _mineEntry,
       followUpdater: _followUpdater,
       // 形态可中途切换，上边缘出口按当前形态动态分发：
-      // TV 回顶功能区，平板回侧栏我的钮。
+      // TV/PC A 方案回顶功能区，平板回侧栏我的钮。
       onExitUp: () {
-        if (AppScope.of(context).television) {
+        if (_tvLayout) {
           focusTopFunctional();
         } else {
           _tabFocus[AppTab.mine.index].requestFocus();
@@ -1162,18 +1307,33 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final television = AppScope.of(context).television;
+    final pcTv = _pcTv;
     final tabs = _tabs;
     final home = tabs.first;
     if (!tabs.contains(_tab)) {
-      // 形态切 TV 时停在追剧/历史映射我的（TV 无此二 tab，
-      // 入口都在我的页）；无站源初始落我的同理走 home。
+      // 形态切 TV/PC A 方案时停在追剧/历史映射我的（无此
+      // 二 tab，入口都在我的页）；无站源初始落我的走 home。
       _tab =
-          television &&
+          _tvLayout &&
               (_tab == AppTab.follow || _tab == AppTab.history) &&
               tabs.contains(AppTab.mine)
           ? AppTab.mine
           : home;
     }
+    // PC 窗口缩放跨 1200 断点保焦：展开钮随断点卸载时
+    // 焦点正停在它上面就落回设置钮，不悬空；其余节点同
+    // 树保留、焦点天然不动。展开状态保留，拉宽自动恢复。
+    final pcWide = pcTv && _pcSideExpandable;
+    if (_wasPcWide &&
+        !pcWide &&
+        FocusManager.instance.primaryFocus == _sideMenuFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && focusNodeAttached(_sideSettingsFocus)) {
+          _sideSettingsFocus.requestFocus();
+        }
+      });
+    }
+    _wasPcWide = pcWide;
     _visitedTabs.add(_tab);
     final stack = NotificationListener<NavigationNotification>(
       onNotification: (_) {
@@ -1347,76 +1507,360 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
             ),
           ),
         ),
-        FormFactor.pad || FormFactor.window => _wide(pages),
+        FormFactor.pad => _wide(pages),
+        // PC A 方案全套照 TV：window 默认走 TV 窄侧栏五入口
+        // +顶功能区（双模输入见 _pcTvShell）；旧形态保险
+        // 开关打开时回原 _wide 宽侧栏，一字不动。
+        FormFactor.window => pcTv ? _pcTvShell(pages) : _wide(pages),
         // TV 壳层对齐糖葫芦：窄左侧栏（逻辑宽 7.5% 钳 72–120）（发现/推荐/我的/
         // 下载/设置，上下移焦不切页、OK 进入）+ 右侧顶
         // 功能区（站源/排行榜/新剧日历/搜索）+ 内容。
         // push 页走根路由整屏覆盖；tab 内子页 covered 时
         // 侧栏/顶功能区常驻（与平板同口径）。
-        FormFactor.television => Scaffold(
-          body: Row(
-            children: [
-              Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: _onSideKey,
-                child: _SideBar(
-                  television: true,
-                  tabFocus: _tabFocus,
-                  menuFocus: _sideMenuFocus,
-                  calendarFocus: _sideCalendarFocus,
-                  settingsFocus: _sideSettingsFocus,
-                  recommendFocus: _sideRecommendFocus,
-                  downloadsFocus: _sideDownloadsFocus,
-                  store: widget.store,
-                  v3: _v3Ui,
-                  tabs: _tabs,
-                  selected: _tab,
-                  expanded: true,
-                  // TV 下载角标挂侧栏下载项，「我的」不再挂。
-                  badged: (_, icon) => icon,
-                  downloadBadge: (icon) =>
-                      _DownloadBadge(downloads: _downloads!, child: icon),
-                  onSelect: _tap,
-                  onCalendar: _openCalendar,
-                  onSettings: _openSettings,
-                  onRecommend: _openRecommend,
-                  onDownloads: _openDownloads,
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  children: [
-                    Focus(
-                      focusNode: _header,
-                      canRequestFocus: false,
-                      skipTraversal: true,
-                      onFocusChange: (focused) =>
-                          setState(() => _headerFocused = focused),
-                      onKeyEvent: _onTopKey,
-                      child: _topNav(),
-                    ),
-                    Expanded(
-                      child: Focus(
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        onKeyEvent: _onContentKey,
-                        child: SafeArea(
-                          top: false,
-                          left: false,
-                          right: false,
-                          child: pages,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+        FormFactor.television => _tvLayoutShell(pages),
       },
     );
+  }
+
+  /// TV 同族壳层（真 TV 与 PC A 方案共用）：窄侧栏五入口
+  /// +顶功能区+内容，段表 handler 同一套。PC 差异只在
+  /// 输入层：侧栏可展开带字（宽窗）、底钮/Ctrl+B 折叠、
+  /// 内容下保留停靠播放条、push 页走 tab 路由侧栏常驻
+  /// （鼠标随时可切，见 openPage 的 window 口径）。
+  Widget _tvLayoutShell(Widget pages) {
+    final pc = _pcTv;
+    return Scaffold(
+      body: Row(
+        children: [
+          Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _onSideKey,
+            child: _SideBar(
+              television: true,
+              pcTv: pc,
+              wide: pc && _pcSideExpandable && _pcSideExpanded,
+              tabFocus: _tabFocus,
+              menuFocus: _sideMenuFocus,
+              calendarFocus: _sideCalendarFocus,
+              settingsFocus: _sideSettingsFocus,
+              recommendFocus: _sideRecommendFocus,
+              downloadsFocus: _sideDownloadsFocus,
+              store: widget.store,
+              v3: _v3Ui,
+              tabs: _tabs,
+              selected: _tab,
+              expanded: true,
+              // TV 下载角标挂侧栏下载项，「我的」不再挂。
+              badged: (_, icon) => icon,
+              downloadBadge: (icon) =>
+                  _DownloadBadge(downloads: _downloads!, child: icon),
+              onSelect: _tap,
+              onCalendar: _openCalendar,
+              onSettings: _openSettings,
+              onRecommend: _openRecommend,
+              onDownloads: _openDownloads,
+              // PC 宽窗侧栏底展开/收起钮（鼠标可达性，键盘
+              // 走 Ctrl+B/段表下键）；窄窗强制窄栏不摆死钮，
+              // 真 TV 无此钮。
+              onToggle: pc && _pcSideExpandable ? _togglePcSidebar : null,
+            ),
+          ),
+          Expanded(
+            child: Column(
+              children: [
+                Focus(
+                  focusNode: _header,
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onFocusChange: (focused) =>
+                      setState(() => _headerFocused = focused),
+                  onKeyEvent: _onTopKey,
+                  child: _topNav(),
+                ),
+                Expanded(
+                  child: Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onKeyEvent: _onContentKey,
+                    child: SafeArea(
+                      top: false,
+                      left: false,
+                      right: false,
+                      child: pages,
+                    ),
+                  ),
+                ),
+                // PC 停靠播放条保留（旧形态同位）；TV 全屏
+                // 播放不摆。无播放时自身收拢不占高。
+                if (pc)
+                  DockedPlaybackBar(store: widget.store, bottomInset: true),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// PC Esc 退页：输入框聚焦让给输入框（app 层先退出
+  /// 编辑），发现批量态先退批量，其余退当前 tab 子页；
+  /// 根页不退。返回 true 表示已处理。弹窗盖住壳层时
+  /// 不插手，Esc 归弹窗自己。
+  bool _pcEscape() {
+    // 弹窗/详情盖住壳层且无登记页时不插手；动作/搜索页
+    // 盖住壳层正是要关的对象，放行到下方根路由分支。
+    if (!_shellCurrent && _pushedAction == null && !_searchOpen) {
+      return false;
+    }
+    // 登记页输入框聚焦：第一下 Esc 先退出编辑（不退页），
+    // 第二下才关页。不能只靠 app 层 late handler——焦点链
+    // 上 DismissIntent 先 handled 吃掉 Esc，late 轮不到。
+    if ((_pushedAction != null || _searchOpen) && focusedTextField() != null) {
+      final primaryContext = FocusManager.instance.primaryFocus?.context;
+      final route = primaryContext == null
+          ? null
+          : ModalRoute.of(primaryContext);
+      if (route is PopupRoute) return false;
+      FocusManager.instance.primaryFocus?.unfocus();
+      _escapePopGate.tryPop(DateTime.now(), textFieldFocused: false);
+      return true;
+    }
+    if (!_escapePopGate.tryPop(
+      DateTime.now(),
+      textFieldFocused: focusedTextField() != null,
+    )) {
+      return false;
+    }
+    if (_tab == AppTab.explore &&
+        (_v3Home.currentState?.exitDiscoverBatchIfActive() ?? false)) {
+      return true;
+    }
+    final navigator = _navigator;
+    if (navigator != null && navigator.canPop()) {
+      unawaited(navigator.maybePop());
+      return true;
+    }
+    // 动作/搜索页走根路由全屏：Esc 关它回壳层。弹窗
+    // （PopupRoute）盖在上面时不插手，Esc 先关弹窗；
+    // 详情/播放等未登记页不接管，归页面与 late handler。
+    if (_pushedAction != null || _searchOpen) {
+      final primaryContext = FocusManager.instance.primaryFocus?.context;
+      final route = primaryContext == null
+          ? null
+          : ModalRoute.of(primaryContext);
+      if (route is PopupRoute) return false;
+      final root = Navigator.of(context, rootNavigator: true);
+      if (root.canPop()) {
+        root.pop();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// PC 顶功能区键盘激活（回车/空格/确认键）：与鼠标
+  /// 点击共用同一动作与还焦口径。
+  void _activateTop(FocusNode node) {
+    final store = widget.store;
+    final source = store.canBrowse && store.source.isNotEmpty
+        ? SourceSite.byId(store.source)
+        : null;
+    if (node == _topSourceFocus) {
+      if (source == null) return;
+      final anchor = _topSourceFocus.context ?? context;
+      unawaited(
+        _topAction(
+          () => pickSource(anchor, store),
+          restoreFocus: _topSourceFocus,
+        ),
+      );
+    } else if (node == _topFilterFocus) {
+      unawaited(
+        _topAction(
+          () async => _v3Home.currentState?.openDiscoverFilter(),
+          restoreFocus: _topFilterFocus,
+        ),
+      );
+    } else if (node == _topRankingFocus) {
+      unawaited(
+        _topAction(
+          () => openPage(context, (_) => RankingsPage(store: store)),
+          restoreFocus: _topRankingFocus,
+        ),
+      );
+    } else if (node == _topBatchFocus) {
+      _v3Home.currentState?.toggleDiscoverBatch();
+    } else if (node == _topCalendarFocus) {
+      unawaited(
+        _topAction(
+          () => openPage(context, (_) => CalendarPage(store: store)),
+          restoreFocus: _topCalendarFocus,
+        ),
+      );
+    } else if (node == _topSearchFocus && source != null) {
+      unawaited(
+        _topAction(() => _openSearch(source), restoreFocus: _topSearchFocus),
+      );
+    }
+  }
+
+  /// PC 壳层段表键盘分发（early handler，见 initState）：
+  /// 焦点在侧栏/顶功能区/壳层根节点时方向键走 TV 段表、
+  /// 确认键激活、Esc 退页；焦点在内容区时不插手（内容
+  /// 段表走焦点链，待 app 层放行 pcTvLayout）。
+  KeyEventResult _pcEarlyKey(KeyEvent event) {
+    if (!mounted || event is KeyUpEvent || !_pcTv) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (event is! KeyDownEvent ||
+          keyboard.isControlPressed ||
+          keyboard.isAltPressed ||
+          keyboard.isMetaPressed ||
+          keyboard.isShiftPressed) {
+        return KeyEventResult.ignored;
+      }
+      return _pcEscape() ? KeyEventResult.handled : KeyEventResult.ignored;
+    }
+    // Ctrl 组合键：动作/搜索页盖住壳层时 CallbackShortcuts
+    // 不在焦点链上，靠这里分发；弹窗盖住时不插手。
+    if (keyboard.isControlPressed &&
+        !keyboard.isAltPressed &&
+        !keyboard.isMetaPressed &&
+        event is KeyDownEvent) {
+      final primaryContext = FocusManager.instance.primaryFocus?.context;
+      final route = primaryContext == null
+          ? null
+          : ModalRoute.of(primaryContext);
+      if (route is PopupRoute) return KeyEventResult.ignored;
+      switch (event.logicalKey) {
+        case LogicalKeyboardKey.keyB:
+          if (_shellCurrent) _togglePcSidebar();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.keyK:
+        case LogicalKeyboardKey.keyF:
+          _openSearchShortcut();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.digit1:
+        case LogicalKeyboardKey.digit2:
+        case LogicalKeyboardKey.digit3:
+        case LogicalKeyboardKey.digit4:
+        case LogicalKeyboardKey.digit5:
+          _selectDestination(switch (event.logicalKey) {
+            LogicalKeyboardKey.digit1 => TvSideDestination.explore,
+            LogicalKeyboardKey.digit2 => TvSideDestination.recommend,
+            LogicalKeyboardKey.digit3 => TvSideDestination.mine,
+            LogicalKeyboardKey.digit4 => TvSideDestination.downloads,
+            _ => TvSideDestination.settings,
+          });
+          return KeyEventResult.handled;
+        default:
+          return KeyEventResult.ignored;
+      }
+    }
+    if (keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return KeyEventResult.ignored;
+    final inSide = _sideNodes.contains(primary);
+    final inTop = _topNodes.contains(primary);
+    return switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp ||
+      LogicalKeyboardKey.arrowDown ||
+      LogicalKeyboardKey.arrowLeft ||
+      LogicalKeyboardKey.arrowRight =>
+        inSide
+            ? _onSideKey(primary, event)
+            : inTop
+            ? _onTopKey(primary, event)
+            : primary == _pcShellFocus
+            ? _onPcShellKey(primary, event)
+            : KeyEventResult.ignored,
+      LogicalKeyboardKey.enter ||
+      LogicalKeyboardKey.numpadEnter ||
+      LogicalKeyboardKey.space ||
+      LogicalKeyboardKey.select ||
+      LogicalKeyboardKey.gameButtonA =>
+        event is! KeyDownEvent
+            ? KeyEventResult.ignored
+            : inSide
+            ? _onSideKey(primary, event)
+            : inTop
+            ? () {
+                _activateTop(primary);
+                return KeyEventResult.handled;
+              }()
+            : KeyEventResult.ignored,
+      _ => KeyEventResult.ignored,
+    };
+  }
+
+  /// PC 双模输入层：鼠标点击/hover/滚轮走控件自身，
+  /// 键盘快捷键与旧形态同口径并扩到五入口——Ctrl+B 折叠
+  /// 展开侧栏、Ctrl+K/F 搜索、Ctrl+1~5 发现/推荐/我的/
+  /// 下载/设置、Esc 退子页（发现批量态先退批量）。
+  /// 焦点白边复用 FocusRing 的 highlightMode 机制：键盘
+  /// 操作 traditional 显边、鼠标操作 touch 隐边（app.dart
+  /// 对 window 用 automatic 策略，不常显）。
+  Widget _pcTvShell(Widget pages) {
+    return CallbackShortcuts(
+      bindings: {
+        // Esc 主路径走 _pcEarlyKey（焦点悬空/搜索页退出
+        // 编辑后焦点不在壳层链上时也能退页）；此绑定兜底，
+        // EscapePopGate 防两路重复退页。
+        const SingleActivator(LogicalKeyboardKey.escape): _pcEscape,
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true):
+            _togglePcSidebar,
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _openSearchShortcut,
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            _openSearchShortcut,
+        for (final (index, destination) in TvSideDestination.values.indexed)
+          SingleActivator(
+            [
+              LogicalKeyboardKey.digit1,
+              LogicalKeyboardKey.digit2,
+              LogicalKeyboardKey.digit3,
+              LogicalKeyboardKey.digit4,
+              LogicalKeyboardKey.digit5,
+            ][index],
+            control: true,
+          ): () =>
+              _selectDestination(destination),
+      },
+      child: Focus(
+        focusNode: _pcShellFocus,
+        autofocus: true,
+        onKeyEvent: _onPcShellKey,
+        child: _tvLayoutShell(pages),
+      ),
+    );
+  }
+
+  /// PC 方向键入口：焦点停壳层根节点/悬空（启动、鼠标点
+  /// 空白、子页返回未还焦）时，方向键转交侧栏段表同键
+  /// 位移，第一键不吞；焦点在侧栏/顶栏/内容真实节点上
+  /// 时各段表先处理，这里不插手。
+  KeyEventResult _onPcShellKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null &&
+        primary is! FocusScopeNode &&
+        primary != _pcShellFocus) {
+      return KeyEventResult.ignored;
+    }
+    return switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp ||
+      LogicalKeyboardKey.arrowDown ||
+      LogicalKeyboardKey.arrowLeft ||
+      LogicalKeyboardKey.arrowRight => _onSideKey(node, event),
+      _ => KeyEventResult.ignored,
+    };
   }
 
   Widget _badged(AppTab tab, Widget icon) => tab == AppTab.mine
@@ -1557,7 +2001,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     await open();
     if (!mounted) return;
     if (_tab != origin && _tabs.contains(origin)) _select(origin);
-    if (AppScope.of(context).television) {
+    if (_tvLayout) {
       _bumpFocusGeneration();
       final node = restoreFocus ?? _tabFocus[origin.index];
       if (focusNodeAttached(node)) node.requestFocus();
@@ -1620,6 +2064,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           child: InkWell(
                             focusNode: _topSourceFocus,
                             focusColor: Colors.transparent,
+                            hoverColor: Colors.white.withValues(alpha: 0.08),
                             onTap: () => _topAction(
                               () => pickSource(anchor, store),
                               restoreFocus: _topSourceFocus,
@@ -1758,7 +2203,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                     tooltip: tr('搜索'),
                     focusNode: _topSearchFocus,
                     onPressed: () => _topAction(
-                      () => openSearch(context, store, source),
+                      () => _openSearch(source),
                       restoreFocus: _topSearchFocus,
                     ),
                   ),
@@ -1774,7 +2219,16 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _openSearchShortcut() {
     final store = widget.store;
     if (!store.canBrowse || store.source.isEmpty) return;
-    openSearch(context, store, SourceSite.byId(store.source));
+    unawaited(_openSearch(SourceSite.byId(store.source)));
+  }
+
+  /// 打开搜索并登记 _searchOpen（PC Esc/Ctrl+数字接管
+  /// 判据）；顶栏搜索钮与 Ctrl+K/F 共用。
+  Future<void> _openSearch(SourceSite source) async {
+    if (_searchOpen) return;
+    _searchOpen = true;
+    await openSearch(context, widget.store, source);
+    _searchOpen = false;
   }
 }
 
@@ -1788,6 +2242,9 @@ typedef _SideMetrics = ({
   double iconSize,
   double labelSize,
   EdgeInsets labelPadding,
+
+  /// PC 展开带字横排（图标左文字右）；TV 窄栏竖排为 false。
+  bool horizontal,
 });
 
 /// TV 侧栏宽度（301 糖葫芦实测校准）：模拟器 1600px 宽
@@ -1805,24 +2262,43 @@ _SideMetrics _sideMetrics({
   required bool expanded,
   bool compact = false,
   bool television = false,
+  bool wide = false,
   double screenWidth = 1280,
 }) => television
     ? () {
+        if (wide) {
+          // PC 展开带字：与旧形态展开宽同为 208，图标左
+          // 文字右横排，五入口/选中红/焦点白边不变。
+          return (
+            width: 208.0,
+            inset: 12.0,
+            top: 24.0,
+            menuGap: 12.0,
+            spacing: 6.0,
+            itemHeight: 56.0,
+            iconSize: 26.0,
+            labelSize: 16.0,
+            labelPadding: EdgeInsets.zero,
+            horizontal: true,
+          );
+        }
         final width = televisionSideBarWidth(screenWidth);
         final roomy = width >= 100;
         return (
           // TV 侧栏对齐糖葫芦窄栏：图标上文字下竖排，
           // 选中红色图标+红字（无整宽白色胶囊），焦点
           // 白细边区分三态。不写 sideBarExpanded 偏好。
+          // PC 矮窗 compact 收一档，五入口不溢出。
           width: width,
           inset: 10.0,
-          top: 24.0,
+          top: compact ? 12.0 : 24.0,
           menuGap: 12.0,
-          spacing: 6.0,
-          itemHeight: roomy ? 72.0 : 64.0,
-          iconSize: roomy ? 28.0 : 24.0,
-          labelSize: roomy ? 15.0 : 14.0,
+          spacing: compact ? 4.0 : 6.0,
+          itemHeight: compact ? 54.0 : (roomy ? 72.0 : 64.0),
+          iconSize: compact ? 22.0 : (roomy ? 28.0 : 24.0),
+          labelSize: compact ? 13.0 : (roomy ? 15.0 : 14.0),
           labelPadding: EdgeInsets.zero,
+          horizontal: false,
         );
       }()
     : desktop
@@ -1841,6 +2317,7 @@ _SideMetrics _sideMetrics({
         labelSize: 14,
         // 收起时图标在窄栏内居中：栏宽 68、内边距 10、图标 22。
         labelPadding: EdgeInsets.fromLTRB(expanded ? 15 : 13, 0, 14, 0),
+        horizontal: false,
       )
     : (
         // 平板侧栏一个图标宽：72 宽只放图标，
@@ -1860,6 +2337,7 @@ _SideMetrics _sideMetrics({
         // 图标态居中：栏宽 72、内边距 12、胶囊宽 48、图标 22，
         // 左填充 (48-22)/2=13。
         labelPadding: EdgeInsets.fromLTRB(expanded ? 14 : 13, 0, 12, 0),
+        horizontal: false,
       );
 
 class _FreezeOffstage extends StatefulWidget {
@@ -1968,6 +2446,8 @@ class _SideBar extends StatefulWidget {
     required this.tabs,
     this.v3 = false,
     this.television = false,
+    this.pcTv = false,
+    this.wide = false,
     required this.selected,
     required this.expanded,
     required this.badged,
@@ -1999,10 +2479,18 @@ class _SideBar extends StatefulWidget {
   /// V3 侧栏：暖黑底 + 选中白色胶囊黑字（短剧之家风格）。
   final bool v3;
 
-  /// TV 侧栏对齐糖葫芦窄栏、五项连续排列
-  /// （发现/推荐/我的/下载/设置），无菜单钮/日历项/
-  /// 顶底 Spacer；推荐/下载/设置是 push 动作项。
+  /// TV 同族侧栏对齐糖葫芦窄栏、五项连续排列
+  /// （发现/推荐/我的/下载/设置），无日历项；推荐/下载/
+  /// 设置是 push 动作项。真 TV 无菜单钮/顶底 Spacer，
+  /// PC A 方案宽窗底多展开钮（onToggle 非空时）。
   final bool television;
+
+  /// PC A 方案（television 版式 + 双模输入）：矮窗 compact
+  /// 收档、宽窗可展开带字。
+  final bool pcTv;
+
+  /// PC 展开带字横排（调用方已按窗口宽 >=1200 门控）。
+  final bool wide;
   final FocusNode? recommendFocus;
   final FocusNode? downloadsFocus;
   final VoidCallback? onRecommend;
@@ -2036,8 +2524,12 @@ class _SideBarState extends State<_SideBar> {
     final metrics = _sideMetrics(
       desktop: desktop,
       expanded: expanded,
-      compact: !widget.television && MediaQuery.sizeOf(context).height < 540,
+      // PC 矮窗五入口收一档防溢出；真 TV 尺寸恒定不收。
+      compact:
+          (!widget.television || widget.pcTv) &&
+          MediaQuery.sizeOf(context).height < 540,
       television: widget.television,
+      wide: widget.wide,
       screenWidth: MediaQuery.sizeOf(context).width,
     );
     Widget tabItem(int order, AppTab tab) => _SideItem(
@@ -2139,6 +2631,31 @@ class _SideBarState extends State<_SideBar> {
                           destination: TvSideDestination.settings,
                           onTap: widget.onSettings,
                         ),
+                        // PC 宽窗展开/收起钮沉底（鼠标入口，
+                        // Ctrl+B 同效）；真 TV/PC 窄窗不摆。
+                        if (onToggle != null) ...[
+                          const Spacer(),
+                          Align(
+                            alignment: widget.wide
+                                ? Alignment.centerLeft
+                                : Alignment.center,
+                            child: FocusTraversalOrder(
+                              order: const NumericFocusOrder(6),
+                              child: BarButton(
+                                key: const ValueKey('side-toggle'),
+                                focusNode: widget.menuFocus,
+                                size: 44,
+                                icon: widget.wide
+                                    ? Icons.menu_open_rounded
+                                    : Icons.menu_rounded,
+                                tooltip: widget.wide
+                                    ? tr('收起侧栏（Ctrl+B）')
+                                    : tr('展开侧栏（Ctrl+B）'),
+                                onPressed: onToggle,
+                              ),
+                            ),
+                          ),
+                        ],
                       ]
                     : [
                         if (onToggle != null)
@@ -2202,6 +2719,8 @@ class _SideBarState extends State<_SideBar> {
 /// 无整宽白色胶囊。选中 = 红色图标+红字（糖葫芦实测
 /// #F50F23）；聚焦 = 白色细边（FocusRing）。三态可辨：
 /// 聚焦未选中灰+白边、选中未聚焦红无边、两者叠加红+白边。
+/// PC 展开带字时横排（图标左文字右）+选中淡底，鼠标
+/// hover 淡高亮（真 TV 无 hover、版式不变）。
 class _TvSideEntry extends StatelessWidget {
   const _TvSideEntry({
     this.itemKey,
@@ -2233,6 +2752,17 @@ class _TvSideEntry extends StatelessWidget {
       data: IconThemeData(color: effective, size: metrics.iconSize),
       child: icon,
     );
+    final text = Text(
+      label,
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: metrics.labelSize,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        color: effective,
+      ),
+    );
     return FocusRing(
       radius: 16,
       scale: 1.03,
@@ -2242,26 +2772,38 @@ class _TvSideEntry extends StatelessWidget {
           key: itemKey,
           focusNode: focusNode,
           borderRadius: BorderRadius.circular(16),
+          hoverColor: Colors.white.withValues(alpha: 0.08),
           onTap: onTap,
-          child: SizedBox(
-            height: metrics.itemHeight,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                badge?.call(iconWidget) ?? iconWidget,
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: metrics.labelSize,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: effective,
-                  ),
-                ),
-              ],
+          child: Ink(
+            decoration: BoxDecoration(
+              // PC 展开态选中淡底帮鼠标定位；窄栏/TV 不加，
+              // 保持糖葫芦无胶囊口径。
+              color: metrics.horizontal && selected
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: SizedBox(
+              height: metrics.itemHeight,
+              child: metrics.horizontal
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Row(
+                        children: [
+                          badge?.call(iconWidget) ?? iconWidget,
+                          const SizedBox(width: 14),
+                          Expanded(child: text),
+                        ],
+                      ),
+                    )
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        badge?.call(iconWidget) ?? iconWidget,
+                        const SizedBox(height: 4),
+                        text,
+                      ],
+                    ),
             ),
           ),
         ),

@@ -66,7 +66,11 @@ Future<T?> showChoicePanel<T>({
   bool showAllGroup = true,
   Widget? header,
 }) {
-  final form = AppScope.formFactorOf(context);
+  // 版式认 tvLayout：PC A 方案走 TV 右侧抽屉面板，
+  // 鼠标单击/滚轮/点遮罩关闭照常；面板内输入框仍真键盘。
+  final form = AppScope.tvLayoutOf(context)
+      ? FormFactor.television
+      : AppScope.formFactorOf(context);
   final twoLine = options.any((option) => option.translate != null);
   final columns = switch (form) {
     FormFactor.phone => grid.phone,

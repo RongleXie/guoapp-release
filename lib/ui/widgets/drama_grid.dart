@@ -16,41 +16,79 @@ import 'group_card.dart';
 import 'pill_button.dart';
 import 'motion/motion_widgets.dart';
 
-(int, double, double) _gridLayoutFor(FormFactor form, double width) =>
-    switch (form) {
-      FormFactor.phone => (3, V3.cardGap, 22.0),
-      // TV 对齐糖葫芦：窄侧栏（逻辑宽 7.5% 钳 72–120）
-      // 后卡宽目标 ~150，按内容宽算列钳 3–16（4K 低
-      // 密度逻辑宽加列防卡宽失控）。首页/分类页/搜索页/
-      // 骨架屏共用此公式；追剧/历史同公式在各自页面。
-      FormFactor.television => (
-        ((width + V3.cardGapTv) / 168).round().clamp(3, 16),
-        V3.cardGapTv,
-        24.0,
-      ),
-      FormFactor.window => (
-        math.max(2, ((width + 16) / 164).floor()),
-        16.0,
-        24.0,
-      ),
-      FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 22.0),
-    };
+/// PC 全套照 TV 栅格列数（内容宽断点）：<1100 五列、
+/// 1100–1500 六列、1500–1900 七列、>1900 八列；
+/// 超宽时卡宽钳 ~260 再加列，不让卡被拉失控。
+@visibleForTesting
+int pcTvGridColumns(double width) {
+  final byBreakpoint = width < 1100
+      ? 5
+      : width <= 1500
+      ? 6
+      : width <= 1900
+      ? 7
+      : 8;
+  final byCardClamp = ((width + V3.cardGapTv) / (260 + V3.cardGapTv)).ceil();
+  // 窄窗卡宽下限钳 ~140：内容宽 <~770 时减列不挤小卡。
+  final byCardFloor = ((width + V3.cardGapTv) / (140 + V3.cardGapTv)).floor();
+  return math.min(
+    math.max(byBreakpoint, byCardClamp),
+    math.max(3, byCardFloor),
+  );
+}
 
-(int, double, double) _posterGridLayoutFor(FormFactor form, double width) =>
-    switch (form) {
-      FormFactor.phone => (3, V3.cardGap, 22.0),
-      FormFactor.television => (5, V3.cardGapTv, 24.0),
-      FormFactor.pad || FormFactor.window => (() {
-        final desktop = form == FormFactor.window;
-        final minimum = desktop ? 140.0 : 150.0;
-        final gap = 16.0;
-        final columns = ((width + gap) / (minimum + gap)).floor().clamp(1, 99);
-        return (columns, gap, 22.0);
-      })(),
-    };
+(int, double, double) _gridLayoutFor(
+  FormFactor form,
+  double width, {
+  bool pcTv = false,
+}) => pcTv
+    ? (pcTvGridColumns(width), V3.cardGapTv, 24.0)
+    : switch (form) {
+        FormFactor.phone => (3, V3.cardGap, 22.0),
+        // TV 对齐糖葫芦：窄侧栏（逻辑宽 7.5% 钳 72–120）
+        // 后卡宽目标 ~150，按内容宽算列钳 3–16（4K 低
+        // 密度逻辑宽加列防卡宽失控）。首页/分类页/搜索页/
+        // 骨架屏共用此公式；追剧/历史同公式在各自页面。
+        FormFactor.television => (
+          ((width + V3.cardGapTv) / 168).round().clamp(3, 16),
+          V3.cardGapTv,
+          24.0,
+        ),
+        FormFactor.window => (
+          math.max(2, ((width + 16) / 164).floor()),
+          16.0,
+          24.0,
+        ),
+        FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 22.0),
+      };
+
+(int, double, double) _posterGridLayoutFor(
+  FormFactor form,
+  double width, {
+  bool pcTv = false,
+}) => pcTv
+    ? (pcTvGridColumns(width), V3.cardGapTv, 24.0)
+    : switch (form) {
+        FormFactor.phone => (3, V3.cardGap, 22.0),
+        FormFactor.television => (5, V3.cardGapTv, 24.0),
+        FormFactor.pad || FormFactor.window => (() {
+          final desktop = form == FormFactor.window;
+          final minimum = desktop ? 140.0 : 150.0;
+          final gap = 16.0;
+          final columns = ((width + gap) / (minimum + gap)).floor().clamp(
+            1,
+            99,
+          );
+          return (columns, gap, 22.0);
+        })(),
+      };
 
 (int, double, double) _gridLayout(BuildContext context, double width) =>
-    _gridLayoutFor(AppScope.formFactorOf(context), width);
+    _gridLayoutFor(
+      AppScope.formFactorOf(context),
+      width,
+      pcTv: AppScope.pcTvLayoutOf(context),
+    );
 
 /// 栅格列数公式的测试入口（TV 卡宽对齐口径见 _gridLayoutFor）。
 @visibleForTesting
@@ -82,6 +120,7 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
     required this.formFactor,
     required this.textScaler,
     required this.television,
+    this.pcTv = false,
     this.dramaTile = false,
     this.columnsRef,
   });
@@ -92,7 +131,8 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
   }) => AdaptivePosterGridDelegate(
     formFactor: AppScope.formFactorOf(context),
     textScaler: MediaQuery.textScalerOf(context),
-    television: AppScope.of(context).television,
+    television: AppScope.tvLayoutOf(context),
+    pcTv: AppScope.pcTvLayoutOf(context),
     dramaTile: true,
     columnsRef: columnsRef,
   );
@@ -103,7 +143,8 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
   }) => AdaptivePosterGridDelegate(
     formFactor: AppScope.formFactorOf(context),
     textScaler: MediaQuery.textScalerOf(context),
-    television: AppScope.of(context).television,
+    television: AppScope.tvLayoutOf(context),
+    pcTv: AppScope.pcTvLayoutOf(context),
     dramaTile: false,
     columnsRef: columnsRef,
   );
@@ -111,6 +152,7 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
   final FormFactor formFactor;
   final TextScaler textScaler;
   final bool television;
+  final bool pcTv;
   final bool dramaTile;
   final GridColumnsRef? columnsRef;
 
@@ -118,8 +160,8 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
   SliverGridLayout getLayout(SliverConstraints constraints) {
     final width = constraints.crossAxisExtent;
     final (columns, spacing, runSpacing) = dramaTile
-        ? _gridLayoutFor(formFactor, width)
-        : _posterGridLayoutFor(formFactor, width);
+        ? _gridLayoutFor(formFactor, width, pcTv: pcTv)
+        : _posterGridLayoutFor(formFactor, width, pcTv: pcTv);
     columnsRef?.value = columns;
     final usableWidth = math.max(0.0, width - spacing * (columns - 1));
     final tileWidth = usableWidth / columns;
@@ -149,6 +191,7 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
       oldDelegate.formFactor != formFactor ||
       oldDelegate.textScaler != textScaler ||
       oldDelegate.television != television ||
+      oldDelegate.pcTv != pcTv ||
       oldDelegate.dramaTile != dramaTile;
 }
 
@@ -256,6 +299,7 @@ class DramaSliverGrid extends StatefulWidget {
     this.onLeftEdge,
     this.onDownEdge,
     this.focusHandle,
+    this.contextActionsOf,
   });
   final bool exploreBlur;
   final FocusNode? firstFocusNode;
@@ -287,6 +331,10 @@ class DramaSliverGrid extends StatefulWidget {
 
   /// 页脚回落网格的把手，见 [DramaGridFocusHandle]。
   final DramaGridFocusHandle? focusHandle;
+
+  /// PC（pcTvLayout）卡片右键菜单动作（按剧生成，只传
+  /// 真实可达项）；不传右键走原 onMore。
+  final List<DramaContextAction> Function(Drama drama)? contextActionsOf;
 
   @override
   State<DramaSliverGrid> createState() => _DramaSliverGridState();
@@ -458,7 +506,9 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
   KeyEventResult _onTileKey(int index, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final form = AppScope.formFactorOf(context);
-    if (form != FormFactor.pad && form != FormFactor.television) {
+    // PC 全套照 TV：方向键走显式段表（键盘模式），
+    // 鼠标单击/滚轮照常，hover 不抢焦点。
+    if (form != FormFactor.pad && !AppScope.tvLayoutOf(context)) {
       return wrapGridRow(index, _columns.value, widget.items.length, event);
     }
     final columns = _columns.value < 1 ? 1 : _columns.value;
@@ -529,6 +579,7 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
             exploreBlur: widget.exploreBlur,
             onTap: () => widget.onOpen(drama),
             onMore: widget.onMore == null ? null : () => widget.onMore!(drama),
+            contextActions: widget.contextActionsOf?.call(drama) ?? const [],
             followed: widget.followedOf?.call(drama),
             onFollow: widget.onMore == null
                 ? null
@@ -668,8 +719,8 @@ class _FeedFooterState extends State<FeedFooter> {
   bool get _retryShown =>
       widget.feed.error.isNotEmpty && !widget.feed.loadingMore;
 
-  static bool _isRemote(FormFactor form) =>
-      form == FormFactor.pad || form == FormFactor.television;
+  bool _isRemote(FormFactor form) =>
+      form == FormFactor.pad || AppScope.tvLayoutOf(context);
 
   @override
   void initState() {
@@ -806,7 +857,7 @@ class _FeedFooterState extends State<FeedFooter> {
   KeyEventResult _onRetryKey(KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final form = AppScope.formFactorOf(context);
-    if (form != FormFactor.pad && form != FormFactor.television) {
+    if (form != FormFactor.pad && !AppScope.tvLayoutOf(context)) {
       return KeyEventResult.ignored;
     }
     switch (event.logicalKey) {

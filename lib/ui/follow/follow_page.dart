@@ -133,7 +133,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     // 重试到入口真持焦或用户已在本页移焦为止。
     if (widget.entryFocus == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !AppScope.of(context).television) return;
+        if (!mounted || !AppScope.tvLayoutOf(context)) return;
         var attempts = 0;
         void land() {
           if (!mounted || pageRouteCovered(context)) return;
@@ -239,7 +239,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
 
   void _keepFocus(FocusNode target) =>
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !AppScope.of(context).television) return;
+        if (!mounted || !AppScope.tvLayoutOf(context)) return;
         final focused = FocusManager.instance.primaryFocus;
         if (focused != null && focused is! FocusScopeNode) return;
         if (target.context?.mounted ?? false) {
@@ -429,7 +429,13 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _finishEditing();
         },
-        child: switch (AppScope.formFactorOf(context)) {
+        // 版式认 tvLayout：PC A 方案走 TV 追剧版式，
+        // 搜索框真键盘（内置键盘只真 TV，SearchField 门控）。
+        child: switch (
+          AppScope.tvLayoutOf(context)
+              ? FormFactor.television
+              : AppScope.formFactorOf(context)
+        ) {
           FormFactor.phone => _phone(context, view),
           FormFactor.pad || FormFactor.window => _wide(context, view),
           FormFactor.television => _television(context, view),
@@ -1069,6 +1075,11 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     );
   }
 
+  /// TV 页边距：overscan 只真 TV，PC 用 TV 页边距 40。
+  double get _tvInset => AppScope.pcTvLayoutOf(context)
+      ? V3.pageInset(FormFactor.television)
+      : televisionInset;
+
   Widget _television(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
@@ -1079,17 +1090,12 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
         child: _content(
           context,
           view,
-          inset: televisionInset,
+          inset: _tvInset,
           top: 14,
           header: [
             if (view.follows.isNotEmpty || view.selection != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  televisionInset,
-                  0,
-                  televisionInset,
-                  8,
-                ),
+                padding: EdgeInsets.fromLTRB(_tvInset, 0, _tvInset, 8),
                 child: SizedBox(
                   height: 48,
                   child: FadeSwitcher(
@@ -1121,7 +1127,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
                   ),
                 ),
               ),
-            if (_v3 && view.selection == null) _tabsRow(inset: televisionInset),
+            if (_v3 && view.selection == null) _tabsRow(inset: _tvInset),
           ],
         ),
       ),
@@ -1167,7 +1173,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
         ? null
         : (updated.firstOrNull ?? rest.first);
     final pullable =
-        !AppScope.of(context).television &&
+        !AppScope.tvLayoutOf(context) &&
         view.selection == null &&
         widget.updater?.supportsRefresh == true &&
         _hasRefreshTargets(view);
@@ -1175,11 +1181,17 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     // 5 列，1920 屏卡宽 340+，3 项右侧大片留白像空态
     // （豆包二轮 P2）。按内容宽算列数，3 项仍是 3 张小卡
     // + 自然留白，不编数据填充。手机/平板/PC 不动。
-    final television = AppScope.of(context).television;
+    final television = AppScope.tvLayoutOf(context);
     final SliverGridDelegate delegate;
     if (television) {
-      final width = MediaQuery.sizeOf(context).width - inset * 2;
-      final columns = ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
+      // PC 内容宽扣窄侧栏下限估算，列数按断点；真 TV 原口径。
+      final width =
+          MediaQuery.sizeOf(context).width -
+          inset * 2 -
+          (AppScope.pcTvLayoutOf(context) ? 72 : 0);
+      final columns = AppScope.pcTvLayoutOf(context)
+          ? pcTvGridColumns(width)
+          : ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
       _gridColumns.value = columns;
       final tileWidth = (width - V3.cardGapTv * (columns - 1)) / columns;
       delegate = SliverGridDelegateWithFixedCrossAxisCount(
@@ -1244,12 +1256,12 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
                           : Icons.search_off_rounded,
                       action:
                           view.follows.isEmpty &&
-                              AppScope.of(context).television
+                              AppScope.tvLayoutOf(context)
                           ? tr('返回')
                           : null,
                       actionFocusNode:
                           view.follows.isEmpty &&
-                              AppScope.of(context).television
+                              AppScope.tvLayoutOf(context)
                           ? _entry
                           : null,
                       onAction: _emptyBack,
@@ -1329,7 +1341,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
           SliverPadding(
             padding: EdgeInsets.only(
               // 手机悬浮底栏压在内容上，底部留白避开胶囊栏+搜索圆钮。
-              bottom: AppScope.of(context).television
+              bottom: AppScope.tvLayoutOf(context)
                   ? 27
                   : AppScope.formFactorOf(context) == FormFactor.phone && _v3
                   ? 110 + ShellTabBar.bottomInsetOf(context)
@@ -1406,6 +1418,23 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       onMore: selection == null
           ? () => setState(() => _selection = {entry.key})
           : null,
+      // PC 右键菜单（编辑态不摆，右键走原编辑入口）。
+      contextActions: selection == null
+          ? dramaContextActions(
+              context,
+              widget.store,
+              drama,
+              onDetail: () => _open(entry),
+              onPlay: () => openPage<void>(
+                context,
+                (_) => DetailPage(
+                  store: widget.store,
+                  drama: drama,
+                  autoplay: true,
+                ),
+              ),
+            )
+          : const [],
     );
   }
 }

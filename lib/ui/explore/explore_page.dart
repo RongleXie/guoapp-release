@@ -24,6 +24,7 @@ import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
+import '../widgets/drama_tile.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/page_header.dart';
@@ -162,7 +163,8 @@ class ExplorePageState extends State<ExplorePage> {
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
-    return form == FormFactor.pad || form == FormFactor.television;
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    return form == FormFactor.pad || AppScope.tvLayoutOf(context);
   }
 
   void _focus(FocusNode node) {
@@ -422,7 +424,7 @@ class ExplorePageState extends State<ExplorePage> {
   void _selectTab(String id) {
     // 分类 OK：焦点落第一张图（TV/平板遥控形态）。
     final remote =
-        AppScope.of(context).television ||
+        AppScope.tvLayoutOf(context) ||
         AppScope.formFactorOf(context) == FormFactor.pad;
     if (remote) _pendingFirstTile = true;
     if (id != _explore!.tab.id) {
@@ -557,8 +559,10 @@ class ExplorePageState extends State<ExplorePage> {
         }
       }
       final form = AppScope.formFactorOf(context);
-      final television = form == FormFactor.television;
-      final desktop = form == FormFactor.window;
+      // 版式认 tvLayout：PC A 方案分类/筛选/栅格同 TV，
+      // 顶栏交壳层；旧 PC 形态不变。
+      final television = AppScope.tvLayoutOf(context);
+      final desktop = form == FormFactor.window && !television;
       _paged = _swipes(form);
       if (!_paged) {
         _resetScroll(explore, force: _wasPaged, restoreOffset: !television);
@@ -619,12 +623,16 @@ class ExplorePageState extends State<ExplorePage> {
       }
       // 宽屏内容限宽约 1680 居中，超宽屏不把网格/筛选拉散。
       final inset =
-          switch (form) {
-            FormFactor.phone => 16.0,
-            FormFactor.pad || FormFactor.window => 32.0,
-            FormFactor.television => televisionInset,
-          } +
-          (form == FormFactor.window || form == FormFactor.pad
+          (television
+              ? (form == FormFactor.television
+                    ? televisionInset
+                    : V3.pageInset(FormFactor.television))
+              : switch (form) {
+                  FormFactor.phone => 16.0,
+                  FormFactor.pad || FormFactor.window => 32.0,
+                  FormFactor.television => televisionInset,
+                }) +
+          (desktop || form == FormFactor.pad
               ? math.max(0.0, (MediaQuery.sizeOf(context).width - 1680) / 2)
               : 0.0);
       final tabs = ListenableBuilder(
@@ -646,8 +654,7 @@ class ExplorePageState extends State<ExplorePage> {
             ],
             selected: explore.tab.id,
             selectedFocusNode: _selectedTabFocus,
-            focusNodeOf:
-                (form == FormFactor.pad || form == FormFactor.television)
+            focusNodeOf: (form == FormFactor.pad || television)
                 ? _tabNode
                 : null,
             onDown: _tabDown,
@@ -1192,7 +1199,8 @@ class ExplorePageState extends State<ExplorePage> {
       return _ExploreContent(status: _status(feed, inset, selected: selected));
     }
     final phone = AppScope.formFactorOf(context) == FormFactor.phone;
-    final desktop = AppScope.formFactorOf(context) == FormFactor.window;
+    final desktop =
+        AppScope.formFactorOf(context) == FormFactor.window && !television;
     return _ExploreContent(
       grid: _grid(
         explore,
@@ -1212,7 +1220,9 @@ class ExplorePageState extends State<ExplorePage> {
 
   Widget _status(DramaFeed feed, double inset, {bool selected = true}) {
     if (feed.loading) {
-      final desktop = AppScope.formFactorOf(context) == FormFactor.window;
+      final desktop =
+          AppScope.formFactorOf(context) == FormFactor.window &&
+          !AppScope.tvLayoutOf(context);
       return DramaGridSkeleton(
         key: const ValueKey('loading'),
         padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
@@ -1318,6 +1328,13 @@ class ExplorePageState extends State<ExplorePage> {
               focusHandle: _gridHandle(tab.id),
               onOpen: _open,
               onMore: (drama) => quickFollow(context, widget.store, drama),
+              contextActionsOf: (drama) => dramaContextActions(
+                context,
+                widget.store,
+                drama,
+                onDetail: () => _open(drama),
+                onPlay: () => _open(drama, autoplay: true),
+              ),
             ),
           ),
         ),
