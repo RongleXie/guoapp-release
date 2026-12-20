@@ -157,6 +157,13 @@ class AdaptivePosterGridDelegate extends SliverGridDelegate {
 /// [hasNextGroup]/[hasPreviousGroup]：组末右键进下一组首项、
 /// 组首左键回上一组末项，不在组边界吞键停住（组内只有
 /// 一项时右键曾全死，下一组够不着）。
+///
+/// 跨组优先走 [onNextGroup]/[onPreviousGroup] 显式落点：
+/// 下一组首项可能在懒 sliver 屏外未挂载，nextFocus 的
+/// traversal 顺序里根本没有它，调用失败还返回 handled
+/// 就会吞键卡在组末。显式回调负责先滚再落焦（返回
+/// true 表示已受理落焦链）；返回 false 或无回调且遍历
+/// 失败时返回 ignored，交外层几何查找兜底，不吞键。
 KeyEventResult wrapGridRow(
   int index,
   int columns,
@@ -164,6 +171,8 @@ KeyEventResult wrapGridRow(
   KeyEvent event, {
   bool hasNextGroup = false,
   bool hasPreviousGroup = false,
+  bool Function()? onNextGroup,
+  bool Function()? onPreviousGroup,
 }) {
   if (event is KeyUpEvent) return KeyEventResult.ignored;
   final primary = FocusManager.instance.primaryFocus;
@@ -171,12 +180,28 @@ KeyEventResult wrapGridRow(
   switch (event.logicalKey) {
     case LogicalKeyboardKey.arrowRight
         when index % columns == columns - 1 || index == last:
-      if (index < last || hasNextGroup) primary?.nextFocus();
-      return KeyEventResult.handled;
+      if (index < last) {
+        return (primary?.nextFocus() ?? false)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+      if (!hasNextGroup) return KeyEventResult.handled;
+      if (onNextGroup != null) {
+        return onNextGroup() ? KeyEventResult.handled : KeyEventResult.ignored;
+      }
+      return (primary?.nextFocus() ?? false)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
     case LogicalKeyboardKey.arrowLeft
         when index % columns == 0 && (index > 0 || hasPreviousGroup):
-      primary?.previousFocus();
-      return KeyEventResult.handled;
+      if (index == 0 && onPreviousGroup != null) {
+        return onPreviousGroup()
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+      return (primary?.previousFocus() ?? false)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
     default:
       return KeyEventResult.ignored;
   }

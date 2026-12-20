@@ -57,6 +57,12 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   late final _ownsFirstPoster = widget.entryFocus == null;
   final _editButton = FocusNode();
   final _searchField = FocusNode();
+  // 每条记录一个稳定焦点节点（首项走 _firstPoster 壳层
+  // 入口节点）：跨时段组落焦认显式目标节点，不靠
+  // nextFocus traversal——下一组首项在懒 sliver 屏外
+  // 未挂载时遍历里没有它，会吞键卡在组末。
+  final _posterNodes = <String, FocusNode>{};
+  final _scrollController = ScrollController();
   final _entered = <Object>{};
   final _gridColumns = GridColumnsRef();
   Set<String>? _selection;
@@ -88,6 +94,10 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     if (_ownsFirstPoster) _firstPoster.dispose();
     _editButton.dispose();
     _searchField.dispose();
+    for (final node in _posterNodes.values) {
+      node.dispose();
+    }
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -138,6 +148,32 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       );
     }
   });
+
+  /// [entry] 的海报焦点节点：全表首项用壳层入口节点
+  /// [_firstPoster]，其余用稳定节点表（跨组显式落焦与
+  /// 重建还焦都认它，不随懒 sliver 挂载/卸载换节点）。
+  FocusNode _nodeFor(WatchEntry entry, WatchEntry? first) => entry == first
+      ? _firstPoster
+      : _posterNodes.putIfAbsent(entry.drama.id, FocusNode.new);
+
+  /// 跨时段组显式落焦：目标可能在懒 sliver 屏外未挂载，
+  /// 先按方向滚半屏多、逐帧重试到构建出来再落焦
+  /// （ensureFocus），不靠 nextFocus traversal 撞未挂载
+  /// 节点吞键。恒返回 true 表示已受理落焦链。
+  bool _focusAcrossGroup(WatchEntry target, WatchEntry? first, int direction) {
+    ensureFocus(
+      _nodeFor(target, first),
+      scrollIntoView: () {
+        if (!_scrollController.hasClients) return;
+        final position = _scrollController.position;
+        final next =
+            (position.pixels + direction * position.viewportDimension * 0.6)
+                .clamp(position.minScrollExtent, position.maxScrollExtent);
+        if (next != position.pixels) _scrollController.jumpTo(next);
+      },
+    );
+    return true;
+  }
 
   void _startEditing() {
     setState(() => _selection = {});
@@ -832,11 +868,13 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
           .add(entry);
     }
     final first = view.shown.firstOrNull;
+    final periodGroups = periods.entries.toList();
     final delegate = AdaptivePosterGridDelegate.progress(
       context,
       columnsRef: _gridColumns,
     );
     return CustomScrollView(
+      controller: _scrollController,
       slivers: [
         SliverPadding(
           padding: EdgeInsets.only(top: top),
@@ -868,7 +906,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
           )
         else ...[
           for (final (periodIndex, MapEntry(key: period, value: entries))
-              in periods.entries.indexed) ...[
+              in periodGroups.indexed) ...[
             // 手机 V3 参考图无时段分组标题，记录卡直接排列。
             if (!(_v3 && AppScope.formFactorOf(context) == FormFactor.phone))
               SliverPadding(
@@ -930,8 +968,25 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                         _gridColumns.value,
                         entries.length,
                         event,
-                        hasNextGroup: periodIndex < periods.length - 1,
+                        hasNextGroup: periodIndex < periodGroups.length - 1,
                         hasPreviousGroup: periodIndex > 0,
+                        // 跨组显式落点：下一组首项/上一组末项
+                        // 的稳定节点，先滚再落焦，目标未挂载
+                        // 也不吞键（nextFocus 遍历撞不到它）。
+                        onNextGroup: periodIndex < periodGroups.length - 1
+                            ? () => _focusAcrossGroup(
+                                periodGroups[periodIndex + 1].value.first,
+                                first,
+                                1,
+                              )
+                            : null,
+                        onPreviousGroup: periodIndex > 0
+                            ? () => _focusAcrossGroup(
+                                periodGroups[periodIndex - 1].value.last,
+                                first,
+                                -1,
+                              )
+                            : null,
                       ),
                       child: EnterOnce(
                         id: entry.drama.id,
@@ -941,7 +996,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                           context,
                           entry,
                           view.selection,
-                          focusNode: entry == first ? _firstPoster : null,
+                          focusNode: _nodeFor(entry, first),
                         ),
                       ),
                     );

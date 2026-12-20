@@ -321,6 +321,90 @@ void main() {
     _expectFocusOn(tester, find.text('打开历史'), '返回还焦入口钮');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
+  testWidgets('历史同组行中格右键逐格右移，左键逐格回', (tester) async {
+    _tv(tester);
+    final store = await _store(tester);
+    final today = DateTime.now();
+    // 固定今天正午起逐分钟递减：执行时刻在凌晨也不跨日
+    // 分组，全部同一时段组（今天）、TV 5 列一行。行中格
+    // 右键是常用路径，297 只覆盖了组末跨组，这条补行内。
+    final now = DateTime(today.year, today.month, today.day, 12);
+    await tester.runAsync(
+      () => store.restoreHistory([
+        for (var i = 1; i <= 5; i++)
+          WatchEntry(
+            drama: drama('same-$i', title: '同组剧$i'),
+            episode: 1,
+            position: 10,
+            duration: 100,
+            updatedAt: now.subtract(Duration(minutes: i)),
+          ),
+      ]),
+    );
+    await tester.pumpWidget(
+      _app(FakeRepository(), store, HistoryPage(store: store)),
+    );
+    await _settle(tester);
+    _expectFocusOn(tester, find.text('同组剧1'), '首焦落首项');
+
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectFocusOn(tester, find.text('同组剧2'), '右键落第 2 格');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectFocusOn(tester, find.text('同组剧3'), '右键落行中第 3 格');
+    // 行中格（index 2，非行首行尾）右键必须继续右移。
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    _expectFocusOn(tester, find.text('同组剧4'), '行中格右键落第 4 格');
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    _expectFocusOn(tester, find.text('同组剧3'), '左键回行中第 3 格');
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  testWidgets('历史组末右键进屏外未挂载下一组，组首左键回上一组', (tester) async {
+    // 矮屏：下一组首项在懒 sliver 屏外未挂载，旧
+    // nextFocus traversal 撞不到它、吞键卡在组末。
+    tester.view.physicalSize = const Size(1920, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final store = await _store(tester);
+    final now = DateTime.now();
+    await tester.runAsync(
+      () => store.restoreHistory([
+        WatchEntry(
+          drama: drama('today-1', title: '今天的剧'),
+          episode: 1,
+          position: 10,
+          duration: 100,
+          updatedAt: now,
+        ),
+        WatchEntry(
+          drama: drama('yesterday-1', title: '昨天的剧'),
+          episode: 1,
+          position: 10,
+          duration: 100,
+          updatedAt: now.subtract(const Duration(days: 1)),
+        ),
+      ]),
+    );
+    await tester.pumpWidget(
+      _app(FakeRepository(), store, HistoryPage(store: store)),
+    );
+    await _settle(tester);
+    _expectFocusOn(tester, find.text('今天的剧'), '首焦落今天组首项');
+    // 前提：下一组首项此时未挂载（屏外懒构建）。
+    expect(
+      find.text('昨天的剧', skipOffstage: false).evaluate(),
+      isEmpty,
+      reason: '下一组首项应未挂载，本用例才覆盖未挂载跨组',
+    );
+
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    await _settle(tester);
+    _expectFocusOn(tester, find.text('昨天的剧'), '组末右键滚入并落下一组首项');
+
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    await _settle(tester);
+    _expectFocusOn(tester, find.text('今天的剧'), '组首左键滚回并落上一组末项');
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
   testWidgets('历史空态 push 进来落搜索框', (tester) async {
     _tv(tester);
     final store = await _store(tester);
