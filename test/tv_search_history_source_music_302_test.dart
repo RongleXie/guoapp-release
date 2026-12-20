@@ -333,6 +333,15 @@ void main() {
     await _settle(tester);
     await _flush(tester);
     expect(_focusLost(), isFalse, reason: '搜索结果有首焦');
+    // 聚合流式到达时序不定（CI 慢机首焦先落本站网格）：
+    // 有界轮询等聚合行首焦落定再按右键，不靠固定等待。
+    for (var i = 0; i < 40 && !(_label ?? '').startsWith('aggRow|'); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+    }
+    expect(_label, startsWith('aggRow|'), reason: '聚合行首焦落定');
     await _key(tester, LogicalKeyboardKey.arrowRight);
     expect(_label, startsWith('aggFollow|'), reason: '行右进追剧钮');
     final followLabel = _label;
