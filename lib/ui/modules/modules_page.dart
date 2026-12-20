@@ -919,13 +919,27 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 导出/打包进度弹窗：可取消。取消只停后续模块，已完成的
   /// 仍打成整包并在结果里列失败/未处理清单，不白忙。
+  // 导出进度弹窗路由（302 F）：完成时只关它自己，
+  // BACK 已关/被别的路由盖住时绝不 root pop 误退整页。
+  Route<void>? _exportRoute;
+
   void _showExportProgress(String title) {
     _exportCancelled = false;
     _exportProgress.value = tr('准备中…');
-    showDialog<void>(
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialog) => AlertDialog(
+      builder: (dialog) => PopScope(
+        // BACK = 请求取消（与取消钮同口径），不关弹窗让
+        // 导出在后台裸跑、完成时再误 pop 整页。
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && !_exportCancelled) {
+            _exportCancelled = true;
+            _exportProgress.value = tr('正在取消，已完成的部分会保留…');
+          }
+        },
+        child: AlertDialog(
         title: Text(title),
         content: ValueListenableBuilder<String>(
           valueListenable: _exportProgress,
@@ -939,30 +953,40 @@ class _ModulesPageState extends State<ModulesPage>
             ],
           ),
         ),
-        actions: [
-          FocusRing(
-            radius: 20,
-            child: TextButton(
-              autofocus: true,
-              onPressed: () {
-                _exportCancelled = true;
-                _exportProgress.value = tr('正在取消，已完成的部分会保留…');
-              },
-              child: Text(tr('取消导出')),
+          actions: [
+            FocusRing(
+              radius: 20,
+              child: TextButton(
+                autofocus: true,
+                onPressed: () {
+                  _exportCancelled = true;
+                  _exportProgress.value = tr('正在取消，已完成的部分会保留…');
+                },
+                child: Text(tr('取消导出')),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
+    _exportRoute = route;
+    Navigator.of(context, rootNavigator: true).push(route);
   }
 
   void _closeExportProgress() {
-    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    final route = _exportRoute;
+    _exportRoute = null;
+    // 只关进度弹窗自己：它已不在栈顶（BACK/异常路径）
+    // 时什么都不 pop，不误退模块页。
+    if (mounted && route != null && route.isCurrent) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
   }
 
   /// 在线仓库一键下载打包：整仓模块打成一个整包 zip 落热加载目录，
   /// 热加载页签/启动恢复自动拆包安装，换机拷一个文件即可。
   Future<void> _packRepo(List<ModuleIndexEntry> entries) async {
+    if (_busy) return; // busy 时不弹进度框，免得框弹了没人关。
     if (entries.isEmpty) {
       _show(tr('仓库里还没有站点。'));
       return;
@@ -1021,6 +1045,7 @@ class _ModulesPageState extends State<ModulesPage>
   /// 已安装一键导出整包：与仓库打包同格式，落热加载目录，
   /// 重装/换机后启动自动恢复或热加载页签手动安装。
   Future<void> _exportInstalled(List<SourceModule> modules) async {
+    if (_busy) return; // busy 时不弹进度框，免得框弹了没人关。
     if (modules.isEmpty) {
       _show(tr('还没有已安装的站源模块，在仓库与接口输入地址载入，或去热加载里装。'));
       return;
@@ -2873,6 +2898,7 @@ class _AddressDialog extends StatefulWidget {
 
 class _AddressDialogState extends State<_AddressDialog> {
   final _controller = TextEditingController();
+  String? _error;
 
   @override
   void dispose() {
@@ -2880,7 +2906,18 @@ class _AddressDialogState extends State<_AddressDialog> {
     super.dispose();
   }
 
-  void _submit() => Navigator.pop(context, _controller.text.trim());
+  void _submit() {
+    final address = _controller.text.trim();
+    // TV 空/无效地址不关弹窗：写明后果、保留已输入可改，
+    // 不让用户对着消失的弹窗猜装没装上。手机口径不变。
+    if (AppScope.of(context).television &&
+        !address.startsWith('http://') &&
+        !address.startsWith('https://')) {
+      setState(() => _error = tr('地址无效，未安装：已装模块不受影响，已输入保留，可改后再下一步'));
+      return;
+    }
+    Navigator.pop(context, address);
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -2889,7 +2926,14 @@ class _AddressDialogState extends State<_AddressDialog> {
       controller: _controller,
       autofocus: true,
       url: true,
-      decoration: const InputDecoration(hintText: 'https://…/module.zip'),
+      decoration: InputDecoration(
+        hintText: 'https://…/module.zip',
+        errorText: _error,
+        errorMaxLines: 2,
+      ),
+      onChanged: (_) {
+        if (_error != null) setState(() => _error = null);
+      },
       onSubmitted: (_) => _submit(),
     ),
     actions: [

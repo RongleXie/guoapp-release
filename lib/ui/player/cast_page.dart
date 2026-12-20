@@ -85,11 +85,12 @@ class _CastDevicesState extends State<_CastDevices> {
   final _closeFocus = FocusNode(debugLabel: 'cast-close');
   final _deviceNodes = <String, FocusNode>{};
 
-  FocusNode _deviceNode(int index, CastDevice device) => _deviceNodes
-      .putIfAbsent(
-        '$index-${device.id}',
-        () => FocusNode(debugLabel: 'cast-device-$index'),
-      );
+  // 节点认设备 id 不认下标：重新搜索设备序变化时焦点
+  // 随设备走，不串到占原下标的另一台。
+  FocusNode _deviceNode(CastDevice device) => _deviceNodes.putIfAbsent(
+    device.id,
+    () => FocusNode(debugLabel: 'cast-device-${device.id}'),
+  );
 
   bool get _remote {
     final form = AppScope.formFactorOf(context);
@@ -160,7 +161,7 @@ class _CastDevicesState extends State<_CastDevices> {
     if (mounted) {
       _land(
         _error == null && _devices.isNotEmpty
-            ? _deviceNode(0, _devices.first)
+            ? _deviceNode(_devices.first)
             : _refreshFocus,
       );
     }
@@ -182,8 +183,7 @@ class _CastDevicesState extends State<_CastDevices> {
       final result = tvNodeTableKey(event, [
         [_refreshFocus, _closeFocus],
         if (!_searching && _error == null)
-          for (final (index, device) in _devices.indexed)
-            [_deviceNode(index, device)],
+          for (final device in _devices) [_deviceNode(device)],
       ]);
       return result == KeyEventResult.ignored
           ? remotePageKey(context, event)
@@ -244,9 +244,10 @@ class _CastDevicesState extends State<_CastDevices> {
                 )
               : ListView(
                   children: [
-                    for (final (index, device) in _devices.indexed)
+                    for (final device in _devices)
                       ListTile(
-                        focusNode: _deviceNode(index, device),
+                        key: ValueKey(device.id),
+                        focusNode: _deviceNode(device),
                         leading: const Icon(Icons.tv_rounded),
                         title: Text(device.name),
                         onTap: () => widget.onPick(device),

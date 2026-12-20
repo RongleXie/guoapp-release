@@ -74,6 +74,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
   var _busy = false;
   var _installing = false;
   var _cancelRequested = false;
+  // 当前 busy 是否可停（302 F）：载入接口/本地扫描可停，
+  // 清除等短操作不可停，停止钮只在可停时出现不做假按钮。
+  var _cancellableBusy = false;
   var _done = 0;
   var _total = 0;
   var _current = '';
@@ -88,10 +91,13 @@ class _VodConfigPageState extends State<VodConfigPage> {
       !_canManage ? null : _busy ? () {} : action;
 
   // 删项还焦落点：本地爬虫/历史接口落相邻行，无存活落
-  // 添加/载入钮；清除接口后清除钮消失落载入钮。
+  // 添加/载入钮；清除接口后清除钮消失、输入框已空载入钮
+  // 禁用（302 F：落禁用钮焦点悬空），改落常启用的
+  // 「本地资源」钮。
   final _localFocus = RemovalFocus();
   final _historyFocus = RemovalFocus();
   final _applyFocus = FocusNode(debugLabel: 'vod-apply');
+  final _localResourcesFocus = FocusNode(debugLabel: 'vod-local-resources');
   final _addPythonFocus = FocusNode(debugLabel: 'vod-add-python');
 
   /// 历史接口不列本地资源默认地址：它由「本地资源」按钮载入，
@@ -143,6 +149,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
     _localFocus.dispose();
     _historyFocus.dispose();
     _applyFocus.dispose();
+    _localResourcesFocus.dispose();
     _addPythonFocus.dispose();
     super.dispose();
   }
@@ -207,20 +214,37 @@ class _VodConfigPageState extends State<VodConfigPage> {
     if (onIndex != null && local == null && _isIndexAddress(input)) {
       setState(() {
         _busy = true;
+        _cancellableBusy = true;
+        _cancelRequested = false;
         _error = '';
       });
       try {
         await onIndex(input);
-        _show(tr('在线仓库已切换'));
+        if (_cancelRequested) {
+          if (mounted) {
+            setState(
+              () => _error = tr('已停止等待：在线仓库列表以当前显示为准'),
+            );
+          }
+        } else {
+          _show(tr('在线仓库已切换'));
+        }
       } catch (failure) {
         if (mounted) setState(() => _error = '$failure');
       } finally {
-        if (mounted) setState(() => _busy = false);
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _cancellableBusy = false;
+          });
+        }
       }
       return;
     }
     setState(() {
       _busy = true;
+      _cancellableBusy = true;
+      _cancelRequested = false;
       _error = '';
     });
     try {
@@ -256,6 +280,12 @@ class _VodConfigPageState extends State<VodConfigPage> {
         text: isUrl || isLocalFile ? '' : input,
       );
       if (!mounted) return;
+      // 拉站点阶段点「停止载入」：请求回来即停，不进安装，
+      // 当前接口原样保留（302 F busy 全程有停止入口）。
+      if (_cancelRequested) {
+        setState(() => _error = tr('已取消载入，当前接口未切换'));
+        return;
+      }
       if (sites.isEmpty) {
         setState(() => _error = tr('这个接口没有站点，已保留当前接口'));
         return;
@@ -315,9 +345,12 @@ class _VodConfigPageState extends State<VodConfigPage> {
       }
       final installedBefore = await _repository.modules();
       if (!mounted) return;
+      if (_cancelRequested) {
+        setState(() => _error = tr('已取消载入，当前接口未切换'));
+        return;
+      }
       setState(() {
         _installing = true;
-        _cancelRequested = false;
         _done = 0;
         _total = selected.length;
         _current = '';
@@ -452,6 +485,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
       if (mounted) {
         setState(() {
           _busy = false;
+          _cancellableBusy = false;
           _installing = false;
           _current = '';
         });
@@ -480,6 +514,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
     _controller.clear();
     setState(() {
       _busy = true;
+      _cancellableBusy = true;
+      _cancelRequested = false;
       _error = '';
     });
     LocalResourceScan scan;
@@ -489,6 +525,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
       if (mounted) {
         setState(() {
           _busy = false;
+          _cancellableBusy = false;
           _error = tr('本地资源服务启动失败：{0}', [failure]);
         });
       }
@@ -497,8 +534,13 @@ class _VodConfigPageState extends State<VodConfigPage> {
     if (!mounted) return;
     setState(() {
       _busy = false;
+      _cancellableBusy = false;
       _localScan = scan;
     });
+    if (_cancelRequested) {
+      _show(tr('已取消载入本地资源，当前接口未切换'));
+      return;
+    }
     if (scan.sites.isEmpty) {
       if (!scan.readable || scan.scanError) {
         // 扫不到不等于删空：没权限/部分目录不可读时保留
@@ -615,7 +657,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
     if (Platform.isAndroid) {
       final browsed = await showDialog<List<File>>(
         context: context,
-        builder: (_) => _LocalFileBrowser(extension: extension),
+        builder: (_) => LocalFileBrowser(extension: extension),
       );
       if (!mounted) return;
       if (browsed != null) {
@@ -807,7 +849,10 @@ class _VodConfigPageState extends State<VodConfigPage> {
       ),
     );
     if (accepted != true || !mounted) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _cancellableBusy = false;
+    });
     try {
       var failures = 0;
       for (final site in sites) {
@@ -833,8 +878,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
       setState(() => _unsupported = const []);
       await _reload();
       _show(tr('影视配置已清除'));
-      // 清除钮随地址清空消失，焦点落载入钮不掉 scope。
-      refocusIfLost(_applyFocus);
+      // 清除钮随地址清空消失、载入钮因输入框空而禁用：
+      // 焦点落常启用的本地资源钮，不落禁用钮悬空。
+      refocusIfLost(_localResourcesFocus);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -911,9 +957,17 @@ class _VodConfigPageState extends State<VodConfigPage> {
       canPop: !_busy,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
+          // BACK 被拦时把焦点送到停止钮（302 F）：六键
+          // 用户不用在整页找停止入口，OK 即停；不可停的
+          // 短 busy 落载入钮说明状态。
+          if (_applyFocus.context?.mounted ?? false) {
+            _applyFocus.requestFocus();
+          }
           _show(
             _installing
-                ? tr('正在载入 {0}/{1}{2}', [_done, _total, ''])
+                ? tr('正在载入 {0}/{1}，点「停止载入」可取消', [_done, _total])
+                : _cancellableBusy
+                ? tr('正在载入，点「停止载入」可取消')
                 : tr('读取中…'),
           );
         }
@@ -958,6 +1012,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                   FormTextField(
                     controller: _controller,
                     multiline: true,
+                    // TV 走内置键盘并自动补 https（相对路径/JSON
+                    // 原样保留）；手机多行键盘口径不变。
+                    url: true,
                     decoration: InputDecoration(
                       labelText: widget.onIndexAddress == null
                           ? tr('点播接口')
@@ -978,22 +1035,29 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         radius: 20,
                         child: FilledButton.icon(
                           focusNode: _applyFocus,
-                          onPressed: _installing
-                              ? () => setState(() => _cancelRequested = true)
+                          // busy 全程保焦可聚焦：可停时是停止钮，
+                          // 不可停时 noop 说明状态，不因输入框
+                          // 空被禁用掉焦（BACK 还焦也落得上）。
+                          onPressed: _busy
+                              ? _cancellableBusy
+                                    ? () => setState(
+                                        () => _cancelRequested = true,
+                                      )
+                                    : () {}
                               : !_canManage || _controller.text.trim().isEmpty
                               ? null
-                              : _busy
-                              ? () {}
                               : _apply,
                           icon: Icon(
-                            _installing
+                            _busy && _cancellableBusy
                                 ? Icons.stop_rounded
                                 : Icons.download_rounded,
                             size: 18,
                           ),
                           label: Text(
-                            _installing
-                                ? tr('停止载入')
+                            _busy && _cancellableBusy
+                                ? _cancelRequested
+                                      ? tr('正在停止…')
+                                      : tr('停止载入')
                                 : _busy
                                 ? tr('读取中…')
                                 : tr('载入接口'),
@@ -1020,6 +1084,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
+                          focusNode: _localResourcesFocus,
                           onPressed: _guard(_loadLocalResources),
                           icon: const Icon(Icons.folder_open_rounded, size: 18),
                           label: Text(tr('本地资源')),
@@ -1061,6 +1126,13 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         _total,
                         _current.isEmpty ? '' : ' · $_current',
                       ]),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                  ],
+                  if (_busy && _cancelRequested && !_installing) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      tr('正在停止，当前请求结束后取消，当前接口保留…'),
                       style: theme.textTheme.labelLarge,
                     ),
                   ],
@@ -1283,19 +1355,29 @@ class _VodConfigPageState extends State<VodConfigPage> {
 
 /// 应用内文件浏览器（安卓）：直接列目录，全部 .py/.js 都显示、
 /// 可多选、可全选本夹，不受系统选择器子目录记忆与 MIME
-/// 过滤影响。返回选中文件；取消返回空表；读不了存储或点
-/// 「系统选择器」返回 null，调用方回退系统选择器。
-class _LocalFileBrowser extends StatefulWidget {
-  const _LocalFileBrowser({required this.extension});
+/// 过滤影响。返回选中文件；取消/BACK 返回空表（302 F：
+/// 此前 BACK 返回 null 被调用方当「系统选择器」回退，
+/// 按返回反而弹出系统选择器）；只有点「系统选择器」
+/// 返回 null，调用方才回退。[rootPath] 供用例注入临时目录。
+class LocalFileBrowser extends StatefulWidget {
+  const LocalFileBrowser({
+    super.key,
+    required this.extension,
+    this.rootPath = '/storage/emulated/0',
+  });
   final String extension;
+  final String rootPath;
 
   @override
-  State<_LocalFileBrowser> createState() => _LocalFileBrowserState();
+  State<LocalFileBrowser> createState() => _LocalFileBrowserState();
 }
 
-class _LocalFileBrowserState extends State<_LocalFileBrowser> {
-  static const _root = '/storage/emulated/0';
-  String _path = _root;
+class _LocalFileBrowserState extends State<LocalFileBrowser> {
+  String get _root => widget.rootPath;
+  late String _path = _root;
+  // 空目录/读不了时的落点与首项落点（302 F 空目录无落点）。
+  final _cancelFocus = FocusNode(debugLabel: 'file-browser-cancel');
+  final _firstEntryFocus = FocusNode(debugLabel: 'file-browser-first');
   List<Directory> _dirs = const [];
   List<File> _files = const [];
   final _selected = <String>{};
@@ -1306,6 +1388,13 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
   void initState() {
     super.initState();
     _load(_path);
+  }
+
+  @override
+  void dispose() {
+    _cancelFocus.dispose();
+    _firstEntryFocus.dispose();
+    super.dispose();
   }
 
   Future<void> _load(String path) async {
@@ -1339,19 +1428,33 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
         _error = '';
         _loading = false;
       });
+      // 进空目录正聚焦行被拆、焦点悬空：落取消钮；
+      // 非空且焦点丢了落首项。有真实焦点不抢。
+      if (_remoteForm(context)) {
+        refocusIfLost(
+          dirs.isEmpty && files.isEmpty ? _cancelFocus : _firstEntryFocus,
+        );
+      }
     } catch (failure) {
       if (!mounted) return;
       setState(() {
         _error = '$failure';
         _loading = false;
       });
+      if (_remoteForm(context)) refocusIfLost(_cancelFocus);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AlertDialog(
+    // BACK/点外 = 取消（空表），不返回 null 误触系统选择器。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, <File>[]);
+      },
+      child: AlertDialog(
       title: Text(
         tr(
           widget.extension == 'py' ? '选择 Python 爬虫文件（可多选）' : '选择 JS 爬虫文件（可多选）',
@@ -1407,6 +1510,7 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
                       children: [
                         for (final (index, dir) in _dirs.indexed)
                           ListTile(
+                            focusNode: index == 0 ? _firstEntryFocus : null,
                             autofocus: _remoteForm(context) && index == 0,
                             leading: const Icon(Icons.folder_rounded),
                             title: Text(dir.path.split('/').last),
@@ -1415,6 +1519,9 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
                           ),
                         for (final (index, file) in _files.indexed)
                           CheckboxListTile(
+                            focusNode: _dirs.isEmpty && index == 0
+                                ? _firstEntryFocus
+                                : null,
                             autofocus: _remoteForm(context) && _dirs.isEmpty && index == 0,
                             value: _selected.contains(file.path),
                             title: Text(file.path.split('/').last),
@@ -1443,6 +1550,7 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
           child: Text(tr('系统选择器')),
         ),
         TextButton(
+          focusNode: _cancelFocus,
           onPressed: () => Navigator.pop(context, <File>[]),
           child: Text(tr('取消')),
         ),
@@ -1455,6 +1563,7 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
           child: Text(tr('添加 {0} 个', [_selected.length])),
         ),
       ],
+      ),
     );
   }
 }

@@ -416,6 +416,12 @@ class _SourceLoginDialogState extends State<_SourceLoginDialog> {
             readOnly: _busy,
             obscure: _fields[i].obscure,
             url: _fields[i].url,
+            // 用户名/邮箱/手机号类 TV 直走内置键盘，不依赖输入法；
+            // 其余文本字段保留系统输入法（可能要打中文）。
+            ascii: RegExp(
+              r'identifier|username|account|email|phone|mobile',
+              caseSensitive: false,
+            ).hasMatch(_fields[i].key),
             multiline: _fields[i].multiline,
             maxLength: _fields[i].effectiveMaxLength,
             onSubmitted: _fields[i].multiline

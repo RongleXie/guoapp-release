@@ -33,6 +33,7 @@ class EpisodeGrid extends StatefulWidget {
     this.inset = 16,
     this.cellHeight = _cellHeight,
     this.cellGap = _cellGap,
+    this.groupSize = episodeGroupSize,
   });
   final List<Episode> episodes;
   final int current;
@@ -50,6 +51,10 @@ class EpisodeGrid extends StatefulWidget {
   /// 下载选集页格子更矮、间距更大（参考图 4 列白格）；播放面板用默认。
   final double cellHeight;
   final double cellGap;
+
+  /// 分段大小：默认手机/PC 20；TV 下载选集传 tvEpisodeRangeSize=50，
+  /// 与 TV 详情/播放面板同口径。
+  final int groupSize;
 
   @override
   State<EpisodeGrid> createState() => _EpisodeGridState();
@@ -76,14 +81,15 @@ class _EpisodeGridState extends State<EpisodeGrid> {
 
   List<Episode> get _episodes => widget.episodes;
 
-  /// 选集分组（1-20、21-40…）：超过一组才显示分段胶囊，
-  /// 网格只渲染当前组；选中/下载/当前集仍用全量绝对下标。
-  bool get _grouped => _episodes.length > episodeGroupSize;
-  int get _groupCount => episodeGroupCount(_episodes.length);
-  int get _start => _grouped ? _group * episodeGroupSize : 0;
-  int get _visibleCount => _grouped
-      ? min(episodeGroupSize, _episodes.length - _start)
-      : _episodes.length;
+  /// 选集分组（手机/PC 1-20…，TV 下载选集 1-50…）：超过一组
+  /// 才显示分段胶囊，网格只渲染当前组；选中/下载/当前集仍用
+  /// 全量绝对下标。
+  int get _size => widget.groupSize;
+  bool get _grouped => _episodes.length > _size;
+  int get _groupCount => episodeGroupCount(_episodes.length, size: _size);
+  int get _start => _grouped ? _group * _size : 0;
+  int get _visibleCount =>
+      _grouped ? min(_size, _episodes.length - _start) : _episodes.length;
   Set<int> get _selected => widget.selected;
   bool _locked(int index) =>
       widget.downloaded.contains(index) || widget.downloading.contains(index);
@@ -96,7 +102,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
 
   int _groupOf(int index) => _groupCount == 0
       ? 0
-      : (index ~/ episodeGroupSize).clamp(0, _groupCount - 1);
+      : (index ~/ _size).clamp(0, _groupCount - 1);
 
   @override
   void didUpdateWidget(EpisodeGrid oldWidget) {
@@ -152,11 +158,21 @@ class _EpisodeGridState extends State<EpisodeGrid> {
         : 0;
     if (forward == 0) return;
     final position =
-        episodeGroupDisplayPosition(_episodes.length, _group, _reversed) +
+        episodeGroupDisplayPosition(
+        _episodes.length,
+        _group,
+        _reversed,
+        size: _size,
+      ) +
         forward;
     if (position < 0 || position >= _groupCount) return;
     _selectGroup(
-      episodeGroupAtDisplayPosition(_episodes.length, position, _reversed),
+      episodeGroupAtDisplayPosition(
+        _episodes.length,
+        position,
+        _reversed,
+        size: _size,
+      ),
     );
   }
 
@@ -198,7 +214,13 @@ class _EpisodeGridState extends State<EpisodeGrid> {
     final row = (y / _rowExtent).floor().clamp(0, rows - 1);
     final offset = row * _columns + column;
     if (offset < _visibleCount) {
-      return episodeIndexAtOffset(_episodes.length, _group, offset, _reversed);
+      return episodeIndexAtOffset(
+        _episodes.length,
+        _group,
+        offset,
+        _reversed,
+        size: _size,
+      );
     }
     return exact
         ? null
@@ -207,6 +229,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
             _group,
             _visibleCount - 1,
             _reversed,
+            size: _size,
           );
   }
 
@@ -302,6 +325,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
       _episodes.length,
       widget.current,
       _reversed,
+      size: _size,
     );
     final top = _top + local ~/ _columns * _rowExtent;
     final position = _scroll.position;
@@ -389,6 +413,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
                                   _group,
                                   local,
                                   _reversed,
+                                  size: _size,
                                 );
                                 return _EpisodeCell(
                                   episode: _episodes[index],
@@ -549,9 +574,15 @@ class _EpisodeGridState extends State<EpisodeGrid> {
       _episodes.length,
       position,
       _reversed,
+      size: _size,
     );
     final selected = group == _group;
-    final label = episodeGroupLabelOrdered(_episodes, group, _reversed);
+    final label = episodeGroupLabelOrdered(
+      _episodes,
+      group,
+      _reversed,
+      size: _size,
+    );
     final radius = BorderRadius.circular(999);
     return SizedBox(
       height: 36,

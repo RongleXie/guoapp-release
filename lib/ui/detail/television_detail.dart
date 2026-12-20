@@ -40,9 +40,8 @@ const _focusShadow = [
   BoxShadow(color: Color(0x80000000), blurRadius: 22, offset: Offset(0, 8)),
 ];
 
-/// 区间大小按 Haw「第 1–50 集」口径在本页本地换算，不动共享的
-/// episodeGroupSize（手机/播放面板仍 20 一组，互不影响）。
-const _rangeSize = 50;
+// 区间大小与 TV 播放选集面板共用 tvEpisodeRangeSize=50
+// （糖葫芦详情/播放面板均为「第 1–50 集」）；手机/PC 仍 20。
 
 final _arrows = {
   LogicalKeyboardKey.arrowUp,
@@ -296,10 +295,10 @@ class TelevisionDetailState extends State<TelevisionDetail> {
                 ),
               ))
           .clamp(0, math.max(0, _details.playLines.length - 1));
-  bool get _ranged => _episodes.length > _rangeSize;
-  int get _rangeCount => (_episodes.length / _rangeSize).ceil();
-  int get _start => _range * _rangeSize;
-  int get _end => math.min(_start + _rangeSize, _episodes.length);
+  bool get _ranged => _episodes.length > tvEpisodeRangeSize;
+  int get _rangeCount => (_episodes.length / tvEpisodeRangeSize).ceil();
+  int get _start => _range * tvEpisodeRangeSize;
+  int get _end => math.min(_start + tvEpisodeRangeSize, _episodes.length);
   int get _rows => ((_end - _start) / _columns).ceil();
   int get _maxTop => math.max(0, _rows - _visibleRows);
   UpdateReadInfo get _updateInfo => updateReadInfo(
@@ -374,8 +373,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
 
   /// 绝对集下标在其区间内的展示偏移（倒序时镜像，区间 50 本地换算）。
   int _offsetOf(int index) {
-    final start = index ~/ _rangeSize * _rangeSize;
-    final end = math.min(start + _rangeSize, _episodes.length);
+    final start = index ~/ tvEpisodeRangeSize * tvEpisodeRangeSize;
+    final end = math.min(start + tvEpisodeRangeSize, _episodes.length);
     return _reversed ? end - 1 - index : index - start;
   }
 
@@ -509,7 +508,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   }
 
   void _show(int index) {
-    _range = index ~/ _rangeSize;
+    _range = index ~/ tvEpisodeRangeSize;
     _keep(index);
   }
 
@@ -892,7 +891,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
           0,
           _episodes.length - 1,
         );
-        final range = cell ~/ _rangeSize;
+        final range = cell ~/ tvEpisodeRangeSize;
         if (range != _range) {
           _range = range;
           _top = delta > 0 ? 0 : _maxTop;

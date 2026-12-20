@@ -14,10 +14,17 @@ import '../modules/module_install.dart';
 Future<String> loadVodConfigUrl(
   AppRepository repository,
   LocalStore store,
-  String url,
-) async {
+  String url, {
+  // 停止入口（302 F）：拉站点回来/每站开工前查，取消不
+  // 切换当前接口、旧站保留，已装完的站不回滚（与影视
+  // 配置页停止载入口径一致）。
+  bool Function()? shouldCancel,
+}) async {
   final input = url.trim();
   final sites = await repository.catvodSites(url: input, text: '');
+  if (shouldCancel?.call() ?? false) {
+    return tr('已取消载入，当前接口未切换');
+  }
   if (sites.isEmpty) {
     throw AppFailure(tr('这个接口没有站点，已保留当前接口'));
   }
@@ -37,7 +44,7 @@ Future<String> loadVodConfigUrl(
   final failures = <String>[];
   var next = 0;
   Future<void> worker() async {
-    while (true) {
+    while (!(shouldCancel?.call() ?? false)) {
       final index = next++;
       if (index >= selected.length) return;
       final site = selected[index];
@@ -58,6 +65,13 @@ Future<String> loadVodConfigUrl(
   await Future.wait([
     for (var i = 0; i < 6 && i < selected.length; i++) worker(),
   ]);
+  if (shouldCancel?.call() ?? false) {
+    // 取消不换接口：地址/旧站不动，只报已装与未装数。
+    return tr('已取消，当前接口未切换，已载入 {0} 个，剩余 {1} 个未安装', [
+      succeeded,
+      selected.length - succeeded - failures.length,
+    ]);
+  }
   if (succeeded == 0) {
     throw AppFailure(
       tr('接口载入失败，已保留当前接口：{0}', [failures.take(3).join(tr('；'))]),

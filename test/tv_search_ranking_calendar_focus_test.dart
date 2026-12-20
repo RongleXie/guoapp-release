@@ -252,19 +252,16 @@ class _SearchRepository extends FakeRepository {
     if (query.isEmpty || emptySearch) {
       return CatalogPage(const [], page: page);
     }
-    return CatalogPage(
-      [
-        for (var i = 0; i < 12; i++)
-          Drama(
-            id: '$source:s$i',
-            source: source,
-            title: sameTitle ? '同名剧' : '$source搜到第$i部',
-            category: '真人剧',
-            episodes: 80,
-          ),
-      ],
-      page: page,
-    );
+    return CatalogPage([
+      for (var i = 0; i < 12; i++)
+        Drama(
+          id: '$source:s$i',
+          source: source,
+          title: sameTitle ? '同名剧' : '$source搜到第$i部',
+          category: '真人剧',
+          episodes: 80,
+        ),
+    ], page: page);
   }
 }
 
@@ -331,26 +328,56 @@ void main() {
 
     // 栅格逐格：3 张卡一行，左右逐格、末格右停、卡下键进追剧钮。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|row|hongguo-rank:all:热播|0', '榜下到首卡');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-1',
+      '榜下到首卡',
+    );
     await _key(tester, LogicalKeyboardKey.arrowRight, times: 2);
-    _expectLabel('rank|row|hongguo-rank:all:热播|2', '卡右移逐格');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-3',
+      '卡右移逐格',
+    );
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|row|hongguo-rank:all:热播|2', '末卡右停住');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-3',
+      '末卡右停住',
+    );
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rank|row|hongguo-rank:all:热播|1', '卡左移');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-2',
+      '卡左移',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|trailing|hongguo-rank:all:热播|1', '卡下键进追剧钮');
+    _expectLabel(
+      'rank|trailing|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-2',
+      '卡下键进追剧钮',
+    );
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('rank|row|hongguo-rank:all:热播|1', '追剧钮上回本卡');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-2',
+      '追剧钮上回本卡',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('rank|row|hongguo-rank:all:热播|2', '追剧钮右到下一格卡');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-3',
+      '追剧钮右到下一格卡',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|trailing|hongguo-rank:all:热播|2', '末卡下键进追剧钮');
+    _expectLabel(
+      'rank|trailing|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-3',
+      '末卡下键进追剧钮',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|trailing|hongguo-rank:all:热播|2', '无下一行下停住');
+    _expectLabel(
+      'rank|trailing|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-3',
+      '无下一行下停住',
+    );
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rank|row|hongguo-rank:all:热播|2', '追剧钮左回本卡');
+    _expectLabel(
+      'rank|row|hongguo-rank:all:热播|hongguo|hongguo-rank:all:热播-3',
+      '追剧钮左回本卡',
+    );
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('rank|board|0', '首行卡上回选中榜胶囊（记忆）');
 
@@ -360,14 +387,14 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowDown);
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel(
-      'rank|trailing|hongguo-rank:all:ranklist_subscribe|0',
+      'rank|trailing|hongguo-rank:all:ranklist_subscribe|hongguo|hongguo-rank:all:ranklist_subscribe-1',
       '预约卡下键进预约钮',
     );
     await _key(tester, LogicalKeyboardKey.space);
     await _settle(tester);
     expect(find.text('已预约'), findsOneWidget);
     _expectLabel(
-      'rank|trailing|hongguo-rank:all:ranklist_subscribe|0',
+      'rank|trailing|hongguo-rank:all:ranklist_subscribe|hongguo|hongguo-rank:all:ranklist_subscribe-1',
       '预约成功还焦留预约钮',
     );
     await tester.pump(const Duration(seconds: 5));
@@ -435,11 +462,7 @@ void main() {
 
     await _unmount(tester);
     await tester.pumpWidget(
-      _app(
-        _RankingRepository(),
-        store,
-        RankingsPage(store: store),
-      ),
+      _app(_RankingRepository(), store, RankingsPage(store: store)),
     );
     await _settle(tester);
     expect(find.text('当前站源没有排行榜'), findsOneWidget);
@@ -473,13 +496,13 @@ void main() {
     _expectLabel('cal|kind|1', 'OK 才选中该类型');
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('cal|row|today|0', '类型下到首行');
+    _expectLabel('cal|row|today|hongguo|hongguo:a', '类型下到首行');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('cal|trailing|today|0', '行右进行尾追剧钮');
+    _expectLabel('cal|trailing|today|hongguo|hongguo:a', '行右进行尾追剧钮');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('cal|trailing|today|1', '行尾同列下移');
+    _expectLabel('cal|trailing|today|hongguo|hongguo:b', '行尾同列下移');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('cal|row|today|1', '行尾左回行');
+    _expectLabel('cal|row|today|hongguo|hongguo:b', '行尾左回行');
     await _key(tester, LogicalKeyboardKey.arrowUp);
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('cal|kind|1', '首行上回类型选中胶囊');
@@ -498,13 +521,13 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('cal|summary|upcoming', '类型下到汇总我的预约');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('cal|row|upcoming|0', '汇总下到首行');
+    _expectLabel('cal|row|upcoming|hongguo|hongguo:d', '汇总下到首行');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('cal|trailing|upcoming|0', '行右进预约钮');
+    _expectLabel('cal|trailing|upcoming|hongguo|hongguo:d', '行右进预约钮');
     await _key(tester, LogicalKeyboardKey.space);
     await _settle(tester);
     expect(find.text('已预约'), findsWidgets);
-    _expectLabel('cal|trailing|upcoming|0', '预约成功还焦留行尾钮');
+    _expectLabel('cal|trailing|upcoming|hongguo|hongguo:d', '预约成功还焦留行尾钮');
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('cal|summary|upcoming', '首行行尾上回汇总钮');
     await tester.pump(const Duration(seconds: 5));
@@ -552,11 +575,7 @@ void main() {
       ..boardList = const [_hotBoard]
       ..suggestionList = const ['联想甲', '联想乙'];
     await tester.pumpWidget(
-      _app(
-        repository,
-        store,
-        SearchPage(store: store, source: _searchSource),
-      ),
+      _app(repository, store, SearchPage(store: store, source: _searchSource)),
     );
     await _settle(tester);
     _expectLabel('key|0', '入口落字母键盘 A');
@@ -631,11 +650,7 @@ void main() {
       ..boardList = const [_hotBoard]
       ..suggestionList = const ['联想甲', '联想乙'];
     await tester.pumpWidget(
-      _app(
-        repository,
-        store,
-        SearchPage(store: store, source: _searchSource),
-      ),
+      _app(repository, store, SearchPage(store: store, source: _searchSource)),
     );
     await _settle(tester);
     // 输入 A 出联想，键盘右边缘进联想首条。
@@ -729,27 +744,31 @@ void main() {
       ),
     );
     await _settle(tester);
-    _expectLabel('aggHeader|0', '聚合首组组头落点');
-    // 扁平条目下标：组头占 0，首个版本行是 1。
+    _expectLabel('aggHeader|同名剧', '聚合首组组头落点（组稳定键）');
+    // 扁平序：组头在前，首个版本行是当前源变体（同集数
+    // 变体序不作断言，记下稳定键断言行/钮往返同剧）。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggRow|1', '组头下到首个版本行');
+    final firstRow = _label;
+    expect(firstRow, startsWith('aggRow|hongguo|'), reason: '组头下到首个版本行');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('aggFollow|1', '版本行右进追剧钮');
+    _expectLabel(firstRow!.replaceFirst('aggRow|', 'aggFollow|'), '版本行右进追剧钮');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggFollow|2', '追剧钮同列下移');
+    final secondFollow = _label;
+    expect(secondFollow, startsWith('aggFollow|'), reason: '追剧钮同列下移');
+    expect(secondFollow, isNot(firstRow), reason: '下移到下一变体');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('aggRow|2', '追剧钮左回行');
+    _expectLabel(secondFollow!.replaceFirst('aggFollow|', 'aggRow|'), '追剧钮左回行');
     await _key(tester, LogicalKeyboardKey.arrowUp, times: 2);
-    _expectLabel('aggHeader|0', '版本行上回组头');
+    _expectLabel('aggHeader|同名剧', '版本行上回组头');
     await _key(tester, LogicalKeyboardKey.space);
     await _settle(tester);
-    _expectLabel('aggHeader|0', '收起后焦点留组头');
+    _expectLabel('aggHeader|同名剧', '收起后焦点留组头');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggHeader|0', '收起后下键无子行停住');
+    _expectLabel('aggHeader|同名剧', '收起后下键无子行停住');
     await _key(tester, LogicalKeyboardKey.enter);
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggRow|1', '展开后下到首个版本行');
+    _expectLabel(firstRow, '展开后下到首个版本行');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     _expectLabel('key|5', '聚合行左回键盘记忆格');
 
@@ -765,17 +784,21 @@ void main() {
       ),
     );
     await _settle(tester);
-    _expectLabel('aggGrid|0', 'pad 聚合网格首格落点');
+    // 网格/站源栏键认稳定 id（剧/站源），不认下标：
+    // 首格具体哪部随流式到达序定，记下断言往返同格。
+    final firstCell = _label;
+    expect(firstCell, startsWith('aggGrid|'), reason: 'pad 聚合网格首格落点');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('rail|0', '网格首列左回站源栏选中项');
+    _expectLabel('rail|', '网格首列左回站源栏选中项（全部）');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rail|1', '站源栏下移');
+    expect(_label, startsWith('rail|'), reason: '站源栏下移');
+    expect(_label, isNot('rail|'), reason: '下移到具体站源');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('aggGrid|0', '站源栏右回网格记忆格');
+    _expectLabel(firstCell, '站源栏右回网格记忆格（原剧）');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('poster-follow', '卡下进追剧钮');
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('aggGrid|0', '追剧钮上回卡');
+    _expectLabel(firstCell, '追剧钮上回卡');
     expect(tester.takeException(), isNull);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
@@ -787,11 +810,7 @@ void main() {
       ..boardList = const [_hotBoard]
       ..suggestionList = const ['联想甲', '联想乙'];
     await tester.pumpWidget(
-      _app(
-        repository,
-        store,
-        SearchPage(store: store, source: _searchSource),
-      ),
+      _app(repository, store, SearchPage(store: store, source: _searchSource)),
     );
     await _settle(tester);
     // 键盘右边缘进正文，上到模式、输入框，OK 打开字母弹窗。

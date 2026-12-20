@@ -14,6 +14,7 @@ import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
+import '../widgets/letter_keyboard.dart';
 
 /// 站源弹窗里输入配置地址载入的哨兵返回值，与站源 id 不撞。
 const _configSentinel = '\u0000config:';
@@ -72,7 +73,10 @@ Future<void> pickSource(BuildContext anchor, LocalStore store) async {
     showAllGroup: false,
     // 站源页直接输入配置地址载入，不用进模块页输入。
     header: store.profile.admin && !store.locked
-        ? _ConfigAddressInput(current: store.vodConfigAddress)
+        ? _ConfigAddressInput(
+            current: store.vodConfigAddress,
+            history: store.catvodImportHistory,
+          )
         : null,
     // 左上角弹窗恢复原样：底部只有一个「打开模块」跳模块页；
     // 影视配置在模块页「热加载」页签之后，不在弹窗里并列。
@@ -114,27 +118,53 @@ Future<void> _loadConfigFromPicker(
   String url,
 ) async {
   final repository = AppScope.of(anchor).repository;
-  showDialog<void>(
+  var cancelRequested = false;
+  // 进度弹窗路由自己关（302 F）：BACK 不关弹窗裸跑后
+  // 完成时 root pop 误退整页；BACK/停止钮请求取消，
+  // 载入在检查点停、当前接口保留，弹窗随完成关闭。
+  final route = DialogRoute<void>(
     context: anchor,
     barrierDismissible: false,
-    builder: (_) => AlertDialog(
-      content: Row(
-        children: [
-          const CircularProgressIndicator(),
-          const SizedBox(width: 16),
-          Expanded(child: Text(tr('正在载入接口…'))),
+    builder: (_) => PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) cancelRequested = true;
+      },
+      child: AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text(tr('正在载入接口…'))),
+          ],
+        ),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => cancelRequested = true,
+              child: Text(tr('停止载入')),
+            ),
+          ),
         ],
       ),
     ),
   );
+  Navigator.of(anchor, rootNavigator: true).push(route);
   String message;
   try {
-    message = await loadVodConfigUrl(repository, store, url);
+    message = await loadVodConfigUrl(
+      repository,
+      store,
+      url,
+      shouldCancel: () => cancelRequested,
+    );
   } catch (failure) {
     message = '$failure';
   }
   if (!anchor.mounted) return;
-  Navigator.of(anchor, rootNavigator: true).pop();
+  if (route.isCurrent) Navigator.of(anchor, rootNavigator: true).pop();
   ScaffoldMessenger.maybeOf(
     anchor,
   )?.showSnackBar(SnackBar(content: Text(message)));
@@ -144,8 +174,11 @@ Future<void> _loadConfigFromPicker(
 /// 站源弹窗顶部的配置地址输入行：预填当前接口地址，
 /// 粘贴或输入后点「载入」直接换接口，不用进模块页。
 class _ConfigAddressInput extends StatefulWidget {
-  const _ConfigAddressInput({required this.current});
+  const _ConfigAddressInput({required this.current, this.history = const []});
   final String current;
+
+  /// 历史配置地址：TV 免打字点选填入（确认点「载入」才换接口）。
+  final List<String> history;
 
   @override
   State<_ConfigAddressInput> createState() => _ConfigAddressInputState();
@@ -167,59 +200,115 @@ class _ConfigAddressInputState extends State<_ConfigAddressInput> {
   }
 
   void _submit() {
-    final url = _controller.text.trim();
+    final television = AppScope.of(context).television;
+    // TV 手输/粘贴缺协议自动补 https 并清洗；失败保留已输入。
+    final url = television
+        ? normalizeTvUrlInput(_controller.text)
+        : _controller.text.trim();
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text(tr('请输入 http(s) 配置地址'))));
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            television
+                ? tr('地址无效，未载入：当前接口不变，已输入保留，可改后再载入')
+                : tr('请输入 http(s) 配置地址'),
+          ),
+        ),
+      );
       return;
+    }
+    if (television && url != _controller.text.trim()) {
+      _controller.text = url;
     }
     Navigator.pop(context, '$_configSentinel$url');
   }
 
   @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Expanded(
-        child: FormTextField(
-          controller: _controller,
-          url: true,
-          onSubmitted: (_) => _submit(),
-          onChanged: (_) => setState(() {}),
-          decoration: InputDecoration(
-            labelText: tr('配置地址'),
-            hintText: 'https://…/config.json',
-            isDense: true,
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: FormTextField(
+              controller: _controller,
+              url: true,
+              onSubmitted: (_) => _submit(),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: tr('配置地址'),
+                hintText: 'https://…/config.json',
+                isDense: true,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FocusRing(
+            radius: 20,
+            child: IconButton.outlined(
+              tooltip: tr('粘贴'),
+              icon: const Icon(Icons.content_paste_rounded, size: 18),
+              onPressed: () async {
+                final television = AppScope.of(context).television;
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final raw = data?.text?.trim() ?? '';
+                final text = television ? normalizeTvUrlInput(raw) : raw;
+                if (text.isEmpty || !mounted) return;
+                _controller.value = TextEditingValue(
+                  text: text,
+                  selection: TextSelection.collapsed(offset: text.length),
+                );
+                setState(() {});
+              },
+            ),
+          ),
+          const SizedBox(width: 8),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: _controller.text.trim().isEmpty ? null : _submit,
+              child: Text(tr('载入')),
+            ),
+          ),
+        ],
+      ),
+      // 历史点选是 TV 免打字入口；手机版面不动。
+      if (AppScope.of(context).television && widget.history.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            spacing: 8,
+            children: [
+              for (final address in widget.history.take(8))
+                FocusRing(
+                  radius: 999,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.history_rounded, size: 16),
+                    label: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 260),
+                      child: Text(
+                        address,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    onPressed: () {
+                      _controller.value = TextEditingValue(
+                        text: address,
+                        selection: TextSelection.collapsed(
+                          offset: address.length,
+                        ),
+                      );
+                      setState(() {});
+                    },
+                  ),
+                ),
+            ],
           ),
         ),
-      ),
-      const SizedBox(width: 8),
-      FocusRing(
-        radius: 20,
-        child: IconButton.outlined(
-          tooltip: tr('粘贴'),
-          icon: const Icon(Icons.content_paste_rounded, size: 18),
-          onPressed: () async {
-            final data = await Clipboard.getData(Clipboard.kTextPlain);
-            final text = data?.text?.trim() ?? '';
-            if (text.isEmpty || !mounted) return;
-            _controller.value = TextEditingValue(
-              text: text,
-              selection: TextSelection.collapsed(offset: text.length),
-            );
-            setState(() {});
-          },
-        ),
-      ),
-      const SizedBox(width: 8),
-      FocusRing(
-        radius: 20,
-        child: FilledButton(
-          onPressed: _controller.text.trim().isEmpty ? null : _submit,
-          child: Text(tr('载入')),
-        ),
-      ),
+      ],
     ],
   );
 }

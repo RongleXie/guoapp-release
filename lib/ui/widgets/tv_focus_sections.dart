@@ -19,6 +19,17 @@ import 'focus_ring.dart';
 
 typedef _Item = ({FocusNode node, Rect rect, bool selected});
 
+/// 上下往返列记忆（302 F 历史头行↔网格）：竖移时记住
+/// 期望列中心，落短行/宽窄头行后反向竖移回原列，不被
+/// 中间落点的中心带偏。段表内横移更新期望列；页面自有
+/// 横移链（如历史网格 _gridKey）落格后调 [forget]，
+/// 下一次竖移按新格中心重新记。只传给需要的页面，
+/// 不传的页面行为不变。
+class TvColumnMemory {
+  double? _centerX;
+  void forget() => _centerX = null;
+}
+
 List<_Item> _collect(BuildContext pageContext) {
   final scope = FocusScope.of(pageContext);
   final items = <_Item>[];
@@ -124,6 +135,7 @@ KeyEventResult tvSectionKey(
   int wrapRightFromRow = 1 << 30,
   int wrapLeftFromRow = 1 << 30,
   bool selectedPriority = true,
+  TvColumnMemory? columnMemory,
 }) => _tvSectionKey(
   pageContext,
   event,
@@ -133,6 +145,7 @@ KeyEventResult tvSectionKey(
   wrapRightFromRow: wrapRightFromRow,
   wrapLeftFromRow: wrapLeftFromRow,
   selectedPriority: selectedPriority,
+  columnMemory: columnMemory,
 ).$1;
 
 /// 段表 + 几何兜底整链：段表未接（焦点不在表内）才回落
@@ -149,6 +162,7 @@ KeyEventResult tvSectionPageKey(
   int wrapRightFromRow = 1 << 30,
   int wrapLeftFromRow = 1 << 30,
   bool selectedPriority = true,
+  TvColumnMemory? columnMemory,
 }) {
   final (result, leftEdge) = _tvSectionKey(
     pageContext,
@@ -159,6 +173,7 @@ KeyEventResult tvSectionPageKey(
     wrapRightFromRow: wrapRightFromRow,
     wrapLeftFromRow: wrapLeftFromRow,
     selectedPriority: selectedPriority,
+    columnMemory: columnMemory,
   );
   if (result != KeyEventResult.ignored) return result;
   if (leftEdge) return _leftEdgeResult(pageContext);
@@ -188,6 +203,7 @@ KeyEventResult _leftEdgeResult(BuildContext context) =>
   int wrapRightFromRow = 1 << 30,
   int wrapLeftFromRow = 1 << 30,
   bool selectedPriority = true,
+  TvColumnMemory? columnMemory,
 }) {
   if (event is KeyUpEvent) return (KeyEventResult.ignored, false);
   final key = event.logicalKey;
@@ -229,8 +245,10 @@ KeyEventResult _leftEdgeResult(BuildContext context) =>
     case LogicalKeyboardKey.arrowLeft:
       if (_isSlider(current)) return (KeyEventResult.ignored, false);
       if (col > 0) {
+        columnMemory?._centerX = rows[row][col - 1].rect.center.dx;
         _land(rows[row][col - 1].node, current);
       } else if (row >= wrapLeftFromRow && row > 0) {
+        columnMemory?._centerX = rows[row - 1].last.rect.center.dx;
         _land(rows[row - 1].last.node, current);
       } else if (onLeftEdge != null) {
         onLeftEdge();
@@ -241,8 +259,10 @@ KeyEventResult _leftEdgeResult(BuildContext context) =>
     case LogicalKeyboardKey.arrowRight:
       if (_isSlider(current)) return (KeyEventResult.ignored, false);
       if (col < rows[row].length - 1) {
+        columnMemory?._centerX = rows[row][col + 1].rect.center.dx;
         _land(rows[row][col + 1].node, current);
       } else if (row >= wrapRightFromRow && row < rows.length - 1) {
+        columnMemory?._centerX = rows[row + 1].first.rect.center.dx;
         _land(rows[row + 1].first.node, current);
       }
       return (KeyEventResult.handled, false);
@@ -250,17 +270,21 @@ KeyEventResult _leftEdgeResult(BuildContext context) =>
     case LogicalKeyboardKey.arrowDown:
       final down = key == LogicalKeyboardKey.arrowDown;
       final nextRow = down ? row + 1 : row - 1;
+      // 列记忆：期望列取记忆值（竖移不更新），无记忆取
+      // 当前中心；落短行/头行后反向回原列。
+      final desiredX = columnMemory?._centerX ?? here.rect.center.dx;
+      columnMemory?._centerX = desiredX;
       if (nextRow >= 0 && nextRow < rows.length) {
         final selected = rows[nextRow].where((item) => item.selected);
         if (selectedPriority && selected.length == 1) {
           _land(selected.first.node, current);
           return (KeyEventResult.handled, false);
         }
-        // 相邻行落中心最近列：网格同列、宽窄行按位置对齐。
+        // 相邻行落期望列最近格：网格同列、宽窄行按位置对齐。
         var best = rows[nextRow].first;
-        var bestGap = (best.rect.center.dx - here.rect.center.dx).abs();
+        var bestGap = (best.rect.center.dx - desiredX).abs();
         for (final item in rows[nextRow].skip(1)) {
-          final gap = (item.rect.center.dx - here.rect.center.dx).abs();
+          final gap = (item.rect.center.dx - desiredX).abs();
           if (gap < bestGap) {
             best = item;
             bestGap = gap;

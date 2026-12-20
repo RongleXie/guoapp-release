@@ -2070,6 +2070,7 @@ class _ProxyDialog extends StatefulWidget {
 
 class _ProxyDialogState extends State<_ProxyDialog> {
   late final _address = TextEditingController(text: widget.initial);
+  String? _error;
 
   @override
   void dispose() {
@@ -2078,8 +2079,19 @@ class _ProxyDialogState extends State<_ProxyDialog> {
   }
 
   void _submit() {
+    final address = _address.text.trim();
+    // TV 非空但协议不对不保存：写明后果、保留已输入可改，
+    // 不把坏代理静默存下去导致全站连不上。手机口径不变。
+    if (AppScope.of(context).television &&
+        address.isNotEmpty &&
+        !RegExp(r'^(https?|socks5)://').hasMatch(address)) {
+      setState(
+        () => _error = tr('代理地址无效，未保存：原代理不变，已输入保留，可改后再保存'),
+      );
+      return;
+    }
     // 空地址也保存（清空代理），取消才返回 null。
-    Navigator.pop(context, _address.text.trim());
+    Navigator.pop(context, address);
   }
 
   @override
@@ -2095,7 +2107,12 @@ class _ProxyDialogState extends State<_ProxyDialog> {
         decoration: InputDecoration(
           hintText: 'http://127.0.0.1:7890',
           helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
+          errorText: _error,
+          errorMaxLines: 2,
         ),
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
       ),
     ),
     actions: [

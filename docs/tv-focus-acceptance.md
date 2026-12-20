@@ -17,7 +17,7 @@
 - Hero：home-hero-play ↔ home-hero-favorite
 - 分类：home-category-<id> 逐个走，不跳搜索框
 - 板块：home-rail-title-<标题> → home:<标题>:<剧id>
-- 分类页：explore-selected-tab → explore-filter-<组=值> → explore-hero-play → explore-first-tile
+- 分类页（ExplorePage，手机/PC 入口；TV 分类面是发现页原地切分类，本页 TV 链只保形态中途切换）：explore-selected-tab → explore-filter-<组=值> → explore-hero-play → explore-first-tile
 - 网格：grid-tile-<剧id> 同列上下，首行上回 Hero/分类，末行下不吞键
 
 ## 未覆盖（审核时决定）

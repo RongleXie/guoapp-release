@@ -52,6 +52,11 @@ enum AppTab {
   final IconData selectedIcon;
 }
 
+/// TV 窄侧栏五入口（发现/推荐/我的/下载/设置）。壳层内
+/// 发现/我的切 tab、其余 push；push 页自带侧栏（如下载页
+/// 302）OK 切页时以本枚举作路由 result 回壳层分发，不叠栈。
+enum TvSideDestination { explore, recommend, mine, downloads, settings }
+
 /// 二级页连点闸：只挡 400ms 内打开同一目标的重复触发
 /// （卡片连点/遥控连发确认键曾叠出两个详情页，返回要退两次）；
 /// 不同目标的点击不吞，快速点另一张卡/另一个入口照常打开。
@@ -526,7 +531,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   ];
   var _wasPad = false;
   var _padInitialFocusLanded = false;
-  final _explore = GlobalKey<ExplorePageState>();
   final _v3Home = GlobalKey<V3HomeState>();
   final _tabBarHiders = _TabBarHiders();
   late var _tab = widget.store.canBrowse ? AppTab.explore : AppTab.follow;
@@ -712,8 +716,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return navigator.popUntil((route) => route.isFirst);
     }
     if (tab == AppTab.explore) {
-      if (_v3Ui) return _v3Home.currentState?.reselect();
-      return _explore.currentState?.reselect();
+      return _v3Home.currentState?.reselect();
     }
     for (final position in _tabScrolls[tab.index].positions) {
       if (position.pixels <= position.minScrollExtent) continue;
@@ -845,21 +848,39 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     ),
   );
 
-  void _openDownloads() => unawaited(
-    _pushSideAction(
-      () => openPage(
-        context,
-        (_) => DownloadsPage(
-          store: widget.store,
-          downloads: _downloads!,
-          converter: _converter!,
-          merges: _merges!,
-        ),
-        target: ('downloads', null),
+  void _openDownloads() => unawaited(() async {
+    // 下载页自带侧栏（302）：OK 切其他入口以 result 回来，
+    // 壳层分发（切 tab 焦点同步/推荐设置 push），不叠栈、
+    // 不把焦点抢回下载钮；普通返回才还焦下载钮。
+    final destination = await openPage<TvSideDestination>(
+      context,
+      (_) => DownloadsPage(
+        store: widget.store,
+        downloads: _downloads!,
+        converter: _converter!,
+        merges: _merges!,
       ),
-      _sideDownloadsFocus,
-    ),
-  );
+      target: ('downloads', null),
+    );
+    if (!mounted) return;
+    switch (destination) {
+      case TvSideDestination.explore:
+        _tap(AppTab.explore);
+      case TvSideDestination.mine:
+        _tap(AppTab.mine);
+      case TvSideDestination.recommend:
+        _openRecommend();
+      case TvSideDestination.settings:
+        _openSettings();
+      case TvSideDestination.downloads || null:
+        if (AppScope.of(context).television) {
+          _bumpFocusGeneration();
+          if (focusNodeAttached(_sideDownloadsFocus)) {
+            _sideDownloadsFocus.requestFocus();
+          }
+        }
+    }
+  }());
 
   void _openSettings() => unawaited(
     _pushSideAction(
@@ -880,9 +901,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _enterContent() {
     final covered = _navigator?.canPop() ?? false;
     if (!covered && _tab == AppTab.explore) {
-      final landed = _v3Ui
-          ? _v3Home.currentState?.focusCategoryEntry() ?? false
-          : _explore.currentState?.focusCategoryEntry() ?? false;
+      final landed = _v3Home.currentState?.focusCategoryEntry() ?? false;
       if (landed) return;
     }
     final entry = covered
@@ -1084,11 +1103,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return;
     }
     if (_tab == AppTab.explore) {
-      if (_v3Ui) {
-        _v3Home.currentState?.refresh();
-      } else {
-        _explore.currentState?.refresh();
-      }
+      _v3Home.currentState?.refresh();
     }
     _select(home);
     if (television) _tabFocus[home.index].requestFocus();
@@ -1109,10 +1124,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   Widget _root(AppTab tab) => switch (tab) {
-    AppTab.explore =>
-      _v3Ui
-          ? V3Home(key: _v3Home, store: widget.store)
-          : ExplorePage(key: _explore, store: widget.store),
+    // 发现根页恒为 V3Home（v3Ui 恒真、原版界面已删）：
+    // TV 分类面就是发现页（胶囊原地切分类+筛选面板+
+    // 栅格），ExplorePage 只作手机/PC 分类页被 push，
+    // 不再作根页（302 审计处置，见 ExplorePage 注释）。
+    AppTab.explore => V3Home(key: _v3Home, store: widget.store),
     AppTab.follow => FollowPage(
       store: widget.store,
       updater: _followUpdater,
@@ -1964,6 +1980,7 @@ class _SideBar extends StatefulWidget {
     this.onRecommend,
     this.onDownloads,
     this.downloadBadge,
+    this.selectedAction,
   });
   final List<FocusNode> tabFocus;
   final FocusNode menuFocus;
@@ -1993,6 +2010,10 @@ class _SideBar extends StatefulWidget {
 
   /// TV 下载角标挂下载项图标（平板/手机挂「我的」tab）。
   final Widget Function(Widget icon)? downloadBadge;
+
+  /// push 页自带侧栏时当前动作项（下载页=downloads）：
+  /// 该项红选中、tab 项都不选中。壳层内为空走 tab 选中。
+  final TvSideDestination? selectedAction;
 
   @override
   State<_SideBar> createState() => _SideBarState();
@@ -2025,7 +2046,12 @@ class _SideBarState extends State<_SideBar> {
       v3: widget.v3,
       television: widget.television,
       tab: tab,
-      selected: tab == widget.selected,
+      selected: switch (widget.selectedAction) {
+        null => tab == widget.selected,
+        TvSideDestination.explore => tab == AppTab.explore,
+        TvSideDestination.mine => tab == AppTab.mine,
+        _ => false,
+      },
       expanded: expanded,
       metrics: metrics,
       badged: widget.badged,
@@ -2039,6 +2065,7 @@ class _SideBarState extends State<_SideBar> {
       required String label,
       required VoidCallback onTap,
       Widget Function(Widget icon)? badge,
+      TvSideDestination? destination,
     }) => _SideAction(
       order: order,
       itemKey: itemKey,
@@ -2050,6 +2077,7 @@ class _SideBarState extends State<_SideBar> {
       expanded: expanded,
       metrics: metrics,
       badge: badge,
+      selected: destination != null && destination == widget.selectedAction,
       onTap: onTap,
     );
     return Material(
@@ -2088,6 +2116,7 @@ class _SideBarState extends State<_SideBar> {
                           node: widget.recommendFocus,
                           icon: Icons.shuffle_rounded,
                           label: tr('推荐'),
+                          destination: TvSideDestination.recommend,
                           onTap: widget.onRecommend ?? () {},
                         ),
                         tabItem(3, AppTab.mine),
@@ -2097,6 +2126,7 @@ class _SideBarState extends State<_SideBar> {
                           node: widget.downloadsFocus,
                           icon: Icons.download_rounded,
                           label: tr('下载'),
+                          destination: TvSideDestination.downloads,
                           badge: widget.downloadBadge,
                           onTap: widget.onDownloads ?? () {},
                         ),
@@ -2106,6 +2136,7 @@ class _SideBarState extends State<_SideBar> {
                           node: widget.settingsFocus,
                           icon: Icons.settings_outlined,
                           label: tr('设置'),
+                          destination: TvSideDestination.settings,
                           onTap: widget.onSettings,
                         ),
                       ]
@@ -2252,6 +2283,7 @@ class _SideAction extends StatelessWidget {
     required this.metrics,
     required this.onTap,
     this.badge,
+    this.selected = false,
   });
   final int order;
   final Key? itemKey;
@@ -2264,13 +2296,20 @@ class _SideAction extends StatelessWidget {
   final _SideMetrics metrics;
   final VoidCallback onTap;
 
+  /// push 页自带侧栏当前项红选中（与 tab 选中同口径）。
+  final bool selected;
+
   /// 图标角标包装（TV 下载项的下载数角标）。
   final Widget Function(Widget icon)? badge;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final color = v3 ? V3.textTertiary : colors.onSurfaceVariant;
+    final color = selected && television
+        ? _TvSideEntry.selectedColor
+        : v3
+        ? V3.textTertiary
+        : colors.onSurfaceVariant;
     if (television) {
       return FocusTraversalOrder(
         order: NumericFocusOrder(order.toDouble()),
@@ -2282,7 +2321,7 @@ class _SideAction extends StatelessWidget {
             focusNode: focusNode,
             metrics: metrics,
             color: color,
-            selected: false,
+            selected: selected,
             icon: Icon(icon, color: color, size: metrics.iconSize),
             badge: badge,
             label: label,
@@ -2525,6 +2564,145 @@ class _DownloadBadge extends StatelessWidget {
     },
     child: child,
   );
+}
+
+/// TV push 页自带窄侧栏（302 下载页先行）：复用壳层
+/// _SideBar 同版式/同钳制（逻辑宽 7.5% 钳 72–120、图标上
+/// 文字下、选中红、焦点白细边），五入口上下移焦不切页、
+/// OK 切页、右键进内容、左边缘停住。切页动作由宿主页
+/// onSelect 分发（下载页以 result 回壳层，不叠栈）。
+class TvSideRail extends StatefulWidget {
+  const TvSideRail({
+    super.key,
+    required this.store,
+    required this.selected,
+    required this.onSelect,
+    required this.onEnterContent,
+    this.downloads,
+  });
+  final LocalStore store;
+  final TvSideDestination selected;
+  final ValueChanged<TvSideDestination> onSelect;
+  final VoidCallback onEnterContent;
+  final DownloadOverview? downloads;
+
+  @override
+  State<TvSideRail> createState() => TvSideRailState();
+}
+
+class TvSideRailState extends State<TvSideRail> {
+  final _tabFocus = [
+    for (final tab in AppTab.values)
+      FocusNode(debugLabel: 'push-nav-${tab.name}'),
+  ];
+  final _recommendFocus = FocusNode(debugLabel: 'push-side-recommend');
+  final _downloadsFocus = FocusNode(debugLabel: 'push-side-downloads');
+  final _settingsFocus = FocusNode(debugLabel: 'push-side-settings');
+  final _menuFocus = FocusNode(debugLabel: 'push-side-menu');
+  final _calendarFocus = FocusNode(debugLabel: 'push-side-calendar');
+
+  List<(TvSideDestination, FocusNode)> get _nodes => [
+    if (widget.store.canBrowse)
+      (TvSideDestination.explore, _tabFocus[AppTab.explore.index]),
+    (TvSideDestination.recommend, _recommendFocus),
+    (TvSideDestination.mine, _tabFocus[AppTab.mine.index]),
+    (TvSideDestination.downloads, _downloadsFocus),
+    (TvSideDestination.settings, _settingsFocus),
+  ];
+
+  /// 内容区左边缘回侧栏当前项（与壳层左边缘回当前 tab 同口径）。
+  void focusSelected() => focusDestination(widget.selected);
+
+  void focusDestination(TvSideDestination destination) {
+    for (final (dest, node) in _nodes) {
+      if (dest == destination && focusNodeAttached(node)) {
+        node.requestFocus();
+        return;
+      }
+    }
+    final first = _nodes.first.$2;
+    if (focusNodeAttached(first)) first.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    for (final node in [
+      ..._tabFocus,
+      _recommendFocus,
+      _downloadsFocus,
+      _settingsFocus,
+      _menuFocus,
+      _calendarFocus,
+    ]) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final nodes = _nodes;
+    final at = nodes.indexWhere(
+      (entry) => entry.$2 == FocusManager.instance.primaryFocus,
+    );
+    if (at < 0) return KeyEventResult.ignored;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowUp:
+      case LogicalKeyboardKey.arrowDown:
+        final delta = event.logicalKey == LogicalKeyboardKey.arrowDown ? 1 : -1;
+        nodes[(at + delta) % nodes.length].$2.requestFocus();
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.arrowLeft:
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.arrowRight:
+        widget.onEnterContent();
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.select:
+      case LogicalKeyboardKey.gameButtonA:
+        if (event is KeyDownEvent) widget.onSelect(nodes[at].$1);
+        return KeyEventResult.handled;
+      default:
+        return KeyEventResult.ignored;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final downloads = widget.downloads;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
+      child: _SideBar(
+        television: true,
+        tabFocus: _tabFocus,
+        menuFocus: _menuFocus,
+        calendarFocus: _calendarFocus,
+        settingsFocus: _settingsFocus,
+        recommendFocus: _recommendFocus,
+        downloadsFocus: _downloadsFocus,
+        store: widget.store,
+        v3: widget.store.v3Ui,
+        tabs: [if (widget.store.canBrowse) AppTab.explore, AppTab.mine],
+        selected: AppTab.mine,
+        selectedAction: widget.selected,
+        expanded: true,
+        badged: (_, icon) => icon,
+        downloadBadge: downloads == null
+            ? null
+            : (icon) => _DownloadBadge(downloads: downloads, child: icon),
+        onSelect: (tab) => widget.onSelect(
+          tab == AppTab.explore
+              ? TvSideDestination.explore
+              : TvSideDestination.mine,
+        ),
+        onCalendar: () {},
+        onSettings: () => widget.onSelect(TvSideDestination.settings),
+        onRecommend: () => widget.onSelect(TvSideDestination.recommend),
+        onDownloads: () => widget.onSelect(TvSideDestination.downloads),
+      ),
+    );
+  }
 }
 
 /// 手机端浮动胶囊导航：64 高、32 圆角、距底 12，选中态是白色药丸 + 反色文字。

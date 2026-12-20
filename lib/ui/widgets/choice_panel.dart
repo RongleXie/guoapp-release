@@ -230,13 +230,21 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
     super.initState();
     if (!widget.showAllGroup) {
       // 无「全部」签时默认打开当前选中项所在分类，
-      // 找不到就落第一个分类，不显示全量列表。
+      // 找不到就落第一个有站源的分类（302 F：此前落
+      // 第一个固定签，空签打开无格子 autofocus、无首焦，
+      // 遥控不知焦点在哪）；全空才落第一个固定签，
+      // 空态落点见分类签 autofocus。
       for (final option in widget.options) {
         if (option.value == widget.selected && option.group != null) {
           _group = option.group;
           break;
         }
       }
+      _group ??= widget.fixedGroups
+          .where(
+            (group) => widget.options.any((option) => option.group == group),
+          )
+          .firstOrNull;
       _group ??= widget.fixedGroups.firstOrNull;
     }
   }
@@ -355,6 +363,14 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                               : PillStyle.secondary,
                           dense: true,
                           expand: true,
+                          // 空签无格子可落：遥控形态首焦落
+                          // 当前分类签，左右换签有出口；
+                          // 手机/PC 不抢焦。
+                          autofocus:
+                              options.isEmpty &&
+                              _group == group &&
+                              form != FormFactor.phone &&
+                              form != FormFactor.window,
                           onPressed: () => setState(() => _group = group),
                         ),
                       ),
@@ -380,7 +396,16 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                   rows * extent +
                   (rows > 0 ? (rows - 1) * spacing : 0) +
                   (television ? 24 : 12);
-              return full.clamp(0.0, television ? 560.0 : 420.0);
+              // TV 720p 弹窗全高：标题/输入行/分类签/动作行
+              // 约占 360，网格定高须按屏高收（此前固定 560
+              // 在 720p 溢出 162px，站源弹窗真机矮屏同病）。
+              final cap = television
+                  ? (MediaQuery.sizeOf(context).height - 360).clamp(
+                      140.0,
+                      560.0,
+                    )
+                  : 420.0;
+              return full.clamp(0.0, cap);
             }(),
             child: Padding(
               padding: EdgeInsets.only(
@@ -432,7 +457,10 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                 spacing: V3.chipGap,
                 runSpacing: V3.chipGap,
                 children: [
-                  for (final entry in [?action, ...widget.actions])
+                  for (final (index, entry) in [
+                    ?action,
+                    ...widget.actions,
+                  ].indexed)
                     FocusRing(
                       radius: 999,
                       child: PillButton(
@@ -440,6 +468,14 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                         icon: entry.icon,
                         style: PillStyle.secondary,
                         dense: true,
+                        // 全空且无分类签时首焦落第一个动作
+                        // （打开模块），不悬空。
+                        autofocus:
+                            options.isEmpty &&
+                            groups.isEmpty &&
+                            index == 0 &&
+                            form != FormFactor.phone &&
+                            form != FormFactor.window,
                         onPressed: () {
                           Navigator.pop(context);
                           entry.onPressed();

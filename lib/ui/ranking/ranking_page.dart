@@ -105,6 +105,12 @@ class _RankingsPageState extends State<RankingsPage> {
   bool _pageHadFocus = false;
   FocusNode? _lastFocusNode;
 
+  /// 上次落点的段表键与行下标（行/行尾才记下标）：整批
+  /// 快照刷新重排后焦点节点绑剧稳定 id 随剧走；原剧消失
+  /// 时还焦按稳定键解析、查不到落原下标相邻剧，不跳顶部。
+  String? _lastZoneKey;
+  int _lastRowIndex = 0;
+
   /// TV 视图：true 海报栅格（默认，糖葫芦口径）/ false 名次
   /// 行列表，顶栏钮真实切换并记住选择。只影响 TV 形态。
   bool _tvGrid = true;
@@ -148,6 +154,12 @@ class _RankingsPageState extends State<RankingsPage> {
     if (inside) {
       _pageHadFocus = true;
       _lastFocusNode = primary;
+      final key = _pool.keyOf(primary);
+      if (key != null) {
+        _lastZoneKey = key;
+        final rowIndex = _rowIndexOfKey(key);
+        if (rowIndex >= 0) _lastRowIndex = rowIndex;
+      }
     }
   }
 
@@ -183,6 +195,13 @@ class _RankingsPageState extends State<RankingsPage> {
       if (!mounted || widget.store.source == _loadedSource) return;
       _generation++;
       _busy = false;
+      // 切源弃旧：旧源行稳定键节点整批释放，池不累积。
+      if (_remote) {
+        _pool.pruneWhere(
+          (key) =>
+              key.startsWith('rank|row|') || key.startsWith('rank|trailing|'),
+        );
+      }
       _invalidatePagerTarget();
       _pagerDragging = false;
       _pagerGroupKey = null;
@@ -353,6 +372,23 @@ class _RankingsPageState extends State<RankingsPage> {
         _boardErrors.remove(board.id);
         _pages[board.id] = mergeRankingPage(current, page, more: more);
       });
+      // 整批换批后本榜已消失剧的稳定键节点释放（正聚焦
+      // 的消失剧节点先 unfocus，还焦由 build 自救按
+      // _lastZoneKey 解析落相邻剧）；其余榜节点不动。
+      if (_remote) {
+        final valid = <String>{
+          for (final stable in _stableKeys(_pages[board.id]!.items)) ...[
+            _rowKey(board.id, stable),
+            _rowKey(board.id, stable, trailing: true),
+          ],
+        };
+        _pool.pruneWhere(
+          (key) =>
+              (key.startsWith('rank|row|${board.id}|') ||
+                  key.startsWith('rank|trailing|${board.id}|')) &&
+              !valid.contains(key),
+        );
+      }
       if (keptEmpty && !more) {
         ScaffoldMessenger.of(
           context,
@@ -609,7 +645,12 @@ class _RankingsPageState extends State<RankingsPage> {
 
   /// 预约榜行：未上线剧不进详情报错，直接走本机预约+追剧提醒，
   /// 与新剧日历/预约页同一套账本。
-  Future<void> _reserve(Drama drama, int index, String boardId) async {
+  Future<void> _reserve(
+    Drama drama,
+    int index,
+    String boardId,
+    String stable,
+  ) async {
     final store = widget.store;
     if (store.isIncognito(drama.source)) {
       ScaffoldMessenger.of(
@@ -645,7 +686,19 @@ class _RankingsPageState extends State<RankingsPage> {
     rescueZoneFocus(
       context,
       pageHadFocus: _pageHadFocus,
-      target: () => _pool.node('rank|trailing|$boardId|$index'),
+      target: () {
+        // 等待期切榜不串到新榜行；同榜按稳定键落原剧
+        // 预约钮，原剧已被刷新换掉落原下标相邻剧。
+        if (_board?.id != boardId) {
+          return _pool.node(_rowKey(boardId, stable, trailing: true));
+        }
+        final items = _currentItems;
+        if (items.isEmpty) return null;
+        final keys = _stableKeys(items);
+        var at = keys.indexOf(stable);
+        if (at < 0) at = index.clamp(0, items.length - 1);
+        return _focusRowKey(_rowKey(boardId, keys[at], trailing: true), at);
+      },
     );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已预约「{0}」，上线后会提醒你', [drama.title]))),
@@ -764,6 +817,82 @@ class _RankingsPageState extends State<RankingsPage> {
     return _pages[board.id]?.items.length ?? 0;
   }
 
+  /// 行稳定键：站源+剧 id（同聚合搜索口径）。整批快照
+  /// 刷新重排时焦点节点、widget key 都认它不认下标，
+  /// 焦点随剧走、不串到占住原下标的新剧；同榜同剧重复
+  /// 出现时第二起加出现序号防节点共用。
+  static String _stableOf(Drama drama) => '${drama.source}|${drama.id}';
+
+  static List<String> _stableKeys(List<RankingItem> items) {
+    final seen = <String, int>{};
+    return [
+      for (final item in items)
+        () {
+          final stable = _stableOf(item.drama);
+          final count = (seen[stable] ?? 0) + 1;
+          seen[stable] = count;
+          return count > 1 ? '$stable#$count' : stable;
+        }(),
+    ];
+  }
+
+  static String _rowKey(
+    String boardId,
+    String stable, {
+    bool trailing = false,
+  }) => 'rank|${trailing ? 'trailing' : 'row'}|$boardId|$stable';
+
+  List<RankingItem> get _currentItems {
+    final board = _board;
+    if (board == null) return const [];
+    return _pages[board.id]?.items ?? const [];
+  }
+
+  /// 段表行键在当前榜的当帧下标；非行键/不在当前榜 -1。
+  int _rowIndexOfKey(String key) {
+    final board = _board;
+    if (board == null) return -1;
+    final keys = _stableKeys(_currentItems);
+    for (var i = 0; i < keys.length; i++) {
+      if (_rowKey(board.id, keys[i]) == key ||
+          _rowKey(board.id, keys[i], trailing: true) == key) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// 还焦解析：上次行/行尾落点在当前榜的 (键, 当帧下标)。
+  /// 原剧仍在落原剧（同列）；原剧消失落原下标相邻剧
+  /// （同列），不跳顶部首行；当前榜无行返回 null。
+  (String, int)? _resolveLastRow() {
+    final last = _lastZoneKey;
+    if (last == null) return null;
+    final trailing = last.startsWith('rank|trailing|');
+    if (!trailing && !last.startsWith('rank|row|')) return null;
+    final board = _board;
+    final items = _currentItems;
+    if (board == null || items.isEmpty) return null;
+    final rest = last.substring(
+      trailing ? 'rank|trailing|'.length : 'rank|row|'.length,
+    );
+    final sep = rest.indexOf('|');
+    final stable = sep < 0 ? rest : rest.substring(sep + 1);
+    final keys = _stableKeys(items);
+    var at = keys.indexOf(stable);
+    if (at < 0) at = _lastRowIndex.clamp(0, items.length - 1);
+    return (_rowKey(board.id, keys[at], trailing: trailing), at);
+  }
+
+  /// 还焦落行：已构建直接给节点；重排后原剧被懒列表
+  /// 拆到屏外时先滚再落（_go 估算），不放弃跳顶部。
+  FocusNode? _focusRowKey(String key, int index) {
+    final node = _pool.node(key);
+    if (focusNodeAttached(node)) return node;
+    _go(key, null, listIndex: index);
+    return null;
+  }
+
   /// 段表落焦：屏外行先按行高估算滚向目标再重试落焦，
   /// 落不成回当前格，不吞键装死。
   void _go(String key, FocusNode? current, {int? listIndex}) {
@@ -803,7 +932,10 @@ class _RankingsPageState extends State<RankingsPage> {
 
   /// 榜单胶囊下键落点：首行 → 状态重试钮 → 停住（空榜）。
   String? get _listEntryKey {
-    if (_itemCount > 0) return 'rank|row|${_board!.id}|0';
+    final items = _currentItems;
+    if (items.isNotEmpty) {
+      return _rowKey(_board!.id, _stableKeys(items).first);
+    }
     if (focusNodeAttached(_pool.existing(_retryKey))) return _retryKey;
     return null;
   }
@@ -889,7 +1021,29 @@ class _RankingsPageState extends State<RankingsPage> {
           go(_listEntryKey, listIndex: _itemCount > 0 ? 0 : null);
         }
       case 'row' || 'trailing':
+        // 稳定键反查当帧下标导航：整批刷新重排后当前焦点
+        // 仍在本剧，方向落当帧相邻格，不按旧下标串剧。
         final trailing = zone == 'trailing';
+        final board = _board;
+        final items = _currentItems;
+        if (board == null || items.isEmpty) break;
+        final keys = _stableKeys(items);
+        final rest = key.substring(
+          trailing ? 'rank|trailing|'.length : 'rank|row|'.length,
+        );
+        final sep = rest.indexOf('|');
+        final stable = sep < 0 ? rest : rest.substring(sep + 1);
+        final at = keys.indexOf(stable);
+        if (at < 0) break;
+        void goCell(int target, {bool trailingCol = false}) {
+          if (target >= 0 && target < items.length) {
+            go(
+              _rowKey(board.id, keys[target], trailing: trailingCol),
+              listIndex: target,
+            );
+          }
+        }
+
         if (tv && _tvGrid) {
           // TV 栅格段表：卡左右逐格（行边缘停住不绕行）、
           // 上下逐行、首行上回选中榜胶囊；卡下键进追剧/
@@ -898,64 +1052,46 @@ class _RankingsPageState extends State<RankingsPage> {
           // 同列下一行卡，末行/末格边缘停住。屏外格先滚
           // 再落焦（_go 按行距估算）。
           final cols = _tvCols;
-          final count = _itemCount;
-          final boardId = _board!.id;
-          void goCard(int target) {
-            if (target >= 0 && target < count) {
-              go('rank|row|$boardId|$target', listIndex: target);
-            }
-          }
-
           if (trailing) {
             switch (direction) {
               case TraversalDirection.up:
               case TraversalDirection.left:
-                goCard(index);
+                goCell(at);
               case TraversalDirection.right:
-                goCard(index + 1);
+                goCell(at + 1);
               case TraversalDirection.down:
-                goCard(index + cols);
+                goCell(at + cols);
             }
           } else {
             switch (direction) {
               case TraversalDirection.left:
-                if (index % cols > 0) goCard(index - 1);
+                if (at % cols > 0) goCell(at - 1);
               case TraversalDirection.right:
-                if (index % cols < cols - 1) goCard(index + 1);
+                if (at % cols < cols - 1) goCell(at + 1);
               case TraversalDirection.up:
-                if (index - cols >= 0) {
-                  goCard(index - cols);
+                if (at - cols >= 0) {
+                  goCell(at - cols);
                 } else {
                   go('rank|board|$_chipIndex');
                 }
               case TraversalDirection.down:
-                go('rank|trailing|$boardId|$index', listIndex: index);
+                goCell(at, trailingCol: true);
             }
           }
           return KeyEventResult.handled;
         }
         if (direction == TraversalDirection.left) {
-          trailing ? go('rank|row|${_board!.id}|$index') : _exitLeft();
+          trailing ? goCell(at) : _exitLeft();
         } else if (direction == TraversalDirection.right) {
-          if (!trailing) {
-            go('rank|trailing|${_board!.id}|$index', listIndex: index);
-          }
+          if (!trailing) goCell(at, trailingCol: true);
         } else if (direction == TraversalDirection.up) {
-          if (index > 0) {
-            go(
-              'rank|${trailing ? 'trailing' : 'row'}|${_board!.id}|${index - 1}',
-              listIndex: index - 1,
-            );
+          if (at > 0) {
+            goCell(at - 1, trailingCol: trailing);
           } else {
             go('rank|board|$_chipIndex');
           }
         } else {
-          if (index + 1 < _itemCount) {
-            go(
-              'rank|${trailing ? 'trailing' : 'row'}|${_board!.id}|${index + 1}',
-              listIndex: index + 1,
-            );
-          }
+          goCell(at + 1, trailingCol: trailing);
         }
       case 'retry':
         if (direction == TraversalDirection.up) {
@@ -988,9 +1124,14 @@ class _RankingsPageState extends State<RankingsPage> {
       rescueZoneFocus(
         context,
         pageHadFocus: _pageHadFocus,
-        target: () => focusNodeAttached(_lastFocusNode)
-            ? _lastFocusNode
-            : _pool.node(_listEntryKey ?? _belowHeaderKey ?? 'rank|back'),
+        target: () {
+          if (focusNodeAttached(_lastFocusNode)) return _lastFocusNode;
+          // 原剧消失/重排到屏外：按稳定键解析落原剧，
+          // 消失落相邻剧，不跳顶部首行/胶囊。
+          final resolved = _resolveLastRow();
+          if (resolved != null) return _focusRowKey(resolved.$1, resolved.$2);
+          return _pool.node(_listEntryKey ?? _belowHeaderKey ?? 'rank|back');
+        },
         deferred: true,
       );
     }
@@ -1293,44 +1434,57 @@ class _RankingsPageState extends State<RankingsPage> {
       // 行 element 复用、焦点不丢。
       child: ListenableBuilder(
         listenable: widget.store,
-        builder: (context, _) => _tv && _tvGrid
-            ? _tvGridView(board, items, inset)
-            : ListView.builder(
-                controller: _boardScroll(board),
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(inset, 6, inset, 32),
-                itemCount: items.length,
-                itemBuilder: (context, i) {
-                  final item = items[i];
-                  final upcoming = item.isUpcoming || board.isSubscribe;
-                  final form = AppScope.formFactorOf(context);
-                  final remote =
-                      form == FormFactor.pad || form == FormFactor.television;
-                  return _RankRow(
-                    rowFocusNode: _pool.node('rank|row|${board.id}|$i'),
-                    trailingFocusNode: _pool.node(
-                      'rank|trailing|${board.id}|$i',
-                    ),
-                    item: item,
-                    repository: _repository,
-                    television: AppScope.of(context).television,
-                    upcoming: upcoming,
-                    reserved: upcoming && _book.isReserved(item.drama.id),
-                    onTap: () => upcoming
-                        ? unawaited(_reserve(item.drama, i, board.id))
-                        : _open(item.drama),
-                    onReserve: upcoming
-                        ? () => unawaited(_reserve(item.drama, i, board.id))
-                        : null,
-                    // 非预约行 pad/TV 行尾快速追剧；预约行已有预约钮
-                    // 不重复，手机/PC 不加钮。
-                    followed: widget.store.isFavorite(item.drama.id),
-                    onFollow: upcoming || !remote
-                        ? null
-                        : () => quickFollow(context, widget.store, item.drama),
-                  );
-                },
-              ),
+        builder: (context, _) {
+          if (_tv && _tvGrid) return _tvGridView(board, items, inset);
+          final keys = _stableKeys(items);
+          return ListView.builder(
+            controller: _boardScroll(board),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(inset, 6, inset, 32),
+            itemCount: items.length,
+            // keyed 行整批重排按稳定键找新下标迁移 element，
+            // 不按下标复用（焦点节点同认稳定键，双保险）。
+            findChildIndexCallback: (key) {
+              if (key is! ValueKey<String>) return null;
+              final at = keys.indexOf(key.value);
+              return at < 0 ? null : at;
+            },
+            itemBuilder: (context, i) {
+              final item = items[i];
+              final upcoming = item.isUpcoming || board.isSubscribe;
+              final form = AppScope.formFactorOf(context);
+              final remote =
+                  form == FormFactor.pad || form == FormFactor.television;
+              return _RankRow(
+                // widget key/行节点/行尾节点同认剧稳定键：
+                // 刷新重排焦点随剧走，不串原下标新剧。
+                key: ValueKey(keys[i]),
+                rowFocusNode: _pool.node(_rowKey(board.id, keys[i])),
+                trailingFocusNode: _pool.node(
+                  _rowKey(board.id, keys[i], trailing: true),
+                ),
+                item: item,
+                repository: _repository,
+                television: AppScope.of(context).television,
+                upcoming: upcoming,
+                reserved: upcoming && _book.isReserved(item.drama.id),
+                onTap: () => upcoming
+                    ? unawaited(_reserve(item.drama, i, board.id, keys[i]))
+                    : _open(item.drama),
+                onReserve: upcoming
+                    ? () =>
+                          unawaited(_reserve(item.drama, i, board.id, keys[i]))
+                    : null,
+                // 非预约行 pad/TV 行尾快速追剧；预约行已有预约钮
+                // 不重复，手机/PC 不加钮。
+                followed: widget.store.isFavorite(item.drama.id),
+                onFollow: upcoming || !remote
+                    ? null
+                    : () => quickFollow(context, widget.store, item.drama),
+              );
+            },
+          );
+        },
       ),
     );
   }
@@ -1356,6 +1510,7 @@ class _RankingsPageState extends State<RankingsPage> {
         final extent = cardWidth * 4 / 3 + 67;
         _tvCols = cols;
         _tvRowPitch = extent + runSpacing;
+        final keys = _stableKeys(items);
         return GridView.builder(
           controller: _boardScroll(board),
           physics: const AlwaysScrollableScrollPhysics(),
@@ -1369,21 +1524,30 @@ class _RankingsPageState extends State<RankingsPage> {
             mainAxisExtent: extent,
           ),
           itemCount: items.length,
+          // keyed 卡整批重排按稳定键迁移 element/焦点。
+          findChildIndexCallback: (key) {
+            if (key is! ValueKey<String>) return null;
+            final at = keys.indexOf(key.value);
+            return at < 0 ? null : at;
+          },
           itemBuilder: (context, i) {
             final item = items[i];
             final upcoming = item.isUpcoming || board.isSubscribe;
             return _RankCard(
-              cardFocusNode: _pool.node('rank|row|${board.id}|$i'),
-              trailingFocusNode: _pool.node('rank|trailing|${board.id}|$i'),
+              key: ValueKey(keys[i]),
+              cardFocusNode: _pool.node(_rowKey(board.id, keys[i])),
+              trailingFocusNode: _pool.node(
+                _rowKey(board.id, keys[i], trailing: true),
+              ),
               item: item,
               repository: _repository,
               upcoming: upcoming,
               reserved: upcoming && _book.isReserved(item.drama.id),
               onTap: () => upcoming
-                  ? unawaited(_reserve(item.drama, i, board.id))
+                  ? unawaited(_reserve(item.drama, i, board.id, keys[i]))
                   : _open(item.drama),
               onReserve: upcoming
-                  ? () => unawaited(_reserve(item.drama, i, board.id))
+                  ? () => unawaited(_reserve(item.drama, i, board.id, keys[i]))
                   : null,
               followed: widget.store.isFavorite(item.drama.id),
               onFollow: upcoming
@@ -1606,6 +1770,7 @@ Color _rankingMetricColor(RankingItem item, {required bool television}) {
 
 class _RankRow extends StatefulWidget {
   const _RankRow({
+    super.key,
     this.rowFocusNode,
     this.trailingFocusNode,
     required this.item,
@@ -1882,6 +2047,7 @@ class _RankRowState extends State<_RankRow> {
 /// 显形，预约钮常显且已预约不禁用保焦）。
 class _RankCard extends StatefulWidget {
   const _RankCard({
+    super.key,
     required this.cardFocusNode,
     required this.trailingFocusNode,
     required this.item,

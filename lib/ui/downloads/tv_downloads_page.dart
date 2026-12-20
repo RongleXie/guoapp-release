@@ -28,7 +28,8 @@ import 'downloaded_drama_page.dart';
 /// 已保留视频（+糖果自己的合并签，功能不删），搜索框
 /// 剧名/站源/分类，计数「N 部短剧 · M 集」，合集列表，
 /// 筛选弹窗（任务状态×剧集状态），批量底栏五动作，
-/// 更多菜单四项。只 television 形态走本页；手机/PC/pad
+/// 更多菜单四项，左侧自带五入口窄侧栏（302，壳层同款）。
+/// 只 television 形态走本页；手机/PC/pad
 /// 仍走 downloads_page 原版式不动。
 ///
 /// 数据口径：合集=同剧全部任务（门控后可见，removing
@@ -68,6 +69,13 @@ class _Collection {
   List<DownloadJob> get active => [
     for (final job in jobs)
       if (job.active || job.converting) job,
+  ];
+
+  /// 可暂停集合（302 P1）：converting 后端 pause 无效，
+  /// 暂停命令/钮可用态只认 job.active，不假报已暂停。
+  List<DownloadJob> get pausable => [
+    for (final job in jobs)
+      if (job.active) job,
   ];
   List<DownloadJob> get resumable => [
     for (final job in jobs)
@@ -149,6 +157,30 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
   /// 节点（底栏/头行/弹层）时不抢。
   (String, int)? _lastRow;
   var _guardScheduled = false;
+
+  /// 自带窄侧栏（302 对齐糖葫芦，复用壳层 TvSideRail）：
+  /// 内容左边缘回侧栏下载项，侧栏右键回当前页签，OK 切
+  /// 其他入口以 result 回壳层/我的页分发不叠栈。
+  final _railKey = GlobalKey<TvSideRailState>();
+
+  void _sideSelect(TvSideDestination destination) {
+    // busy 期（批量命令/导出）侧栏 OK 不切页（302 风险），
+    // 明说等待，不丢正在执行的动作上下文。
+    if (_busy && destination != TvSideDestination.downloads) {
+      showMessage(context, tr('正在处理下载任务，请稍候'));
+      return;
+    }
+    if (destination == TvSideDestination.downloads) {
+      _focusLater(_tabFocus[_tab.index]);
+      return;
+    }
+    // 批量态先退批量（与 BACK 同口径），不直接切页丢选择。
+    if (_batch) {
+      _toggleBatch();
+      return;
+    }
+    Navigator.of(context).pop(destination);
+  }
 
   FocusNode _nodeIn(Map<String, FocusNode> pool, String id) =>
       pool.putIfAbsent(id, () => FocusNode(debugLabel: 'tv-downloads-$id'));
@@ -352,14 +384,15 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
 
   /// 批量控制命令（pause/resume/archive/restore/remove）：
   /// 真实执行+失败逐项反馈，成功报处理集数。
-  Future<void> _controlJobs(
+  Future<DownloadBatchResult> _controlJobs(
     String command,
     List<DownloadJob> jobs, {
     required String done,
   }) async {
-    if (jobs.isEmpty) return;
+    if (jobs.isEmpty) return const DownloadBatchResult();
+    var outcome = const DownloadBatchResult();
     await _run(() async {
-      final result = await controlDownloadJobs(
+      final result = outcome = await controlDownloadJobs(
         AppScope.of(context).repository,
         command,
         [for (final job in jobs) job.id],
@@ -374,6 +407,24 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
                 result.failures.values.first,
               ]),
       );
+    });
+    return outcome;
+  }
+
+  /// 批量动作后保留勾选：只留含失败集的合集重试（302 P2
+  /// 失败清勾选无法重试），成功/已消失的清掉。
+  void _retainFailedSelection(
+    List<_Collection> selected,
+    DownloadBatchResult result,
+  ) {
+    setState(() {
+      _selected
+        ..clear()
+        ..addAll([
+          for (final item in selected)
+            if (item.jobs.any((job) => result.failures.containsKey(job.id)))
+              item.drama.id,
+        ]);
     });
   }
 
@@ -505,7 +556,7 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
   }
 
   Future<void> _batchPause(List<_Collection> items) => _controlJobs('pause', [
-    for (final item in _selectedItems(items)) ...item.active,
+    for (final item in _selectedItems(items)) ...item.pausable,
   ], done: tr('已暂停'));
 
   Future<void> _batchResume(List<_Collection> items) => _controlJobs('resume', [
@@ -516,17 +567,18 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     final selected = _selectedItems(items);
     final toKeep = [for (final item in selected) ...item.downloaded];
     final toRestore = [for (final item in selected) ...item.kept];
+    final DownloadBatchResult result;
     if (toKeep.isNotEmpty) {
-      await _controlJobs('archive', toKeep, done: tr('视频已保留'));
+      result = await _controlJobs('archive', toKeep, done: tr('视频已保留'));
     } else if (toRestore.isNotEmpty) {
-      await _controlJobs('restore', toRestore, done: tr('已取消保留'));
+      result = await _controlJobs('restore', toRestore, done: tr('已取消保留'));
     } else {
       return;
     }
     if (!mounted) return;
-    // 保留/取消保留后合集可能离开当前页签：清勾选，
-    // 焦点由行守卫落相邻存活行（焦点在底栏时不抢）。
-    setState(_selected.clear);
+    // 保留/取消保留后合集可能离开当前页签：成功清勾选、
+    // 失败保留勾选重试，焦点由行守卫落相邻存活行。
+    _retainFailedSelection(selected, result);
   }
 
   Future<void> _batchDelete(List<_Collection> items) async {
@@ -543,14 +595,18 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
       _focusLater(_barNodes[4]);
       return;
     }
-    await _controlJobs('remove', jobs, done: tr('已删除'));
+    final deletedAt = items.indexWhere(
+      (item) => _selected.contains(item.drama.id),
+    );
+    final result = await _controlJobs('remove', jobs, done: tr('已删除'));
     if (!mounted) return;
-    setState(_selected.clear);
-    // 删后落相邻存活行；无存活落当前页签（不困在底栏
-    // 已灰的删除钮上）。
+    _retainFailedSelection(selected, result);
+    // 删后落原位置相邻存活行（302 P2 不跳首行）；无存活
+    // 落当前页签（不困在底栏已灰的删除钮上）。
     final now = _visible;
     if (now.isNotEmpty) {
-      _focusLater(_nodeIn(_rowNodes, now.first.drama.id));
+      final neighbor = now[deletedAt.clamp(0, now.length - 1)];
+      _focusLater(_nodeIn(_rowNodes, neighbor.drama.id));
     } else {
       _focusLater(_tabFocus[_tab.index]);
     }
@@ -560,6 +616,8 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     final selected = _selectedItems(items);
     final jobs = [for (final item in selected) ...item.completed];
     if (jobs.isEmpty || _busy) return;
+    // busy 同步置位（302 P2）：等权限期间连按不双开导出。
+    setState(() => _busy = true);
     final repository = AppScope.of(context).repository;
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context, rootNavigator: true);
@@ -568,13 +626,13 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
         throw AppFailure(tr('未获得存储权限，无法导出'));
       }
     } catch (error) {
+      if (mounted) setState(() => _busy = false);
       messenger.showSnackBar(SnackBar(content: Text('$error')));
       return;
     }
     if (!mounted) return;
     final delete = widget.store.deleteAfterManualExport;
     final exported = ValueNotifier(0);
-    setState(() => _busy = true);
     unawaited(
       showDialog<void>(
         context: context,
@@ -605,12 +663,14 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
       ),
     );
     final failures = <String>[];
+    final failedJobIds = <String>{};
     for (final job in jobs) {
       try {
         await exportDownload(repository, job, delete: delete);
         exported.value++;
       } catch (error) {
         failures.add('$error');
+        failedJobIds.add(job.id);
       }
     }
     navigator.pop();
@@ -626,10 +686,14 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
       ),
     );
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      if (delete) _selected.clear();
-    });
+    setState(() => _busy = false);
+    if (delete) {
+      // 导出删副本后成功清勾选，失败保留勾选重试。
+      _retainFailedSelection(
+        selected,
+        DownloadBatchResult(failures: {for (final id in failedJobIds) id: ''}),
+      );
+    }
     _focusLater(_barNodes[0]);
   }
 
@@ -651,8 +715,8 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     }
     // 只有未完成任务：OK 直接暂停/继续整部（单集控制
     // 在行尾钮按部聚合，逐集状态在行内摘要可见）。
-    if (item.active.isNotEmpty) {
-      unawaited(_controlJobs('pause', item.active, done: tr('已暂停')));
+    if (item.pausable.isNotEmpty) {
+      unawaited(_controlJobs('pause', item.pausable, done: tr('已暂停')));
     } else if (item.resumable.isNotEmpty) {
       unawaited(_controlJobs('resume', item.resumable, done: tr('已继续')));
     }
@@ -668,49 +732,81 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     ]),
     builder: (context, _) {
       final available = widget.downloads.available;
+      // 站源筛选残留自清（302 P1）：该站源任务删光后
+      // _source 不在站源列表自动清零，不滤成空无清除入口。
+      if (_source.isNotEmpty && !_sources.any((site) => site.id == _source)) {
+        _source = '';
+      }
       final items = _tab == _Tab.merges ? const <_Collection>[] : _visible;
+      // 勾选剪枝（302 P1 幽灵勾选）：只留当前可见合集，
+      // 任务消失/筛选变化后计数与底栏可用态不虚报。
+      if (_batch) {
+        _selected.retainAll([for (final item in items) item.drama.id]);
+      }
       if (available && _tab != _Tab.merges) _scheduleRowGuard(items);
       return PopScope(
         canPop: !_batch,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop && _batch) _toggleBatch();
         },
-        child: Focus(
-          canRequestFocus: false,
-          skipTraversal: true,
-          onKeyEvent: (_, event) =>
-              tvSectionPageKey(context, event, leftEdgeIgnored: true),
-          child: Scaffold(
-            body: SafeArea(
-              bottom: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _header(context, items),
-                  if (!available)
-                    Expanded(
-                      child: StatusView(
-                        title: tr('当前用户没有下载权限'),
-                        icon: Icons.lock_outline_rounded,
-                      ),
-                    )
-                  else ...[
-                    _tabRow(context),
-                    _searchRow(context),
-                    _countLine(context, items),
-                    if (_sources.length > 1 && _tab != _Tab.merges)
-                      _sourceChips(context),
-                    Expanded(
-                      child: _tab == _Tab.merges
-                          ? _mergeList(context)
-                          : _collectionList(context, items),
-                    ),
-                    if (_batch && _tab != _Tab.merges)
-                      _batchBar(context, items),
-                  ],
-                ],
+        child: Scaffold(
+          body: Row(
+            children: [
+              TvSideRail(
+                key: _railKey,
+                store: widget.store,
+                downloads: widget.downloads,
+                selected: TvSideDestination.downloads,
+                onSelect: _sideSelect,
+                onEnterContent: () => _focusLater(_tabFocus[_tab.index]),
               ),
-            ),
+              Expanded(
+                // 分区表只收内容子树（contentContext）：传整页
+                // context 会把侧栏钮编进同一行，左键落侧栏相邻
+                // 项而非当前项（302 风险：分区与 rail 隔离）。
+                child: Builder(
+                  builder: (contentContext) => Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onKeyEvent: (_, event) => tvSectionPageKey(
+                      contentContext,
+                      event,
+                      onLeftEdge: () => _railKey.currentState?.focusSelected(),
+                    ),
+                    child: SafeArea(
+                      bottom: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _header(context, items),
+                          if (!available)
+                            Expanded(
+                              child: StatusView(
+                                title: tr('当前用户没有下载权限'),
+                                icon: Icons.lock_outline_rounded,
+                              ),
+                            )
+                          else ...[
+                            _tabRow(context),
+                            _searchRow(context),
+                            _countLine(context, items),
+                            if (_sources.length > 1 && _tab != _Tab.merges)
+                              _sourceChips(context),
+                            Expanded(
+                              child: _tab == _Tab.merges
+                                  ? _mergeList(context)
+                                  : _collectionList(context, items),
+                            ),
+                            if (_batch && _tab != _Tab.merges)
+                              _batchBar(context, items),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       );
@@ -1357,7 +1453,7 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     final colors = Theme.of(context).colorScheme;
     final selected = _selectedItems(items);
     final hasCompleted = selected.any((item) => item.completed.isNotEmpty);
-    final hasActive = selected.any((item) => item.active.isNotEmpty);
+    final hasActive = selected.any((item) => item.pausable.isNotEmpty);
     final hasResumable = selected.any((item) => item.resumable.isNotEmpty);
     final toKeep = selected.any((item) => item.downloaded.isNotEmpty);
     final toRestore = !toKeep && selected.any((item) => item.kept.isNotEmpty);
@@ -1377,38 +1473,42 @@ class _TvDownloadsPageState extends State<TvDownloadsPage> {
     return Container(
       color: colors.surfaceContainerHigh,
       padding: const EdgeInsets.fromLTRB(28, 10, 28, 16),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        spacing: 28,
-        children: [
-          for (final (index, (label, enabled, action)) in actions.indexed)
-            FocusRing(
-              radius: 12,
-              child: TextButton(
-                focusNode: _barNodes[index],
-                onPressed: _busy
-                    ? () {}
-                    : enabled
-                    ? action
-                    : () => showMessage(
-                        context,
-                        _selected.isEmpty
-                            ? tr('请先勾选要处理的剧')
-                            : tr('所选剧没有可执行此操作的集'),
-                      ),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: enabled
-                        ? colors.onSurface
-                        : colors.onSurfaceVariant.withValues(alpha: .45),
+      // 窄逻辑宽（侧栏占位后）五钮等比缩不溢出（302 风险）。
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          spacing: 28,
+          children: [
+            for (final (index, (label, enabled, action)) in actions.indexed)
+              FocusRing(
+                radius: 12,
+                child: TextButton(
+                  focusNode: _barNodes[index],
+                  onPressed: _busy
+                      ? () {}
+                      : enabled
+                      ? action
+                      : () => showMessage(
+                          context,
+                          _selected.isEmpty
+                              ? tr('请先勾选要处理的剧')
+                              : tr('所选剧没有可执行此操作的集'),
+                        ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      color: enabled
+                          ? colors.onSurface
+                          : colors.onSurfaceVariant.withValues(alpha: .45),
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1520,11 +1620,11 @@ class _FilterDialogState extends State<_FilterDialog> {
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
-      onKeyEvent: (_, event) => tvNodeTablePageKey(context, event, [
-        _taskNodes,
-        _releaseNodes,
-        [_cancelFocus, _applyFocus],
-      ], leftEdgeIgnored: true),
+      // 任务胶囊确定两行（3+4，302 P2 此前 Wrap 两行但
+      // 段表一行）；胶囊不等宽，上下按几何中心落最近列，
+      // 不用节点表比例映射（会落偏一格）。
+      onKeyEvent: (_, event) =>
+          tvSectionPageKey(context, event, leftEdgeIgnored: true),
       child: Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
         child: ConstrainedBox(
@@ -1550,20 +1650,23 @@ class _FilterDialogState extends State<_FilterDialog> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    for (final value in _TaskFilter.values)
-                      _chip(
-                        label: taskLabels[value.index],
-                        selected: value == _task,
-                        focusNode: _taskNodes[value.index],
-                        autofocus: value == widget.task,
-                        onTap: () => setState(() => _task = value),
-                      ),
-                  ],
-                ),
+                for (final row in [
+                  _TaskFilter.values.sublist(0, 3),
+                  _TaskFilter.values.sublist(3),
+                ])
+                  Row(
+                    spacing: 10,
+                    children: [
+                      for (final value in row)
+                        _chip(
+                          label: taskLabels[value.index],
+                          selected: value == _task,
+                          focusNode: _taskNodes[value.index],
+                          autofocus: value == widget.task,
+                          onTap: () => setState(() => _task = value),
+                        ),
+                    ],
+                  ),
                 const SizedBox(height: 6),
                 Text(
                   tr('剧集状态'),
@@ -1572,9 +1675,8 @@ class _FilterDialogState extends State<_FilterDialog> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Wrap(
+                Row(
                   spacing: 10,
-                  runSpacing: 10,
                   children: [
                     for (final value in _ReleaseFilter.values)
                       _chip(

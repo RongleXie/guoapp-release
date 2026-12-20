@@ -20,6 +20,7 @@ import '../modules/modules_page.dart';
 import '../music/music_page.dart';
 import '../shell/app_shell.dart';
 import '../settings/settings_page.dart';
+import '../swipe/swipe_feed_page.dart';
 import '../settings/settings_sections.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/drama_tile.dart';
@@ -95,15 +96,41 @@ class MinePage extends StatelessWidget {
     );
   }
 
-  void _openDownloads(BuildContext context) => openPage<void>(
-    context,
-    (_) => DownloadsPage(
-      store: store,
-      downloads: downloads,
-      converter: converter,
-      merges: merges,
-    ),
-  );
+  /// 下载页自带侧栏（302）：OK 切其他入口以 result 回来
+  /// 分发（发现/我的切 tab、推荐/设置 push），普通返回
+  /// 不动作、焦点由壳层还焦口径接管。
+  Future<void> _openDownloads(BuildContext context) async {
+    final destination = await openPage<TvSideDestination>(
+      context,
+      (_) => DownloadsPage(
+        store: store,
+        downloads: downloads,
+        converter: converter,
+        merges: merges,
+      ),
+    );
+    if (!context.mounted) return;
+    switch (destination) {
+      case TvSideDestination.explore:
+        AppShellState.of(context)?.selectTab(AppTab.explore);
+      case TvSideDestination.mine:
+        AppShellState.of(context)?.selectTab(AppTab.mine);
+      case TvSideDestination.recommend:
+        await openPage<void>(
+          context,
+          (_) => SwipeFeedPage(store: store),
+          target: ('swipe-feed', null),
+        );
+      case TvSideDestination.settings:
+        await openPage<void>(
+          context,
+          (_) => SettingsPage(store: store),
+          target: ('settings', null),
+        );
+      case TvSideDestination.downloads || null:
+        break;
+    }
+  }
 
   Widget _userCard(BuildContext context) =>
       _UserCard(store: store, v3: _v3, onTap: () => openUsers(context, store));

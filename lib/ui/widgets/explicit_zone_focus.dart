@@ -19,7 +19,7 @@ TraversalDirection? arrowDirectionOf(KeyEvent event) =>
       _ => null,
     };
 
-/// 焦点节点池：按稳定键（分区+下标）复用节点，懒列表屏外行
+/// 焦点节点池：按稳定键（分区+条目稳定 id）复用节点，懒列表屏外行
 /// 的节点也预先存在，段表才能对未构建目标先滚再落焦。
 /// 页面 dispose 时整池释放。
 class FocusNodePool {
@@ -37,6 +37,26 @@ class FocusNodePool {
       if (identical(entry.value, node)) return entry.key;
     }
     return null;
+  }
+
+  /// 释放匹配键的节点（换批/换搜索轮次清理稳定键节点，
+  /// 池不随轮次累积）。正聚焦节点先 unfocus、下一帧
+  /// dispose，不在还焦前抽掉。
+  void pruneWhere(bool Function(String key) test) {
+    final stale = [
+      for (final key in _nodes.keys)
+        if (test(key)) key,
+    ];
+    for (final key in stale) {
+      final node = _nodes.remove(key);
+      if (node == null) continue;
+      if (node.hasFocus) {
+        node.unfocus();
+        WidgetsBinding.instance.addPostFrameCallback((_) => node.dispose());
+      } else {
+        node.dispose();
+      }
+    }
   }
 
   void dispose() {

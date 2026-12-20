@@ -15,6 +15,7 @@ import '../../tmdb.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
 import '../detail/detail_page.dart';
+import '../downloads/download_actions.dart';
 import '../explore/explore_hero.dart';
 import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
@@ -100,6 +101,8 @@ class V3HomeState extends State<V3Home> {
   final _calendarCapsuleFocus = FocusNode(debugLabel: 'home-category-calendar');
   final _batchFollowFocus = FocusNode(debugLabel: 'home-batch-follow');
   final _batchUnfollowFocus = FocusNode(debugLabel: 'home-batch-unfollow');
+  final _batchDownloadFocus = FocusNode(debugLabel: 'home-batch-download');
+  bool _batchDownloading = false;
   final _batchAllFocus = FocusNode(debugLabel: 'home-batch-all');
   final _batchExitFocus = FocusNode(debugLabel: 'home-batch-exit');
 
@@ -247,6 +250,7 @@ class V3HomeState extends State<V3Home> {
       _calendarCapsuleFocus,
       _batchFollowFocus,
       _batchUnfollowFocus,
+      _batchDownloadFocus,
       _batchAllFocus,
       _batchExitFocus,
       ..._tvTileFocus.values,
@@ -467,6 +471,66 @@ class V3HomeState extends State<V3Home> {
     exitDiscoverBatchIfActive();
   }
 
+  /// 下载能力门控（与下载页 available 同口径）：无能力
+  /// 批量底栏/卡片菜单不摆下载钮，不摆假入口。
+  bool get _canDownload =>
+      widget.store.canDownload &&
+      AppScope.of(context).repository.supportsDownloads;
+
+  /// 批量下载（302）：选中剧逐部取详情全集入队，失败逐项
+  /// 反馈且保留勾选重试，全部处理完才退出批量。
+  Future<void> _batchDownload() async {
+    if (_batchDownloading) return;
+    final targets = [
+      for (final drama in _tvItems)
+        if (_batchSelected.contains(_tvKey(drama))) drama,
+    ];
+    final messenger = ScaffoldMessenger.of(context);
+    if (targets.isEmpty) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(tr('先选中要处理的剧'))));
+      return;
+    }
+    _batchDownloading = true;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(tr('正在加入下载 {0} 部…', [targets.length]))),
+      );
+    try {
+      final outcome = await downloadWholeDramas(
+        AppScope.of(context).repository,
+        widget.store,
+        targets,
+      );
+      if (!mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(wholeDramaDownloadMessage(outcome))),
+        );
+      if (outcome.failures.isEmpty) {
+        exitDiscoverBatchIfActive();
+      } else {
+        // 失败的保留勾选（成功/已在列表的清掉），留在批量重试。
+        setState(() {
+          _batchSelected
+            ..clear()
+            ..addAll([
+              for (final drama in targets)
+                if (outcome.failedIds.contains(drama.id)) _tvKey(drama),
+            ]);
+        });
+        if (focusNodeAttached(_batchDownloadFocus)) {
+          revealFocus(_batchDownloadFocus);
+        }
+      }
+    } finally {
+      _batchDownloading = false;
+    }
+  }
+
   /// 壳层顶栏筛选钮：面板内即选即生效（本地排序/状态 +
   /// 站源 catvod 筛选组透传），完成/返回关闭，壳层还焦。
   Future<void> openDiscoverFilter() async {
@@ -633,8 +697,9 @@ class V3HomeState extends State<V3Home> {
     }
   }
 
-  /// 卡片「…」菜单：只摆已有真实能力（详情/播放/追剧切换）。
-  /// 下载选集无详情深链参数，不摆假入口（详情内可下载）。
+  /// 卡片「…」菜单：详情/播放/追剧切换/下载全部剧集
+  /// （302 直建任务：取详情全集入队，选集下载仍走详情内
+  /// 下载选集；无下载能力不摆下载项）。
   Future<void> _openDramaMenu(Drama drama, FocusNode returnNode) async {
     final followed = widget.store.isFavorite(drama.id);
     final action = await showDialog<String>(
@@ -656,6 +721,8 @@ class V3HomeState extends State<V3Home> {
               for (final (value, label, icon) in [
                 ('detail', tr('查看详情'), Icons.info_outline_rounded),
                 ('play', tr('立即播放'), Icons.play_arrow_rounded),
+                if (_canDownload)
+                  ('download', tr('下载全部剧集'), Icons.download_rounded),
                 (
                   'follow',
                   followed ? tr('取消追剧') : tr('加入追剧'),
@@ -699,6 +766,25 @@ class V3HomeState extends State<V3Home> {
         _open(drama);
       case 'play':
         _open(drama, autoplay: true);
+      case 'download':
+        if (focusNodeAttached(returnNode)) revealFocus(returnNode);
+        final messenger = ScaffoldMessenger.of(context);
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text(tr('正在加入下载《{0}》…', [drama.title]))),
+          );
+        final outcome = await downloadWholeDramas(
+          AppScope.of(context).repository,
+          widget.store,
+          [drama],
+        );
+        if (!mounted) return;
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text(wholeDramaDownloadMessage(outcome))),
+          );
       case 'follow':
         await quickFollow(context, widget.store, drama);
         if (mounted && focusNodeAttached(returnNode)) {
@@ -1348,6 +1434,7 @@ class V3HomeState extends State<V3Home> {
     final batchNodes = [
       _batchFollowFocus,
       _batchUnfollowFocus,
+      if (_canDownload) _batchDownloadFocus,
       _batchAllFocus,
       _batchExitFocus,
     ];
@@ -2633,7 +2720,7 @@ class V3HomeState extends State<V3Home> {
     return KeyEventResult.handled;
   }
 
-  /// 批量底栏：已选计数 + 批量追剧/取消追剧/全选已加载/退出。
+  /// 批量底栏：已选计数 + 批量追剧/取消追剧/批量下载/全选已加载/退出。
   Widget _batchBar() {
     Widget button(
       FocusNode node,
@@ -2692,6 +2779,13 @@ class V3HomeState extends State<V3Home> {
               Icons.bookmark_remove_outlined,
               () => unawaited(_batchApply(follow: false)),
             ),
+            if (_canDownload)
+              button(
+                _batchDownloadFocus,
+                tr('批量下载'),
+                Icons.download_rounded,
+                () => unawaited(_batchDownload()),
+              ),
             button(_batchAllFocus, tr('全选已加载'), Icons.done_all_rounded, () {
               setState(() {
                 _batchSelected

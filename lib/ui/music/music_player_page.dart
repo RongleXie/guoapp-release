@@ -465,6 +465,7 @@ class _QueueSheetState extends State<_QueueSheet> {
   );
   late var _queue = widget.player.queue;
   late var _index = widget.player.index;
+  final _emptyFocus = FocusNode(debugLabel: 'music-queue-empty');
 
   @override
   void initState() {
@@ -484,6 +485,20 @@ class _QueueSheetState extends State<_QueueSheet> {
         _queue = widget.player.queue;
         _index = widget.player.index;
       });
+      // 队列被清空正聚焦行被拆：落底单空态不悬空；底单是
+      // 模态，下层播放页空态 autofocus 也会抢，下一帧把
+      // 焦点拉回底单内。
+      if (_queue.isEmpty && widget.remote) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          // 再延一帧：下层空态 autofocus 在本帧末才落焦，
+          // 同帧请求会被它盖掉。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _emptyFocus.context?.mounted == true) {
+              _emptyFocus.requestFocus();
+            }
+          });
+        });
+      }
     }
   }
 
@@ -491,6 +506,7 @@ class _QueueSheetState extends State<_QueueSheet> {
   void dispose() {
     widget.player.removeListener(_onPlayerChanged);
     _scroll.dispose();
+    _emptyFocus.dispose();
     super.dispose();
   }
 
@@ -506,16 +522,37 @@ class _QueueSheetState extends State<_QueueSheet> {
         onKeyEvent: (_, event) => widget.remote
             ? remotePageKey(context, event)
             : KeyEventResult.ignored,
-        child: ListView.builder(
-          controller: _scroll,
-          itemExtent: 64,
-          itemCount: _queue.length,
-          itemBuilder: (context, index) {
+        child: _queue.isEmpty
+            ? Padding(
+                padding: const EdgeInsets.all(24),
+                child: FocusRing(
+                  radius: 12,
+                  scale: 1,
+                  child: Focus(
+                    focusNode: _emptyFocus,
+                    autofocus: widget.remote,
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        tr('队列里还没有歌曲'),
+                        style: const TextStyle(color: V3.textTertiary),
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : ListView.builder(
+                controller: _scroll,
+                itemExtent: 64,
+                itemCount: _queue.length,
+                itemBuilder: (context, index) {
             final song = _queue[index];
             final active = index == _index;
             return ListTile(
               key: ValueKey('queue-$index-${song.key}'),
-              autofocus: active,
+              // 只遥控形态抢焦（302 F）：手机/PC 打开队列
+              // 不该把焦点（键盘/读屏）拽到当前曲行。
+              autofocus: widget.remote && active,
               leading: Icon(
                 active ? Icons.equalizer : Icons.music_note,
                 color: active ? V3.accentSolid : V3.textTertiary,

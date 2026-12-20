@@ -435,6 +435,7 @@ class _WebDavConfigViewState extends State<WebDavConfigView>
         const SizedBox(height: 16),
         FormTextField(
           controller: _username,
+          ascii: true,
           decoration: InputDecoration(labelText: tr('账号')),
         ),
         const SizedBox(height: 16),
@@ -772,6 +773,8 @@ class _MigrationViewState extends State<MigrationView>
         FormTextField(
           controller: _manualAddress,
           url: true,
+          // IP:端口原样解析，补 https:// 反而连不上。
+          autoScheme: false,
           decoration: InputDecoration(
             labelText: tr('手动地址（发现不到时填）'),
             hintText: '192.168.1.8:48768',
@@ -780,6 +783,7 @@ class _MigrationViewState extends State<MigrationView>
         const SizedBox(height: 16),
         FormTextField(
           controller: _pin,
+          ascii: true,
           maxLength: 6,
           decoration: InputDecoration(labelText: tr('6 位配对码')),
         ),

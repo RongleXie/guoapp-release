@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../native_text_input.dart';
 import '../app_scope.dart';
 import '../theme/app_skin.dart';
@@ -154,9 +155,26 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
       text: _controller.text,
       matches: widget.matches,
     );
-    if (text == null || !mounted) return;
+    if (!mounted) return;
+    _refocus();
+    if (text == null) return;
     _controller.text = text;
     widget.onSubmitted(text);
+  }
+
+  /// 键盘弹窗关闭后焦点还回搜索框，不掉 scope、不跳页首。
+  void _refocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final primary = FocusManager.instance.primaryFocus;
+      // 提交已跳页/移焦时不抢回；焦点悬空才还回搜索框。
+      if (primary == null ||
+          primary is FocusScopeNode ||
+          primary.context == null ||
+          primary == _focus) {
+        _focus.requestFocus();
+      }
+    });
   }
 
   void _edit() {
@@ -174,16 +192,30 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
         _controller.text = text;
         if (submit) widget.onSubmitted(text);
       },
-      // 无 IME：字母键盘兜底，不留假光标困焦点。
+      // 无 IME：统一内置键盘兜底（全字符集），不留假光标困焦点；
+      // 取消保留原搜索词，确定才提交。
       onUnavailable: () {
         if (!mounted) return;
         setState(() => _editing = false);
-        showLetterKeyboard(
+        final original = _controller.text;
+        showTvTextKeyboard(
           context,
-          text: _controller.text,
-          matches: widget.matches,
+          initial: original,
+          hint: widget.decoration.hintText,
+          note: tr('本机没有可用的输入法，已切换到字母键盘'),
+          onChanged: (text) {
+            if (!mounted) return;
+            _controller.text = text;
+            widget.onChanged?.call(text);
+          },
         ).then((text) {
-          if (text == null || !mounted) return;
+          if (!mounted) return;
+          _refocus();
+          if (text == null) {
+            _controller.text = original;
+            widget.onChanged?.call(original);
+            return;
+          }
           _controller.text = text;
           widget.onSubmitted(text);
         });
@@ -198,37 +230,37 @@ class _TelevisionSearchFieldState extends State<_TelevisionSearchField> {
     builder: (context, _) => FocusRing(
       radius: 999,
       child: InkWell(
-      focusNode: _focus,
-      autofocus: widget.autofocus,
-      focusColor: Colors.transparent,
-      customBorder: const StadiumBorder(),
-      onTap: _open,
-      child: InputDecorator(
-        decoration: widget.decoration,
-        isFocused: _focus.hasFocus,
-        isEmpty: _controller.text.isEmpty,
-        textAlignVertical: TextAlignVertical.center,
-        child: Text.rich(
-          TextSpan(
-            text: _controller.text,
-            children: [
-              if (_editing)
-                WidgetSpan(
-                  alignment: PlaceholderAlignment.middle,
-                  child: Container(
-                    width: 2,
-                    height: 16,
-                    margin: const EdgeInsets.only(left: 1),
-                    color: Theme.of(context).colorScheme.onSurface,
+        focusNode: _focus,
+        autofocus: widget.autofocus,
+        focusColor: Colors.transparent,
+        customBorder: const StadiumBorder(),
+        onTap: _open,
+        child: InputDecorator(
+          decoration: widget.decoration,
+          isFocused: _focus.hasFocus,
+          isEmpty: _controller.text.isEmpty,
+          textAlignVertical: TextAlignVertical.center,
+          child: Text.rich(
+            TextSpan(
+              text: _controller.text,
+              children: [
+                if (_editing)
+                  WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Container(
+                      width: 2,
+                      height: 16,
+                      margin: const EdgeInsets.only(left: 1),
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14),
           ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 14),
         ),
-      ),
       ),
     ),
   );

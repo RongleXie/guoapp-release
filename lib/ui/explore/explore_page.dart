@@ -39,6 +39,13 @@ import '../widgets/tab_swipe.dart';
 import 'explore_hero.dart';
 import 'source_actions.dart';
 
+/// 分类页（手机/PC 入口：首页分类胶囊/板块标题 push 进来，
+/// initialTabId 直达分类）。TV 不另设入口——TV 分类面就是
+/// 发现页（V3Home 胶囊原地切分类、筛选面板透传 catvod
+/// 筛选组、5 列栅格、批量），功能等价，再 push 本页会造
+/// 双分类面。页内 TV/pad 焦点链保留：形态可中途切换
+/// （菜单键切 TV、设置改显示模式时本页还在栈里），切后
+/// 仍须六键可达，不是死代码。302 审计处置。
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key, required this.store, this.initialTabId});
   final LocalStore store;
@@ -232,20 +239,6 @@ class ExplorePageState extends State<ExplorePage> {
     AppShellState.of(context)?.focusSideHome();
   }
 
-  /// 壳层顶功能区下键进内容：落选中分类胶囊，无胶囊时
-  /// 落网格第一张图；都没有返回 false 交壳层兜底。
-  bool focusCategoryEntry() {
-    if (focusNodeAttached(_selectedTabFocus)) {
-      revealFocus(_selectedTabFocus);
-      return true;
-    }
-    if (focusNodeAttached(_firstTileFocus)) {
-      revealFocus(_firstTileFocus);
-      return true;
-    }
-    return false;
-  }
-
   /// 顶栏/Hero/筛选区的方向键（胶囊与网格各自处理后
   /// 不会冒泡到这里）。
   KeyEventResult _onRemoteKey(FocusNode _, KeyEvent event) {
@@ -425,32 +418,6 @@ class ExplorePageState extends State<ExplorePage> {
 
   ScrollController? get _activeScroll =>
       _paged ? _pages[_explore?.tab.id]?.scroll : _scroll;
-
-  GlobalKey<PullRefreshState>? get _activeRefresh =>
-      _paged ? _pages[_explore?.tab.id]?.refresh : _refreshKey;
-
-  Future<void> refresh() async {
-    _tabOffsets.remove(_shown);
-    final scroll = _activeScroll;
-    if (scroll != null && scroll.hasClients) scroll.jumpTo(0);
-    await _explore?.refresh();
-  }
-
-  void reselect() {
-    final scroll = _activeScroll;
-    if (scroll == null || !scroll.hasClients) return;
-    if (scroll.offset <= 0) {
-      unawaited(_activeRefresh?.currentState?.show());
-      return;
-    }
-    unawaited(
-      scroll.animateTo(
-        0,
-        duration: Motion.of(context, Motion.long),
-        curve: Motion.enter,
-      ),
-    );
-  }
 
   void _selectTab(String id) {
     // 分类 OK：焦点落第一张图（TV/平板遥控形态）。

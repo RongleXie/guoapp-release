@@ -1,5 +1,23 @@
 const englishTexts = <String, String>{
   '更多功能': 'More actions',
+  '队列里还没有歌曲': 'No songs in the queue yet',
+  '已追剧「{0}」，再按一次追剧钮可取消':
+      'Following "{0}"; press the follow button again to undo',
+  '已取消追剧「{0}」，再按一次追剧钮可恢复':
+      'Unfollowed "{0}"; press the follow button again to restore',
+  '已停止等待：在线仓库列表以当前显示为准':
+      'Stopped waiting: the repository list shown is current',
+  '已取消载入，当前接口未切换': 'Loading cancelled; current config unchanged',
+  '已取消载入本地资源，当前接口未切换':
+      'Local loading cancelled; current config unchanged',
+  '正在停止…': 'Stopping…',
+  '正在停止，当前请求结束后取消，当前接口保留…':
+      'Stopping after the current request; current config is kept…',
+  '正在载入 {0}/{1}，点「停止载入」可取消':
+      'Loading {0}/{1}; choose Stop loading to cancel',
+  '正在载入，点「停止载入」可取消': 'Loading; choose Stop loading to cancel',
+  '已取消，当前接口未切换，已载入 {0} 个，剩余 {1} 个未安装':
+      'Cancelled; current config unchanged. {0} loaded, {1} not installed',
   '有未保存的内容': 'Unsaved changes',
   '「{0}」里有还没保存的输入，离开会丢弃。':
       '"{0}" has unsaved input that will be discarded if you leave.',
@@ -1090,6 +1108,7 @@ const englishTexts = <String, String>{
   '已锁定，点击锁图标解锁': 'Locked. Tap the lock icon to unlock',
   '小窗': 'Mini',
   '全屏': 'Fullscreen',
+  '沉浸观看，隐藏播控': 'Immersive view, hide controls',
   '退出全屏': 'Exit fullscreen',
   '清晰度': 'Quality',
   '画面比例 · {0}': 'Aspect ratio · {0}',
@@ -2651,4 +2670,36 @@ const englishTexts = <String, String>{
       'Invalid backup format; make sure this is a backup exported by Candy',
   '接口已载入，但播放记录与设置同步失败：{0}':
       'Source loaded, but history and settings failed to sync: {0}',
+  '缺 https:// 会自动补，粘贴会自动清理空格；取消不改原内容':
+      'Missing https:// is added automatically and pasted text is cleaned; cancel keeps the original',
+  '内容以圆点显示；取消不改原内容':
+      'Shown as dots; cancel keeps the original',
+  '取消不改原内容': 'Cancel keeps the original',
+  '确定后：{0}': 'On confirm: {0}',
+  '地址无效，未载入：当前接口不变，已输入保留，可改后再载入':
+      'Invalid address, not loaded: current source unchanged, your input is kept for editing',
+  '地址无效，未安装：已装模块不受影响，已输入保留，可改后再下一步':
+      'Invalid address, not installed: installed modules are unaffected, your input is kept for editing',
+  '代理地址无效，未保存：原代理不变，已输入保留，可改后再保存':
+      'Invalid proxy address, not saved: current proxy unchanged, your input is kept for editing',
+  '{0} 部下载失败：{1} 等': '{0} titles failed to download: {1} and more',
+  '{0} 部已在下载列表中': '{0} titles are already in the download list',
+  '《{0}》{1}': '"{0}": {1}',
+  '《{0}》无可下载剧集': '"{0}" has no downloadable episodes',
+  '下载全部剧集': 'Download all episodes',
+  '下载失败：{0}': 'Download failed: {0}',
+  '先选中要处理的剧': 'Select titles to process first',
+  '取消导出': 'Cancel export',
+  '已加入下载 {0} 部 · {1} 集': 'Added {0} titles · {1} episodes to downloads',
+  '已取消保留': 'Keep cancelled',
+  '我的预约': 'My reservations',
+  '所选剧没有可执行此操作的集': 'Selected titles have no episodes for this action',
+  '批量下载': 'Batch download',
+  '正在加入下载 {0} 部…': 'Adding {0} titles to downloads…',
+  '正在加入下载《{0}》…': 'Adding "{0}" to downloads…',
+  '正在取消，已完成的部分会保留…': 'Cancelling; finished parts are kept…',
+  '正在处理下载任务，请稍候': 'Processing download tasks, please wait',
+  '没有可下载的剧': 'No downloadable titles',
+  '视频已保留': 'Video kept',
+  '请先勾选要处理的剧': 'Select titles to process first',
 };

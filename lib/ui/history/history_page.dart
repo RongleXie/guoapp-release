@@ -21,6 +21,7 @@ import '../widgets/search_field.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/status_view.dart';
 import '../widgets/tv_focus_sections.dart';
+import '../widgets/undo_bar.dart';
 import '../v3/v3_header.dart';
 import '../v3/v3_tokens.dart';
 
@@ -71,6 +72,9 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   final _scrollController = ScrollController();
   final _entered = <Object>{};
   final _gridColumns = GridColumnsRef();
+  // 头行↔网格上下往返列记忆（302 F）：竖移保留期望列，
+  // 网格内横移清记忆（_gridKey），头行横移段表更新。
+  final _columnMemory = TvColumnMemory();
   Set<String>? _selection;
 
   bool get _v3 => widget.store.v3Ui;
@@ -222,6 +226,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowRight:
+        _columnMemory.forget();
         if (index < entries.length - 1) {
           _focusAcrossGroup(entries[index + 1], first, 1);
         } else if (periodIndex < periodGroups.length - 1) {
@@ -233,6 +238,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
         }
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowLeft:
+        _columnMemory.forget();
         if (index > 0) {
           _focusAcrossGroup(entries[index - 1], first, -1);
         } else if (periodIndex > 0) {
@@ -277,17 +283,35 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       await saveSetting(context, () => widget.store.removeHistory(ids));
       if (!mounted) return;
       setState(() => _selection = null);
+      final message = entry == null
+          ? tr('已删除 1 条观看记录')
+          : tr('已删除「{0}」的观看记录', [entry.drama.title]);
+      // TV/pad 撤销走遥控可达的撤销条（SnackBar 撤销钮
+      // 六键够不着，假闭环）；关条还焦首项/搜索框。
+      // 手机/PC 原 SnackBar 不变。
+      if (entry != null && remoteUndoForm(context)) {
+        await showUndoBar(
+          context,
+          message: message,
+          // 空态时搜索框挂的也是 _firstPoster，同节点。
+          returnFocus: _firstPoster,
+          onUndo: () =>
+              widget.store.restoreHistory([entry]).catchError((Object failure) {
+                messenger.showSnackBar(SnackBar(content: Text('$failure')));
+              }),
+        );
+        if (mounted) {
+          _keepFocus(_firstPoster, fallback: _searchField);
+        }
+        return;
+      }
       _keepFocus(_firstPoster, fallback: _searchField);
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             persist: false,
-            content: Text(
-              entry == null
-                  ? tr('已删除 1 条观看记录')
-                  : tr('已删除「{0}」的观看记录', [entry.drama.title]),
-            ),
+            content: Text(message),
             action: entry == null
                 ? null
                 : SnackBarAction(
@@ -808,7 +832,14 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   // 网格逐行；海报左右内层 _gridKey 显式逐格/跨组先接，
   // 上下与头行走分区表，左边缘交壳层回侧栏。
   KeyEventResult _sectionKey(BuildContext context, KeyEvent event) {
-    return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+    return tvSectionPageKey(
+      context,
+      event,
+      leftEdgeIgnored: true,
+      columnMemory: _columnMemory,
+      // 编辑态已勾选海报的 selected 不劫持上下落点，恒记列。
+      selectedPriority: false,
+    );
   }
 
   Widget _wide(BuildContext context, _View view) => Focus(

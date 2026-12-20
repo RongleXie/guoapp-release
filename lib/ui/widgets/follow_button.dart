@@ -11,6 +11,7 @@ import '../v3/v3_tokens.dart';
 import 'focus_ring.dart';
 import 'group_card.dart';
 import 'motion/motion_widgets.dart';
+import 'undo_bar.dart';
 
 Future<void> _toggle(BuildContext context, LocalStore store, Drama drama) =>
     store.toggleFavorite(drama).catchError((Object failure) {
@@ -34,25 +35,40 @@ Future<void> quickFollow(
     messenger.showSnackBar(SnackBar(content: Text('$failure')));
     return;
   }
+  final message = followed
+      ? tr('已取消追剧「{0}」', [drama.title])
+      : tr('已追剧「{0}」', [drama.title]);
+  Future<void> undo() =>
+      store.toggleFavorite(drama).catchError((Object failure) {
+        messenger.showSnackBar(SnackBar(content: Text('$failure')));
+      });
+  // TV/pad 不弹撤销条抢焦/遮挡（G 路回归：排行榜切换后
+  // 保焦被 autofocus 弹窗夺走、点按被 barrier 挡住）：
+  // 追剧本身可逆，焦点留在追剧钮上，再按一次即撤销，
+  // SnackBar 只报结果+撤销走法，不给六键够不着的假钮。
+  // 历史删除不可逆才走弹窗撤销条（undo_bar）。
+  if (context.mounted && remoteUndoForm(context)) {
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          persist: false,
+          content: Text(
+            followed
+                ? tr('已取消追剧「{0}」，再按一次追剧钮可恢复', [drama.title])
+                : tr('已追剧「{0}」，再按一次追剧钮可取消', [drama.title]),
+          ),
+        ),
+      );
+    return;
+  }
   messenger
     ..hideCurrentSnackBar()
     ..showSnackBar(
       SnackBar(
         persist: false,
-        content: Text(
-          followed
-              ? tr('已取消追剧「{0}」', [drama.title])
-              : tr('已追剧「{0}」', [drama.title]),
-        ),
-        action: SnackBarAction(
-          label: tr('撤销'),
-          onPressed: () => store
-              .toggleFavorite(drama)
-              .catchError(
-                (Object failure) =>
-                    messenger.showSnackBar(SnackBar(content: Text('$failure'))),
-              ),
-        ),
+        content: Text(message),
+        action: SnackBarAction(label: tr('撤销'), onPressed: undo),
       ),
     );
 }

@@ -451,20 +451,20 @@ void main() {
       tester,
       [_r],
       1,
-      find.byIcon(Icons.fullscreen_rounded),
-      '设置→全屏',
+      find.byIcon(Icons.visibility_off_rounded),
+      '设置→沉浸观看',
     );
     await _walk(
       tester,
       [_r],
       1,
-      find.byIcon(Icons.fullscreen_rounded),
-      '全屏右端停住',
+      find.byIcon(Icons.visibility_off_rounded),
+      '沉浸观看右端停住',
     );
 
     // 底栏右组上回中央下一集，下回选集；左回倍速后下进
     // 进度条，下/上回原钮。
-    await _walk(tester, [_u], 1, next, '全屏→下一集');
+    await _walk(tester, [_u], 1, next, '沉浸观看→下一集');
     await _walk(tester, [_d], 1, find.text('选集'), '下一集→选集');
     await _walk(tester, [_l, _l, _l], 3, find.text('1.0x'), '选集→倍速');
     await _key(tester, _d);
@@ -702,5 +702,72 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     session.dispose();
     await tester.pump();
+  });
+  testWidgets('302 选集面板区间 50 与 TV 详情统一，分页/还焦闭环', (tester) async {
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(120)),
+      index: 60,
+    );
+    await tester.tap(find.text('选集'));
+    await _settle(tester);
+    // 50 一段：胶囊 1-50/51-100/101-120，不再出现 20 一段的
+    // 41-60/61-80；当前第 61 集在第二区间可见。
+    expect(find.text('1-50'), findsOneWidget);
+    expect(find.text('51-100'), findsOneWidget);
+    expect(find.text('101-120'), findsOneWidget);
+    expect(find.text('41-60'), findsNothing);
+    expect(find.text('61-80'), findsNothing);
+    expect(find.text('61'), findsOneWidget, reason: '当前集在 51-100 区间');
+    // 网格上行到区间胶囊行（游标偏移 10，2 列：上 5 键到组首行，
+    // 再上 1 键进胶囊行），右键切到 101-120，落组首第 101 集。
+    for (var i = 0; i < 6; i++) {
+      await _key(tester, _u);
+    }
+    await _key(tester, _r);
+    await _settle(tester);
+    expect(find.text('101'), findsOneWidget, reason: '切区间落组首集');
+    expect(find.text('61'), findsNothing, reason: '网格已切到第三区间');
+    // 左键切回 51-100，当前播放集在本组停回当前集；下键回网格，
+    // Esc 关面板还焦选集钮。
+    await _key(tester, _l);
+    await _settle(tester);
+    expect(find.text('61'), findsOneWidget, reason: '切回本组停当前集');
+    await _key(tester, _d);
+    await _key(tester, LogicalKeyboardKey.escape);
+    await _settle(tester);
+    expect(find.text('51-100'), findsNothing, reason: '面板已关');
+    _expectFocusNear(tester, find.text('选集'), '关面板还焦选集钮');
+    await _finish(tester, session);
+  });
+
+  testWidgets('302 沉浸观看钮名实一致：隐藏播控，六键唤回', (tester) async {
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      index: 0,
+    );
+    // TV 本已满屏：不再摆全屏图标/文案，语义写明隐藏播控。
+    expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+    expect(find.byIcon(Icons.visibility_off_rounded), findsOneWidget);
+    expect(find.bySemanticsLabel('沉浸观看，隐藏播控'), findsOneWidget);
+    expect(find.bySemanticsLabel('全屏'), findsNothing);
+    // 确认沉浸钮只隐藏播控、不暂停；下键呼回且焦点落播放钮。
+    await tester.tap(find.bySemanticsLabel('沉浸观看，隐藏播控'));
+    await _settle(tester);
+    expect(find.text('选集'), findsNothing, reason: '播控已隐藏');
+    expect(session.paused, isFalse, reason: '沉浸不暂停');
+    await _key(tester, _d);
+    await _settle(tester);
+    expect(find.text('选集'), findsOneWidget, reason: '下键呼回播控');
+    _expectFocusNear(tester, find.byIcon(Icons.pause_rounded), '呼回焦点落播放钮');
+    // 再次沉浸后上键同样呼回（不依赖菜单键）。
+    await tester.tap(find.bySemanticsLabel('沉浸观看，隐藏播控'));
+    await _settle(tester);
+    expect(find.text('选集'), findsNothing);
+    await _key(tester, _u);
+    await _settle(tester);
+    expect(find.text('选集'), findsOneWidget, reason: '上键呼回播控');
+    await _finish(tester, session);
   });
 }

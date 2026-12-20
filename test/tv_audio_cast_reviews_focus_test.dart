@@ -191,11 +191,11 @@ void main() {
     await _key(tester, LogicalKeyboardKey.enter);
     await _pump(tester);
     expect(find.text('客厅电视'), findsOneWidget);
-    expect(_label, 'cast-device-0', reason: '设备到达首焦落首台');
+    expect(_label, 'cast-device-a', reason: '设备到达首焦落首台');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'cast-device-1', reason: '下1下到第二台');
+    expect(_label, 'cast-device-b', reason: '下1下到第二台');
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    expect(_label, 'cast-device-0');
+    expect(_label, 'cast-device-a');
     await _key(tester, LogicalKeyboardKey.arrowUp);
     expect(_label, 'cast-refresh', reason: '上1下到重新搜索');
     await _key(tester, LogicalKeyboardKey.arrowRight);

@@ -167,34 +167,68 @@ void main() {
     expect(_label, 'rank|back');
 
     await _key(tester, LogicalKeyboardKey.arrowDown, times: 2);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|0', reason: '下下到首卡');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-1',
+      reason: '下下到首卡',
+    );
     await _key(tester, LogicalKeyboardKey.arrowRight, times: 5);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|5', reason: '右五下到行末卡');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-6',
+      reason: '右五下到行末卡',
+    );
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|5', reason: '行末右停住不绕行');
-    await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'rank|trailing|hongguo-rank:all:推荐榜|5', reason: '卡下键进追剧钮');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-6',
+      reason: '行末右停住不绕行',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(
       _label,
-      'rank|row|hongguo-rank:all:推荐榜|11',
+      'rank|trailing|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-6',
+      reason: '卡下键进追剧钮',
+    );
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-12',
       reason: '追剧钮下到同列下一行卡（屏外先滚再落）',
     );
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|5', reason: '卡上回上一行同列');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-6',
+      reason: '卡上回上一行同列',
+    );
     await _key(tester, LogicalKeyboardKey.arrowLeft, times: 5);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|0');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-1',
+    );
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|0', reason: '行首左停住');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-1',
+      reason: '行首左停住',
+    );
 
     // 追剧钮空格切换真实落账。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'rank|trailing|hongguo-rank:all:推荐榜|0');
+    expect(
+      _label,
+      'rank|trailing|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-1',
+    );
     await _key(tester, LogicalKeyboardKey.space);
     await _settle(tester);
     expect(store.favorites, isNotEmpty, reason: '加入追剧真实切换');
     expect(find.text('已追剧'), findsOneWidget);
-    expect(_label, 'rank|trailing|hongguo-rank:all:推荐榜|0', reason: '切换后保焦');
+    expect(
+      _label,
+      'rank|trailing|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-1',
+      reason: '切换后保焦',
+    );
     await tester.pump(const Duration(seconds: 5));
 
     // 卡回车进详情，返回后还焦本卡。
@@ -208,7 +242,11 @@ void main() {
     }
     await _settle(tester);
     expect(find.byType(DetailPage), findsNothing);
-    expect(_label, 'rank|row|hongguo-rank:all:推荐榜|0', reason: '详情返回还焦原卡不跳页首');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:all:推荐榜|hongguo|hongguo-rank:all:推荐榜-1',
+      reason: '详情返回还焦原卡不跳页首',
+    );
     expect(tester.takeException(), isNull);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
@@ -244,13 +282,25 @@ void main() {
     expect(find.textContaining('真实字段填充列表信息密度'), findsWidgets);
     // 列表段表：下下到首行、右进行尾钮、下同列、左回行。
     await _key(tester, LogicalKeyboardKey.arrowDown, times: 2);
-    expect(_label, 'rank|row|hongguo-rank:ai:新剧榜|0');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:ai:新剧榜|hongguo|hongguo-rank:ai:新剧榜-1',
+    );
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    expect(_label, 'rank|trailing|hongguo-rank:ai:新剧榜|0');
+    expect(
+      _label,
+      'rank|trailing|hongguo-rank:ai:新剧榜|hongguo|hongguo-rank:ai:新剧榜-1',
+    );
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    expect(_label, 'rank|trailing|hongguo-rank:ai:新剧榜|1');
+    expect(
+      _label,
+      'rank|trailing|hongguo-rank:ai:新剧榜|hongguo|hongguo-rank:ai:新剧榜-2',
+    );
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    expect(_label, 'rank|row|hongguo-rank:ai:新剧榜|1');
+    expect(
+      _label,
+      'rank|row|hongguo-rank:ai:新剧榜|hongguo|hongguo-rank:ai:新剧榜-2',
+    );
     await _key(tester, LogicalKeyboardKey.arrowUp, times: 2);
     expect(_label, 'rank|board|14', reason: '首行上回选中榜胶囊');
 

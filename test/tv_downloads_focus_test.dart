@@ -44,6 +44,13 @@ Future<void> _expectSnack(WidgetTester tester, Finder finder) async {
   expect(finder, findsOneWidget);
 }
 
+/// 左到目标钮为止（302 左边缘回侧栏，不再停在行首 overshoot）。
+Future<void> _leftUntil(WidgetTester tester, String label) async {
+  for (var i = 0; i < 6 && _label != label; i++) {
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+  }
+}
+
 String? get _label => FocusManager.instance.primaryFocus?.debugLabel;
 
 DownloadJob _job(
@@ -279,11 +286,15 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowRight);
     expect(_label, 'tv-downloads-filter-task-unfinished');
     await _key(tester, LogicalKeyboardKey.enter);
+    // 任务胶囊确定两行（3+4，302）：下先到任务第二行
+    // （未完成列下=失败），再下才进剧集状态行。
+    await _key(tester, LogicalKeyboardKey.arrowDown);
+    expect(_label, 'tv-downloads-filter-task-failed', reason: '下到任务第二行');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(
       _label,
       startsWith('tv-downloads-filter-release-'),
-      reason: '下1下进剧集状态行',
+      reason: '下2下进剧集状态行',
     );
     // 落点按列就近，左到全部再右到连载中保证确定。
     await _keys(tester, LogicalKeyboardKey.arrowLeft, 2);
@@ -304,7 +315,7 @@ void main() {
     // 再开弹窗改成失败后取消：列表不变，还焦筛选钮。
     await _key(tester, LogicalKeyboardKey.enter);
     expect(_label, 'tv-downloads-filter-task-unfinished');
-    await _keys(tester, LogicalKeyboardKey.arrowRight, 3);
+    await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(_label, 'tv-downloads-filter-task-failed');
     await _key(tester, LogicalKeyboardKey.enter);
     await _keys(tester, LogicalKeyboardKey.arrowDown, 2);
@@ -409,14 +420,14 @@ void main() {
       reason: '上3下回头行',
     );
     // 头行左到全选（全选在筛选左侧），OK 全选 4 部。
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 3);
+    await _leftUntil(tester, 'tv-downloads-select-all');
     expect(_label, 'tv-downloads-select-all');
     await _key(tester, LogicalKeyboardKey.enter);
     expect(find.text('已选 4 项'), findsOneWidget);
     // 下下下回列表再下到底栏：暂停钮。
     await _keys(tester, LogicalKeyboardKey.arrowDown, 7);
     expect(_label, startsWith('tv-downloads-bar-'));
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 4);
+    await _leftUntil(tester, 'tv-downloads-bar-0');
     expect(_label, 'tv-downloads-bar-0', reason: '左到导出已选');
     await _key(tester, LogicalKeyboardKey.arrowRight);
     expect(_label, 'tv-downloads-bar-1', reason: '右到暂停');
@@ -444,12 +455,12 @@ void main() {
     await _pump(tester);
     // 导出已选：重新全选后导出全部已完成集（含已保留丙）。
     await _keys(tester, LogicalKeyboardKey.arrowUp, 7);
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 3);
+    await _leftUntil(tester, 'tv-downloads-select-all');
     expect(_label, 'tv-downloads-select-all');
     await _key(tester, LogicalKeyboardKey.enter);
     expect(find.text('已选 4 项'), findsOneWidget);
     await _keys(tester, LogicalKeyboardKey.arrowDown, 7);
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 4);
+    await _leftUntil(tester, 'tv-downloads-bar-0');
     expect(_label, 'tv-downloads-bar-0');
     await _key(tester, LogicalKeyboardKey.enter);
     await _pump(tester);
@@ -541,5 +552,4 @@ void main() {
     expect(_label, 'tv-downloads-tab-all', reason: '无存活行落当前页签');
     opened.close();
   }, timeout: const Timeout(Duration(seconds: 90)));
-
 }

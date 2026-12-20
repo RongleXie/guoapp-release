@@ -7,6 +7,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../player/episode_grid.dart';
+import '../player/episode_order.dart';
 import '../theme/motion.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
@@ -424,7 +425,9 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     Widget? header,
     double? cellHeight,
     double? cellGap,
+    int groupSize = episodeGroupSize,
   }) => EpisodeGrid(
+    groupSize: groupSize,
     episodes: _episodes,
     current: -1,
     selecting: !_submitting,
@@ -600,6 +603,11 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
             ),
             Expanded(
               child: _grid(
+                // TV 下载选集与 TV 详情/播放面板同为 50 一段；
+                // 平板/PC 仍 20。
+                groupSize: form == FormFactor.television
+                    ? tvEpisodeRangeSize
+                    : episodeGroupSize,
                 inset: 24,
                 minCellWidth: 76,
                 touch: form != FormFactor.window,

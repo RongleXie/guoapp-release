@@ -97,7 +97,8 @@ class _SearchPageState extends State<SearchPage> {
   final _emptyHotScroll = ScrollController();
   final _aggScroll = ScrollController();
 
-  /// 聚合 TV 分组展开态（组标题为键，首组默认展开）：
+  /// 聚合 TV 分组展开态（归一化标题键为键，首组默认展开；
+  /// 流式到达新变体使组显示标题换拼写时展开态不丢）：
   /// 自写组头行进段表，不用 ExpansionTile 的不可登记焦点。
   final _aggExpanded = <String>{};
   bool _aggExpandInit = false;
@@ -110,12 +111,14 @@ class _SearchPageState extends State<SearchPage> {
   bool _pendingBodyFocus = false;
   bool _pendingBodyFocusScheduled = false;
 
-  /// pad 聚合网格列数/条目数（builder 写入，段表判定用）。
+  /// pad 聚合网格列数（builder 写入，段表判定用）与
+  /// 网格/站源栏当前稳定键序（builder 写入，段表按稳定
+  /// id 反查下标导航）：流式结果插入/重排时焦点节点绑
+  /// 剧（站源+剧 id）/站源 id，不绑下标，下标平移不串焦。
   int _aggGridColumns = 1;
-  int _aggGridCount = 0;
-  int _aggRailCount = 1;
-  int _aggRailSelected = 0;
-  int _aggGridMemory = 0;
+  List<String> _aggGridIds = const [];
+  List<String> _aggRailIds = const [''];
+  String? _aggGridMemoryKey;
 
   void _focusChanged() {
     final primary = FocusManager.instance.primaryFocus;
@@ -136,6 +139,11 @@ class _SearchPageState extends State<SearchPage> {
     _lastFocusNode = primary;
     final key = _pool.keyOf(primary);
     if (key != null) _lastZoneKey = key;
+    // pad 网格记忆格按剧稳定键记：流式插入后站源栏右键
+    // 回原剧，不回原下标的新剧。
+    if (key != null && key.startsWith('aggGrid|')) {
+      _aggGridMemoryKey = key.substring('aggGrid|'.length);
+    }
   }
 
   /// 页脚重试钮 TV 六键链：网格末行下键落重试钮，
@@ -357,7 +365,19 @@ class _SearchPageState extends State<SearchPage> {
     _aggSource = '';
     _aggExpanded.clear();
     _aggExpandInit = false;
-    _aggGridMemory = 0;
+    _aggGridMemoryKey = null;
+    _aggGridIds = const [];
+    _aggRailIds = const [''];
+    // 上一轮聚合的稳定键节点整批释放，节点池不随搜索
+    // 轮次累积；提交时焦点在键盘/模式胶囊，不在聚合行。
+    _pool.pruneWhere(
+      (key) =>
+          key.startsWith('aggHeader|') ||
+          key.startsWith('aggRow|') ||
+          key.startsWith('aggFollow|') ||
+          key.startsWith('aggGrid|') ||
+          key.startsWith('rail|'),
+    );
     if (_aggregate && _canAggregate) {
       _aggSub = AggregateSearch(_repository, widget.store).search(query).listen(
         (progress) {
@@ -421,7 +441,17 @@ class _SearchPageState extends State<SearchPage> {
 
   String get _modeKey => 'mode|${_aggregate ? 0 : 1}';
 
+  /// 聚合剧稳定键：站源+剧 id。流式分组重排/插入时
+  /// 焦点节点、widget key、记忆格都认它，不认下标。
+  static String _aggDramaKey(Drama drama) => '${drama.source}|${drama.id}';
+
+  /// 聚合组稳定键：归一化标题（分组键本身，变体到达
+  /// 使显示标题换拼写也不变）。
+  static String _aggGroupKey(AggregateGroup group) =>
+      AggregateSearch.titleKey(group.title);
+
   /// 聚合 TV 扁平条目：(是否组头, 组下标, 版本下标)。
+  /// 下标只作当帧渲染/导航定位，焦点身份走 [_aggEntryKey]。
   List<(bool, int, int)> get _aggEntries {
     final progress = _aggProgress;
     if (progress == null) return const [];
@@ -431,7 +461,7 @@ class _SearchPageState extends State<SearchPage> {
         entries.add((false, groupIndex, 0));
       } else {
         entries.add((true, groupIndex, -1));
-        if (_aggExpanded.contains(group.title)) {
+        if (_aggExpanded.contains(_aggGroupKey(group))) {
           for (var v = 0; v < group.variants.length; v++) {
             entries.add((false, groupIndex, v));
           }
@@ -439,6 +469,90 @@ class _SearchPageState extends State<SearchPage> {
       }
     }
     return entries;
+  }
+
+  /// 扁平条目的段表稳定键（组头认组、行/追剧钮认剧）。
+  String _aggEntryKey(
+    (bool, int, int) entry, {
+    bool followCol = false,
+  }) {
+    final groups = _aggProgress!.groups;
+    final group = groups[entry.$2];
+    if (entry.$1) return 'aggHeader|${_aggGroupKey(group)}';
+    final drama = group.variants[entry.$3];
+    return '${followCol ? 'aggFollow' : 'aggRow'}|${_aggDramaKey(drama)}';
+  }
+
+  /// pad 聚合数据：站源栏序（按结果数）、当前筛选站源、
+  /// 网格条目。builder 与段表入口共用同一份推导，
+  /// 入口键与渲染键不分叉。
+  ({
+    List<String> sources,
+    Map<String, int> counts,
+    String selected,
+    List<(Drama, String)> items,
+  })
+  _aggGridData(AggregateProgress progress) {
+    final counts = <String, int>{};
+    for (final group in progress.groups) {
+      for (final drama in group.variants) {
+        counts[drama.source] = (counts[drama.source] ?? 0) + 1;
+      }
+    }
+    final sources = counts.keys.toList()
+      ..sort((a, b) => counts[b]!.compareTo(counts[a]!));
+    final selected = sources.contains(_aggSource) ? _aggSource : '';
+    final items = <(Drama, String)>[
+      if (selected.isEmpty)
+        for (final group in progress.groups)
+          (
+            group.first,
+            group.variants.length > 1
+                ? tr('{0} 个站源可看', [group.variants.length])
+                : SourceSite.byId(group.first.source).name,
+          )
+      else
+        for (final group in progress.groups)
+          for (final drama in group.variants)
+            if (drama.source == selected)
+              (
+                drama,
+                [
+                  if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
+                  if (drama.category.isNotEmpty) drama.category,
+                ].join(' · '),
+              ),
+    ];
+    return (
+      sources: sources,
+      counts: counts,
+      selected: selected,
+      items: items,
+    );
+  }
+
+  /// pad 网格稳定键解析到当帧条目：原剧仍在网格认原剧；
+  /// 「全部」模式组首变体被流式到达的更优变体顶替、原剧
+  /// 不再露面时，落同组新首变体（同一部剧），不跳回顶部
+  /// 第一格。查不到返回 null。
+  String? _aggResolveGridKey(String stable) {
+    if (_aggGridIds.contains(stable)) return stable;
+    final progress = _aggProgress;
+    if (progress == null) return null;
+    String? groupKey;
+    for (final group in progress.groups) {
+      if (group.variants.any((drama) => _aggDramaKey(drama) == stable)) {
+        groupKey = _aggGroupKey(group);
+        break;
+      }
+    }
+    if (groupKey == null) return null;
+    for (final item in _aggGridData(progress).items) {
+      if (AggregateSearch.titleKey(item.$1.title) == groupKey) {
+        return _aggDramaKey(item.$1);
+      }
+    }
+    return null;
   }
 
   /// 正文区入口键；null 表示正文无落点（加载中/纯空态），
@@ -455,9 +569,12 @@ class _SearchPageState extends State<SearchPage> {
       if (AppScope.of(context).television) {
         final entries = _aggEntries;
         if (entries.isEmpty) return null;
-        return entries.first.$1 ? 'aggHeader|0' : 'aggRow|0';
+        return _aggEntryKey(entries.first);
       }
-      return _aggGridCount > 0 ? 'aggGrid|0' : null;
+      final items = _aggGridData(progress).items;
+      return items.isEmpty
+          ? null
+          : 'aggGrid|${_aggDramaKey(items.first.$1)}';
     }
     final results = _results;
     if (results == null) {
@@ -497,7 +614,18 @@ class _SearchPageState extends State<SearchPage> {
           index * 56,
         );
       case 'aggRow' || 'aggFollow' || 'aggHeader':
-        scroll = () => _jump(_aggScroll, index * 76);
+        // 稳定键反查当帧下标估算滚动位置；查不到（条目
+        // 已消失）不滚，zoneFocus 落不成回当前格。
+        final entries = _aggEntries;
+        var at = -1;
+        for (var i = 0; i < entries.length; i++) {
+          if (_aggEntryKey(entries[i], followCol: parts.first == 'aggFollow') ==
+              key) {
+            at = i;
+            break;
+          }
+        }
+        if (at >= 0) scroll = () => _jump(_aggScroll, at * 76);
     }
     return zoneFocus(
       _pool.node(key),
@@ -711,59 +839,81 @@ class _SearchPageState extends State<SearchPage> {
           _exitLeft();
         }
       case 'aggHeader' || 'aggRow' || 'aggFollow':
+        // 稳定键反查当帧下标导航：流式插入/重排后当前
+        // 焦点仍在本剧，上下落当帧相邻条目，不按旧下标串剧。
         final entries = _aggEntries;
         final follow = zone == 'aggFollow';
-        String entryKey(int i, {bool followCol = false}) {
-          final entry = entries[i];
-          if (entry.$1) return 'aggHeader|$i';
-          return followCol ? 'aggFollow|$i' : 'aggRow|$i';
+        var at = -1;
+        for (var i = 0; i < entries.length; i++) {
+          if (_aggEntryKey(entries[i], followCol: follow) == key) {
+            at = i;
+            break;
+          }
         }
-
+        if (at < 0) break;
         if (direction == TraversalDirection.left) {
-          follow ? go('aggRow|$index') : _exitLeft();
+          follow ? go(_aggEntryKey(entries[at])) : _exitLeft();
         } else if (direction == TraversalDirection.right) {
-          if (zone == 'aggRow') go('aggFollow|$index');
+          if (zone == 'aggRow') {
+            go(_aggEntryKey(entries[at], followCol: true));
+          }
         } else if (direction == TraversalDirection.up) {
-          index > 0
-              ? go(entryKey(index - 1, followCol: follow))
+          at > 0
+              ? go(_aggEntryKey(entries[at - 1], followCol: follow))
               : go(_aboveBodyKey);
         } else {
-          if (index + 1 < entries.length) {
-            go(entryKey(index + 1, followCol: follow));
+          if (at + 1 < entries.length) {
+            go(_aggEntryKey(entries[at + 1], followCol: follow));
           }
         }
       case 'rail':
+        // 站源栏键认站源 id（''=全部）：流式计数变化使
+        // 栏序重排时焦点留原站源，上下按当帧序走。
+        final railId = key.substring('rail|'.length);
+        final at = _aggRailIds.indexOf(railId);
+        if (at < 0) break;
         if (direction == TraversalDirection.up) {
-          index > 0 ? go('rail|${index - 1}') : go(_aboveBodyKey);
+          at > 0 ? go('rail|${_aggRailIds[at - 1]}') : go(_aboveBodyKey);
         } else if (direction == TraversalDirection.down) {
-          if (index + 1 < _aggRailCount) go('rail|${index + 1}');
+          if (at + 1 < _aggRailIds.length) {
+            go('rail|${_aggRailIds[at + 1]}');
+          }
         } else if (direction == TraversalDirection.right) {
-          if (_aggGridCount > 0) {
-            go('aggGrid|${_aggGridMemory.clamp(0, _aggGridCount - 1)}');
+          if (_aggGridIds.isNotEmpty) {
+            final memory = _aggGridMemoryKey;
+            final resolved = memory == null
+                ? null
+                : _aggResolveGridKey(memory);
+            go('aggGrid|${resolved ?? _aggGridIds.first}');
           }
         } else {
           _exitLeft();
         }
       case 'aggGrid':
+        // 网格键认剧稳定键：反查当帧下标算行列，目标格
+        // 再换回该剧稳定键落焦，插入/重排不串焦。
         final columns = _aggGridColumns < 1 ? 1 : _aggGridColumns;
+        final stable = key.substring('aggGrid|'.length);
+        final at = _aggGridIds.indexOf(stable);
+        if (at < 0) break;
+        _aggGridMemoryKey = stable;
+        void goCell(int target) {
+          if (target >= 0 && target < _aggGridIds.length) {
+            go('aggGrid|${_aggGridIds[target]}');
+          }
+        }
+
         if (direction == TraversalDirection.left) {
-          index % columns == 0
-              ? go('rail|$_aggRailSelected')
-              : go('aggGrid|${index - 1}');
+          at % columns == 0 ? go('rail|$_aggSource') : goCell(at - 1);
         } else if (direction == TraversalDirection.right) {
-          if (index + 1 < _aggGridCount) go('aggGrid|${index + 1}');
+          goCell(at + 1);
         } else if (direction == TraversalDirection.up) {
-          index >= columns
-              ? go('aggGrid|${index - columns}')
-              : go(_aboveBodyKey);
+          at >= columns ? goCell(at - columns) : go(_aboveBodyKey);
         } else {
           // 卡下键先由卡内链进追剧钮，冒泡到这里的是钮下键
           // 或无钮卡：同列下一行。
-          if (index + columns < _aggGridCount) {
-            go('aggGrid|${index + columns}');
-          }
+          goCell(at + columns);
         }
-        _aggGridMemory = index;
       case 'footer':
         if (direction == TraversalDirection.up) {
           _gridFocusHandle.focusIndex(_footerReturnIndex);
@@ -791,6 +941,15 @@ class _SearchPageState extends State<SearchPage> {
         pageHadFocus: _pageHadFocus,
         target: () {
           if (focusNodeAttached(_lastFocusNode)) return _lastFocusNode;
+          // pad 网格原剧被同组更优变体顶替消失：还焦落
+          // 同组新首变体，不跳正文入口（顶部）。
+          final zoneKey = _lastZoneKey;
+          if (zoneKey != null && zoneKey.startsWith('aggGrid|')) {
+            final resolved = _aggResolveGridKey(
+              zoneKey.substring('aggGrid|'.length),
+            );
+            if (resolved != null) return _pool.node('aggGrid|$resolved');
+          }
           final entry = _bodyEntryKey;
           if (entry != null && entry != 'grid') return _pool.node(entry);
           return _keyboardPanel ? _pool.node('key|0') : _focus;
@@ -980,7 +1139,7 @@ class _SearchPageState extends State<SearchPage> {
       // 首组默认展开（只初始化一次，流式到达新组不抢展开态）。
       if (!_aggExpandInit && progress.groups.isNotEmpty) {
         _aggExpandInit = true;
-        _aggExpanded.add(progress.groups.first.title);
+        _aggExpanded.add(_aggGroupKey(progress.groups.first));
       }
       final entries = _aggEntries;
       // 随 store 重建：行尾追剧胶囊切换后标签即时更新，
@@ -999,15 +1158,27 @@ class _SearchPageState extends State<SearchPage> {
             24,
           ),
           itemCount: entries.length,
+          // keyed 行流式换位按稳定键找新下标迁移 element，
+          // 不按下标复用（焦点节点同认稳定键，双保险）。
+          findChildIndexCallback: (key) {
+            if (key is! ValueKey<String>) return null;
+            for (var i = 0; i < entries.length; i++) {
+              if (_aggEntryKey(entries[i]) == key.value) return i;
+            }
+            return null;
+          },
           itemBuilder: (context, index) {
             final (isHeader, groupIndex, variantIndex) = entries[index];
             final group = progress.groups[groupIndex];
             if (isHeader) {
-              final expanded = _aggExpanded.contains(group.title);
+              final expanded = _aggExpanded.contains(_aggGroupKey(group));
               return FocusRing(
+                // widget key 与焦点节点同认组稳定键：流式
+                // 插入新组时 element/焦点随组走，不留原下标。
+                key: ValueKey(_aggEntryKey(entries[index])),
                 radius: 12,
                 child: ListTile(
-                  focusNode: _pool.node('aggHeader|$index'),
+                  focusNode: _pool.node(_aggEntryKey(entries[index])),
                   autofocus: index == 0,
                   leading: SizedBox(
                     width: 44,
@@ -1033,20 +1204,26 @@ class _SearchPageState extends State<SearchPage> {
                   ),
                   onTap: () => setState(() {
                     expanded
-                        ? _aggExpanded.remove(group.title)
-                        : _aggExpanded.add(group.title);
+                        ? _aggExpanded.remove(_aggGroupKey(group))
+                        : _aggExpanded.add(_aggGroupKey(group));
                   }),
                 ),
               );
             }
             final drama = group.variants[variantIndex];
             return AggregateDramaTile(
+              // key/行节点/追剧节点同认剧稳定键（站源+剧
+              // id）：流式插入/重排焦点随剧走，不串到
+              // 占住原下标的新剧。
+              key: ValueKey(_aggEntryKey(entries[index])),
               drama: drama,
               // 首条结果给落点；已有键盘/输入框焦点时
               // autofocus 不抢，与本站网格口径一致。
               autofocus: index == 0,
-              rowFocusNode: _pool.node('aggRow|$index'),
-              followFocusNode: _pool.node('aggFollow|$index'),
+              rowFocusNode: _pool.node(_aggEntryKey(entries[index])),
+              followFocusNode: _pool.node(
+                _aggEntryKey(entries[index], followCol: true),
+              ),
               followed: widget.store.isFavorite(drama.id),
               onFollow: () => quickFollow(context, widget.store, drama),
               onTap: () => _open(drama),
@@ -1058,38 +1235,16 @@ class _SearchPageState extends State<SearchPage> {
     // 手机/平板/窗口：左站源栏筛选 + 右海报墙。全部时每组只露
     // 最佳一份（副标题标站源数），选站源看该源全部结果，
     // 不像参考视频那样同剧重复铺满墙。
-    final counts = <String, int>{};
-    for (final group in progress.groups) {
-      for (final drama in group.variants) {
-        counts[drama.source] = (counts[drama.source] ?? 0) + 1;
-      }
-    }
-    final sources = counts.keys.toList()
-      ..sort((a, b) => counts[b]!.compareTo(counts[a]!));
-    final selected = sources.contains(_aggSource) ? _aggSource : '';
-    final items = <(Drama, String)>[
-      if (selected.isEmpty)
-        for (final group in progress.groups)
-          (
-            group.first,
-            group.variants.length > 1
-                ? tr('{0} 个站源可看', [group.variants.length])
-                : SourceSite.byId(group.first.source).name,
-          )
-      else
-        for (final group in progress.groups)
-          for (final drama in group.variants)
-            if (drama.source == selected)
-              (
-                drama,
-                [
-                  if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
-                  if (drama.category.isNotEmpty) drama.category,
-                ].join(' · '),
-              ),
-    ];
+    final data = _aggGridData(progress);
+    final sources = data.sources;
+    final counts = data.counts;
+    final selected = data.selected;
+    final items = data.items;
+    // 段表当帧稳定键序（导航反查下标用，见字段注释）。
+    _aggRailIds = ['', ...sources];
+    _aggGridIds = [for (final item in items) _aggDramaKey(item.$1)];
     final theme = Theme.of(context);
-    Widget railItem(int railIndex, String id, String label, int count) {
+    Widget railItem(String id, String label, int count) {
       final active = selected == id;
       return Padding(
         padding: const EdgeInsets.only(bottom: 4),
@@ -1106,7 +1261,8 @@ class _SearchPageState extends State<SearchPage> {
             borderRadius: BorderRadius.circular(12),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              focusNode: _pool.node('rail|$railIndex'),
+              // 栏节点认站源 id：流式计数重排焦点留原站源。
+              focusNode: _pool.node('rail|$id'),
               onTap: () => setState(() => _aggSource = id),
               child: ConstrainedBox(
                 // 单行站源名也要够单手点按高度。
@@ -1150,8 +1306,6 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
 
-    _aggRailCount = sources.length + 1;
-    _aggRailSelected = selected.isEmpty ? 0 : sources.indexOf(selected) + 1;
     return Row(
       key: ValueKey(('agg', _submitted)),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1166,9 +1320,9 @@ class _SearchPageState extends State<SearchPage> {
               24 + MediaQuery.paddingOf(context).bottom,
             ),
             children: [
-              railItem(0, '', tr('全部'), progress.groups.length),
-              for (final (i, id) in sources.indexed)
-                railItem(i + 1, id, SourceSite.byId(id).name, counts[id]!),
+              railItem('', tr('全部'), progress.groups.length),
+              for (final id in sources)
+                railItem(id, SourceSite.byId(id).name, counts[id]!),
             ],
           ),
         ),
@@ -1184,7 +1338,6 @@ class _SearchPageState extends State<SearchPage> {
               final tileWidth =
                   (constraints.maxWidth - 20 - (columns - 1) * 10) / columns;
               _aggGridColumns = columns;
-              _aggGridCount = items.length;
               return ListenableBuilder(
                 listenable: widget.store,
                 builder: (context, _) => GridView.builder(
@@ -1203,11 +1356,22 @@ class _SearchPageState extends State<SearchPage> {
                     mainAxisExtent: DramaTile.extentFor(context, tileWidth),
                   ),
                   itemCount: items.length,
+                  findChildIndexCallback: (key) {
+                    if (key is! ValueKey<String>) return null;
+                    final index = items.indexWhere(
+                      (item) => _aggDramaKey(item.$1) == key.value,
+                    );
+                    return index < 0 ? null : index;
+                  },
                   itemBuilder: (context, index) {
                     final (drama, subtitle) = items[index];
                     return DramaTile(
-                      key: ValueKey('${drama.source}-${drama.id}'),
-                      focusNode: _pool.node('aggGrid|$index'),
+                      key: ValueKey(_aggDramaKey(drama)),
+                      // 网格节点认剧稳定键：流式插入/重排
+                      // 焦点随剧走，不串原下标新剧。
+                      focusNode: _pool.node(
+                        'aggGrid|${_aggDramaKey(drama)}',
+                      ),
                       // pad 遥控重试/提交后结果首格落点；
                       // 手机/PC 不 autofocus，界面不动。
                       autofocus: _isRemote(context) && index == 0,

@@ -191,7 +191,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _qualityButton = FocusNode();
   final _danmakuButton = FocusNode();
   final _listenButton = FocusNode();
-  final _fullscreenButton = FocusNode();
+  final _immersiveButton = FocusNode();
   final _miniButton = FocusNode(debugLabel: 'tv-player-mini');
   final _sourceButton = FocusNode();
   final _panelFocus = FocusNode(debugLabel: 'tv-player-episodes');
@@ -397,7 +397,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _qualityButton,
       _danmakuButton,
       _listenButton,
-      _fullscreenButton,
+      _immersiveButton,
       _miniButton,
       _sourceButton,
       _panelFocus,
@@ -740,7 +740,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   // 糖葫芦版式显式分区（方向键只走此表，不做几何猜测）：
   // 顶栏[返回,投屏] / 右侧弹幕[弹,弹幕设置] /
   // 中央[上一集,播放,下一集] / 底栏左[倍速,清晰度,弹幕] /
-  // 底栏右[选集,听剧,小窗?,设置,全屏] / 进度条。
+  // 底栏右[选集,听剧,小窗?,设置,沉浸观看] / 进度条。
   List<FocusNode> get _topRow => [_backButton, _castButton];
   List<FocusNode> get _danmakuSide => [_danmakuToggle, _danmakuTune];
   List<FocusNode> get _centerRow => [_previous, _play, _next];
@@ -754,7 +754,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _listenButton,
     if (widget.onMiniWindow != null) _miniButton,
     _settingsButton,
-    _fullscreenButton,
+    _immersiveButton,
   ];
   List<FocusNode> get _allControls => [
     ..._topRow,
@@ -784,7 +784,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       node == _backButton ||
       node == _listenButton ||
       node == _miniButton && widget.onMiniWindow != null ||
-      node == _fullscreenButton ||
+      node == _immersiveButton ||
       node == _sourceButton && _session.canSwitchSourceManually ||
       node == _settingsButton ||
       node == _episodesButton && _session.detail.episodes.isNotEmpty;
@@ -1285,22 +1285,34 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     ),
   );
 
-  bool get _grouped => _session.detail.episodes.length > episodeGroupSize;
-  int get _groupCount => episodeGroupCount(_session.detail.episodes.length);
-  int get _groupStart => _grouped ? _groupIndex * episodeGroupSize : 0;
-  int get _groupEnd =>
-      math.min(_groupStart + episodeGroupSize, _session.detail.episodes.length);
+  // 区间与 TV 详情页共用 tvEpisodeRangeSize=50（1-50、51-100…），
+  // 不再是手机/PC 的 20 一组；两处同常量，改一处两处同步。
+  bool get _grouped => _session.detail.episodes.length > tvEpisodeRangeSize;
+  int get _groupCount => episodeGroupCount(
+    _session.detail.episodes.length,
+    size: tvEpisodeRangeSize,
+  );
+  int get _groupStart => _grouped ? _groupIndex * tvEpisodeRangeSize : 0;
+  int get _groupEnd => math.min(
+    _groupStart + tvEpisodeRangeSize,
+    _session.detail.episodes.length,
+  );
 
   bool get _reversed => EpisodeOrder.reversed.value;
 
-  int _offsetOf(int index) =>
-      episodeOffsetOfIndex(_session.detail.episodes.length, index, _reversed);
+  int _offsetOf(int index) => episodeOffsetOfIndex(
+    _session.detail.episodes.length,
+    index,
+    _reversed,
+    size: tvEpisodeRangeSize,
+  );
 
   int _indexAt(int offset) => episodeIndexAtOffset(
     _session.detail.episodes.length,
     _groupIndex,
     offset,
     _reversed,
+    size: tvEpisodeRangeSize,
   );
 
   /// 选集面板下标归位：面板开着时集表被换掉（自动换线/换站/
@@ -1330,7 +1342,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     if (tableChanged) {
       _panelIndex = _session.index;
-      _groupIndex = _panelIndex ~/ episodeGroupSize;
+      _groupIndex = _panelIndex ~/ tvEpisodeRangeSize;
       _lineIndex = math.max(
         0,
         detail.playLines.indexWhere((line) => line.id == detail.lineId),
@@ -1347,7 +1359,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     } else {
       _panelIndex = _panelIndex.clamp(0, episodes.length - 1).toInt();
       if (_panelIndex < _groupStart || _panelIndex >= _groupEnd) {
-        _groupIndex = _panelIndex ~/ episodeGroupSize;
+        _groupIndex = _panelIndex ~/ tvEpisodeRangeSize;
       }
       _groupIndex = _groupIndex.clamp(0, math.max(0, _groupCount - 1)).toInt();
       _lineIndex = detail.playLines.isEmpty
@@ -1390,7 +1402,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final episodes = _session.detail.episodes;
     if (episodes.isEmpty) return;
     _hideTimer?.cancel();
-    _groupIndex = (_session.index ~/ episodeGroupSize).clamp(
+    _groupIndex = (_session.index ~/ tvEpisodeRangeSize).clamp(
       0,
       math.max(0, _groupCount - 1),
     );
@@ -1463,7 +1475,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _panelIndex = _session.index
           .clamp(0, _session.detail.episodes.length - 1)
           .toInt();
-      _groupIndex = (_panelIndex ~/ episodeGroupSize).clamp(
+      _groupIndex = (_panelIndex ~/ tvEpisodeRangeSize).clamp(
         0,
         math.max(0, _groupCount - 1),
       );
@@ -1659,7 +1671,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         default:
           break;
       }
-      _groupIndex = (_panelIndex ~/ episodeGroupSize).clamp(
+      _groupIndex = (_panelIndex ~/ tvEpisodeRangeSize).clamp(
         0,
         math.max(0, _groupCount - 1),
       );
@@ -2292,7 +2304,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           ),
         ),
         // 底栏：左 倍速/清晰度/弹幕，右 选集/听剧/小窗/
-        // 设置/全屏。小窗由 playback_page 传入 PiP 入口，
+        // 设置/沉浸观看。小窗由 playback_page 传入 PiP 入口，
         // 不支持的设备不摆钮。设置钮开播放设置卡（片头尾/比例/音量/
         // 定时等图外功能安放处）。
         Positioned(
@@ -2356,10 +2368,16 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                 size: 48,
               ),
               const SizedBox(width: 12),
+              // 名实一致：TV 画面本已满屏且电视模式已 immersiveSticky
+              // 隐藏系统栏，此钮实际只隐藏播控进沉浸观看（糖葫芦
+              // 「全屏观看」是收起常驻右栏，糖果面板是浮层不常驻，
+              // 不照搬右栏）。故不用全屏图标/文案，写明隐藏播控；
+              // 隐藏后上/下键呼回播控、左右快退快进、OK 暂停并呼出，
+              // 六键闭环不依赖菜单键。
               _round(
-                _fullscreenButton,
-                Icons.fullscreen_rounded,
-                tr('全屏'),
+                _immersiveButton,
+                Icons.visibility_off_rounded,
+                tr('沉浸观看，隐藏播控'),
                 _hide,
                 size: 48,
               ),
@@ -3516,7 +3534,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return _groupKeys[group];
   }
 
-  /// 选集分组胶囊行（1-20 / 21-40…）：遥控上到此行左右切组，
+  /// 选集分组胶囊行（1-50 / 51-100…，与 TV 详情区间同口径）：遥控上到此行左右切组，
   /// 确认/下回网格；点按同样切换。选中组自动滚入可见区。
   ///
   /// 全构建而非懒加载：当前集在远组时屏外胶囊也有 context，
@@ -3545,11 +3563,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     episodes.length,
                     position,
                     _reversed,
+                    size: tvEpisodeRangeSize,
                   );
                   return KeyedSubtree(
                     key: _groupKey(group),
                     child: _panelChip(
-                      episodeGroupLabelOrdered(episodes, group, _reversed),
+                      episodeGroupLabelOrdered(
+                        episodes,
+                        group,
+                        _reversed,
+                        size: tvEpisodeRangeSize,
+                      ),
                       selected: group == _groupIndex,
                       focused: _panelZone == 3 && _groupIndex == group,
                       onTap: () {

@@ -217,6 +217,7 @@ extension _TmdbKeyEdit on AppearanceSettings {
           child: FormTextField(
             controller: controller,
             autofocus: true,
+            ascii: true,
             onSubmitted: (value) => Navigator.pop(dialogContext, value),
             decoration: InputDecoration(
               hintText: tr('粘贴 TMDB API key 或读访问令牌'),

@@ -219,7 +219,24 @@ Future<Drama?> showSourceSwitchSheet(
                 : ListView.builder(
                     shrinkWrap: true,
                     itemCount: variants.length,
+                    // keyed 行换位时按 key 找新下标迁移
+                    // element（无此回调 builder 只按下标
+                    // 复用，key 形同虚设、焦点随下标串剧）。
+                    findChildIndexCallback: (key) {
+                      if (key is! ValueKey<String>) return null;
+                      final index = variants.indexWhere(
+                        (drama) =>
+                            '${drama.source}|${drama.id}' == key.value,
+                      );
+                      return index < 0 ? null : index;
+                    },
+                    // key 认站源+剧 id：流式变体重排（集数
+                    // 排序）时行 element 与其自建焦点节点
+                    // 随剧走，焦点不串到占原下标的新变体。
                     itemBuilder: (context, index) => AggregateDramaTile(
+                      key: ValueKey(
+                        '${variants[index].source}|${variants[index].id}',
+                      ),
                       drama: variants[index],
                       autofocus: television && index == 0,
                       onTap: () => Navigator.of(context).pop(variants[index]),
