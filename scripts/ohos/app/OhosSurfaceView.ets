@@ -23,10 +23,9 @@ struct OhosSurfaceComponent {
 
 @Builder
 function ohosSurfaceBuilder(params: Params) {
-  const view = params.platformView as OhosSurfaceView;
   OhosSurfaceComponent({
-    viewId: view.getViewId(),
-    onSurfaceId: (viewId: number, surfaceId: string) => view.emitSurfaceId(surfaceId),
+    viewId: (params.platformView as OhosSurfaceView).getViewId(),
+    onSurfaceId: (viewId: number, surfaceId: string) => (params.platformView as OhosSurfaceView).emitSurfaceId(surfaceId),
   })
 }
 
