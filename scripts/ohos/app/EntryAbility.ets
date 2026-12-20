@@ -4,6 +4,8 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { MediaControls } from './MediaControls';
 import { VideoWindow } from './VideoWindow';
+import { OhosSurfaceViewFactory } from './OhosSurfaceView';
+import { PlatformViewRegistry } from '@ohos/flutter_ohos';
 
 class Documents implements MethodCallHandler {
   private busy: boolean = false;
@@ -106,6 +108,17 @@ export default class EntryAbility extends FlutterAbility {
     this.documents.setMethodCallHandler(new Documents(this.context));
     this.media = new MediaControls(this.context, engine);
     this.pip = new VideoWindow(this.context, engine);
+    const surfaceChannel = new MethodChannel(
+      engine.getDartExecutor().getBinaryMessenger(),
+      'duanju/ohos/surface',
+    );
+    const registry = engine.getPlatformViewsController()?.getRegistry();
+    if (registry) {
+      (registry as PlatformViewRegistry).registerViewFactory(
+        'duanju/ohos_surface_view',
+        new OhosSurfaceViewFactory(surfaceChannel),
+      );
+    }
   }
 
   cleanUpFlutterEngine(engine: FlutterEngine): void {

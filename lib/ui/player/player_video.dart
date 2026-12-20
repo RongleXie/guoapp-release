@@ -18,6 +18,8 @@ import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import 'audio_artwork.dart';
 import 'playback_handle.dart';
+import '../../ohos_surface_view.dart';
+import '../../ohos_video_surface.dart';
 
 class PlayerVideo extends StatelessWidget {
   const PlayerVideo({
@@ -52,6 +54,9 @@ class PlayerVideo extends StatelessWidget {
 
   Widget _video(BuildContext context) {
     final platform = player.platform;
+    if (Platform.operatingSystem == 'ohos' && platform is NativePlayer) {
+      return _OhosNativeVideo(player: player);
+    }
     final controller = handle.video(player);
     final Widget video;
     if (platform is AndroidExoPlayer) {
@@ -303,6 +308,44 @@ class _ExoVideoState extends State<_ExoVideo> {
       },
     );
   }
+}
+
+class _OhosNativeVideo extends StatefulWidget {
+  const _OhosNativeVideo({required this.player});
+
+  final Player player;
+
+  @override
+  State<_OhosNativeVideo> createState() => _OhosNativeVideoState();
+}
+
+class _OhosNativeVideoState extends State<_OhosNativeVideo> {
+  final OhosVideoSurface _surface = OhosVideoSurface();
+
+  void _onSurface(String surfaceId) {
+    if (!mounted) return;
+    final platform = widget.player.platform;
+    if (platform is! NativePlayer) return;
+    unawaited(
+      _surface.switchTo(platform, surfaceId).catchError((Object _) {}),
+    );
+  }
+
+  @override
+  void dispose() {
+    final platform = widget.player.platform;
+    if (platform is NativePlayer) {
+      unawaited(
+        _surface.switchTo(platform, null).catchError((Object _) {}),
+      );
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => OhosSurfaceView(
+        onSurface: _onSurface,
+      );
 }
 
 class _ExoSurfaceView extends StatelessWidget {

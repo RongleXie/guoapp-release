@@ -21,7 +21,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
       github.repository == 'RongleXie/guoapp-release' &&
       github.event.repository.visibility == 'public' &&
-      github.ref == 'refs/heads/main'
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public/native-surface')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:

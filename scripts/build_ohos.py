@@ -157,7 +157,7 @@ def configure(project, source, bundle):
             permissions.append({'name': permission})
     entry.write_text(json.dumps(module, indent=2), 'utf-8')
     ets = ohos / 'entry/src/main/ets'
-    for filename in ['EntryAbility.ets', 'MediaControls.ets', 'VideoWindow.ets']:
+    for filename in ['EntryAbility.ets', 'MediaControls.ets', 'VideoWindow.ets', 'OhosSurfaceView.ets']:
         shutil.copyfile(APP / filename, ets / 'entryability' / filename)
     shutil.copyfile(APP / 'Index.ets', ets / 'pages/Index.ets')
     target = ohos / 'entry' / CORE

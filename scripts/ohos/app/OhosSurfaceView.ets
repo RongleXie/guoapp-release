@@ -1,0 +1,75 @@
+import { Any, MethodChannel, PlatformViewFactory, StandardMessageCodec } from '@ohos/flutter_ohos';
+import PlatformView, { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView';
+import common from '@ohos.app.ability.common';
+
+@Component
+struct OhosSurfaceComponent {
+  private controller: XComponentController = new XComponentController();
+  viewId: number = -1;
+  onSurfaceId: (viewId: number, surfaceId: string) => void = () => {};
+
+  build() {
+    XComponent({
+      id: `guoapp_surface_${this.viewId}`,
+      type: XComponentType.SURFACE,
+      controller: this.controller,
+    })
+      .onLoad(() => {
+        this.onSurfaceId(this.viewId, this.controller.getXComponentSurfaceId());
+      })
+      .onDestroy(() => {})
+  }
+}
+
+@Builder
+function ohosSurfaceBuilder(params: Params) {
+  const view = params.platformView as OhosSurfaceView;
+  OhosSurfaceComponent({
+    viewId: view.getViewId(),
+    onSurfaceId: (viewId: number, surfaceId: string) => view.emitSurfaceId(surfaceId),
+  })
+}
+
+export class OhosSurfaceView extends PlatformView {
+  private readonly viewId: number;
+  private readonly channel?: MethodChannel;
+
+  constructor(context: common.Context, viewId: number, args: Any, channel?: MethodChannel) {
+    super();
+    this.viewId = viewId;
+    this.channel = channel;
+  }
+
+  getViewId(): number {
+    return this.viewId;
+  }
+
+  emitSurfaceId(surfaceId: string): void {
+    if (!surfaceId) return;
+    this.channel?.invokeMethod('surfaceReady', {
+      viewId: this.viewId,
+      surfaceId: surfaceId,
+    });
+  }
+
+  getView(): WrappedBuilder<[Params]> {
+    return new WrappedBuilder(ohosSurfaceBuilder);
+  }
+
+  dispose(): void {
+    this.channel?.invokeMethod('surfaceDisposed', { viewId: this.viewId });
+  }
+}
+
+export class OhosSurfaceViewFactory extends PlatformViewFactory {
+  private readonly channel?: MethodChannel;
+
+  constructor(channel?: MethodChannel) {
+    super(StandardMessageCodec.INSTANCE);
+    this.channel = channel;
+  }
+
+  create(context: common.Context, viewId: number, args: Any): PlatformView {
+    return new OhosSurfaceView(context, viewId, args, this.channel);
+  }
+}
