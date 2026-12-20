@@ -1,5 +1,6 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
@@ -41,6 +42,26 @@ class _OhosSurfaceViewState extends State<OhosSurfaceView> {
     }
   }
 
+
+  Future<void> _requestSurface(int viewId) async {
+    for (var attempt = 0; attempt < 50; attempt++) {
+      try {
+        final surfaceId = await _channel.invokeMethod<String>(
+          'getSurface',
+          <String, Object>{'viewId': viewId},
+        );
+        print('GUOAPP_SURFACE: getSurface attempt=$attempt id=$surfaceId');
+        if (surfaceId != null && surfaceId.isNotEmpty) {
+          widget.onSurface(surfaceId);
+          return;
+        }
+      } catch (error) {
+        print('GUOAPP_SURFACE: getSurface failed attempt=$attempt error=$error');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return IgnorePointer(
@@ -52,6 +73,7 @@ class _OhosSurfaceViewState extends State<OhosSurfaceView> {
           onPlatformViewCreated: (id) {
             print('GUOAPP_SURFACE: platform view created id=$id');
             _viewId = id;
+            unawaited(_requestSurface(id));
           },
           hitTestBehavior: PlatformViewHitTestBehavior.transparent,
         ),

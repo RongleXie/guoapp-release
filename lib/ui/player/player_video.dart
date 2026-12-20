@@ -2,13 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:media_kit_video/media_kit_video.dart';
 // The pinned OHOS plugin omits this export from its public barrel.
 // ignore: implementation_imports

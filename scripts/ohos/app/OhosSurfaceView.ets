@@ -1,8 +1,38 @@
-import { Any, MethodChannel, PlatformViewFactory, StandardMessageCodec } from '@ohos/flutter_ohos';
+import { Any, MethodCall, MethodCallHandler, MethodChannel, MethodResult, PlatformViewFactory, StandardMessageCodec } from '@ohos/flutter_ohos';
 import hilog from '@ohos.hilog';
 import PlatformView, { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView';
 import common from '@ohos.app.ability.common';
 
+
+class OhosSurfaceRegistry {
+  private static readonly surfaceIds = new Map<number, string>();
+
+  static set(viewId: number, surfaceId: string): void {
+    if (viewId < 0 || !surfaceId) return;
+    OhosSurfaceRegistry.surfaceIds.set(viewId, surfaceId);
+  }
+
+  static get(viewId: number): string | null {
+    return OhosSurfaceRegistry.surfaceIds.get(viewId) ?? null;
+  }
+
+  static remove(viewId: number): void {
+    OhosSurfaceRegistry.surfaceIds.delete(viewId);
+  }
+}
+
+class OhosSurfaceHandler implements MethodCallHandler {
+  onMethodCall(call: MethodCall, result: MethodResult): void {
+    if (call.method === 'getSurface') {
+      const viewId = call.argument('viewId') as number;
+      const surfaceId = OhosSurfaceRegistry.get(viewId);
+      hilog.error(0x0000, 'GUOAPP_SURFACE', 'getSurface viewId=' + viewId + ' surfaceId=' + surfaceId);
+      result.success(surfaceId);
+      return;
+    }
+    result.notImplemented();
+  }
+}
 @Component
 struct OhosSurfaceComponent {
   private controller: XComponentController = new XComponentController();
@@ -48,6 +78,7 @@ export class OhosSurfaceView extends PlatformView {
 
   emitSurfaceId(surfaceId: string): void {
     hilog.error(0x0000, 'GUOAPP_SURFACE', 'emit surface viewId=' + this.viewId + ' surfaceId=' + surfaceId);
+    OhosSurfaceRegistry.set(this.viewId, surfaceId);
     if (!surfaceId) return;
     this.channel?.invokeMethod('surfaceReady', {
       viewId: this.viewId,
@@ -60,6 +91,7 @@ export class OhosSurfaceView extends PlatformView {
   }
 
   dispose(): void {
+    OhosSurfaceRegistry.remove(this.viewId);
     this.channel?.invokeMethod('surfaceDisposed', { viewId: this.viewId });
   }
 }
@@ -70,6 +102,7 @@ export class OhosSurfaceViewFactory extends PlatformViewFactory {
   constructor(channel?: MethodChannel) {
     super(StandardMessageCodec.INSTANCE);
     this.channel = channel;
+    this.channel?.setMethodCallHandler(new OhosSurfaceHandler());
   }
 
   create(context: common.Context, viewId: number, args: Any): PlatformView {
