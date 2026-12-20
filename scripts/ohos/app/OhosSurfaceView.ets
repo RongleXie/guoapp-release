@@ -1,4 +1,5 @@
 import { Any, MethodChannel, PlatformViewFactory, StandardMessageCodec } from '@ohos/flutter_ohos';
+import hilog from '@ohos.hilog';
 import PlatformView, { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView';
 import common from '@ohos.app.ability.common';
 
@@ -16,7 +17,7 @@ struct OhosSurfaceComponent {
     })
       .onLoad(() => {
         const surfaceId = this.controller.getXComponentSurfaceId();
-        console.info('GUOAPP_SURFACE: xcomponent load viewId=' + this.viewId + ' surfaceId=' + surfaceId);
+        hilog.error(0x0000, 'GUOAPP_SURFACE', 'xcomponent load viewId=' + this.viewId + ' surfaceId=' + surfaceId);
         this.onSurfaceId(this.viewId, surfaceId);
       })
       .onDestroy(() => {})
@@ -46,7 +47,7 @@ export class OhosSurfaceView extends PlatformView {
   }
 
   emitSurfaceId(surfaceId: string): void {
-    console.info('GUOAPP_SURFACE: emit surface viewId=' + this.viewId + ' surfaceId=' + surfaceId);
+    hilog.error(0x0000, 'GUOAPP_SURFACE', 'emit surface viewId=' + this.viewId + ' surfaceId=' + surfaceId);
     if (!surfaceId) return;
     this.channel?.invokeMethod('surfaceReady', {
       viewId: this.viewId,
@@ -72,7 +73,7 @@ export class OhosSurfaceViewFactory extends PlatformViewFactory {
   }
 
   create(context: common.Context, viewId: number, args: Any): PlatformView {
-    console.info('GUOAPP_SURFACE: factory create viewId=' + viewId);
+    hilog.error(0x0000, 'GUOAPP_SURFACE', 'factory create viewId=' + viewId);
     return new OhosSurfaceView(context, viewId, args, this.channel);
   }
 }

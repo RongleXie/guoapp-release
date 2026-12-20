@@ -1,6 +1,7 @@
 import { FlutterAbility, FlutterEngine, MethodChannel, MethodCall, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
+import hilog from '@ohos.hilog';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { MediaControls } from './MediaControls';
 import { VideoWindow } from './VideoWindow';
@@ -114,7 +115,7 @@ export default class EntryAbility extends FlutterAbility {
     );
     const registry = engine.getPlatformViewsController()?.getRegistry();
     if (registry) {
-      console.info('GUOAPP_SURFACE: register view factory');
+      hilog.error(0x0000, 'GUOAPP_SURFACE', 'register view factory');
       (registry as PlatformViewRegistry).registerViewFactory(
         'duanju/ohos_surface_view',
         new OhosSurfaceViewFactory(surfaceChannel),
