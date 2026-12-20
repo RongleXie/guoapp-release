@@ -83,10 +83,14 @@ Rect _primaryRect() {
 
 void _expectFocusOn(WidgetTester tester, Finder finder, String reason) {
   final rect = _primaryRect();
+  final center = tester.getCenter(finder);
+  // 聚焦海报卡 AnimatedScale 1.08：焦点矩形是未缩放
+  // 尺寸+缩放后左上角，标题中心会被缩放推出矩形底边；
+  // 放宽一截再判包含，不误报落点错位。
   expect(
-    rect.contains(tester.getCenter(finder)),
+    rect.inflate(32).contains(center),
     isTrue,
-    reason: '$reason（实际焦点矩形 $rect）',
+    reason: '$reason（实际焦点矩形 $rect，目标中心 $center）',
   );
 }
 
@@ -392,6 +396,13 @@ void main() {
     );
     await _settle(tester);
     _expectFocusOn(tester, find.text('今天的剧'), '首焦落今天组首项');
+    // 首焦 reveal 会把高卡滚入视口、连带缓存构建下一组；
+    // 先滚回顶部让下一组退出缓存卸载，再验未挂载跨组。
+    tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position
+        .jumpTo(0);
+    await _settle(tester);
     // 前提：下一组首项此时未挂载（屏外懒构建）。
     expect(
       find.text('昨天的剧', skipOffstage: false).evaluate(),
