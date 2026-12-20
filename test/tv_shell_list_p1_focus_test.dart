@@ -82,10 +82,11 @@ Rect _primaryRect() {
 }
 
 void _expectFocusOn(WidgetTester tester, Finder finder, String reason) {
+  final rect = _primaryRect();
   expect(
-    _primaryRect().contains(tester.getCenter(finder)),
+    rect.contains(tester.getCenter(finder)),
     isTrue,
-    reason: reason,
+    reason: '$reason（实际焦点矩形 $rect）',
   );
 }
 
@@ -361,7 +362,9 @@ void main() {
   testWidgets('历史组末右键进屏外未挂载下一组，组首左键回上一组', (tester) async {
     // 矮屏：下一组首项在懒 sliver 屏外未挂载，旧
     // nextFocus traversal 撞不到它、吞键卡在组末。
-    tester.view.physicalSize = const Size(1920, 540);
+    // 400 高 + 250 缓存仍够不到下一组网格顶（约 752），
+    // 下一组首项确定未挂载；540 高会被缓存提前构建。
+    tester.view.physicalSize = const Size(1920, 400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final store = await _store(tester);

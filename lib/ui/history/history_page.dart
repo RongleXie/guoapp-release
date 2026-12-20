@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../local_store.dart';
@@ -173,6 +174,42 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       },
     );
     return true;
+  }
+
+  /// 历史网格左右键显式逐格：组内落相邻项稳定节点
+  /// （行中格右移不靠几何最近邻猜——同组行中右键曾
+  /// 无用例覆盖、实测落不到下一格），组末/组首跨组
+  /// 落相邻组首/末项；全表首尾停住。上下键交页键。
+  KeyEventResult _gridKey(
+    List<WatchEntry> entries,
+    int index,
+    int periodIndex,
+    List<MapEntry<WatchPeriod, List<WatchEntry>>> periodGroups,
+    WatchEntry? first,
+    KeyEvent event,
+  ) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowRight:
+        if (index < entries.length - 1) {
+          _focusAcrossGroup(entries[index + 1], first, 1);
+        } else if (periodIndex < periodGroups.length - 1) {
+          _focusAcrossGroup(periodGroups[periodIndex + 1].value.first, first, 1);
+        }
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.arrowLeft:
+        if (index > 0) {
+          _focusAcrossGroup(entries[index - 1], first, -1);
+        } else if (periodIndex > 0) {
+          _focusAcrossGroup(periodGroups[periodIndex - 1].value.last, first, -1);
+        } else {
+          // 全表首项左键交外层（壳层回侧栏）。
+          return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      default:
+        return KeyEventResult.ignored;
+    }
   }
 
   void _startEditing() {
@@ -963,30 +1000,13 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                       key: ValueKey(entry.drama.id),
                       canRequestFocus: false,
                       skipTraversal: true,
-                      onKeyEvent: (_, event) => wrapGridRow(
+                      onKeyEvent: (_, event) => _gridKey(
+                        entries,
                         index,
-                        _gridColumns.value,
-                        entries.length,
+                        periodIndex,
+                        periodGroups,
+                        first,
                         event,
-                        hasNextGroup: periodIndex < periodGroups.length - 1,
-                        hasPreviousGroup: periodIndex > 0,
-                        // 跨组显式落点：下一组首项/上一组末项
-                        // 的稳定节点，先滚再落焦，目标未挂载
-                        // 也不吞键（nextFocus 遍历撞不到它）。
-                        onNextGroup: periodIndex < periodGroups.length - 1
-                            ? () => _focusAcrossGroup(
-                                periodGroups[periodIndex + 1].value.first,
-                                first,
-                                1,
-                              )
-                            : null,
-                        onPreviousGroup: periodIndex > 0
-                            ? () => _focusAcrossGroup(
-                                periodGroups[periodIndex - 1].value.last,
-                                first,
-                                -1,
-                              )
-                            : null,
                       ),
                       child: EnterOnce(
                         id: entry.drama.id,
