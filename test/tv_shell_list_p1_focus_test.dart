@@ -468,6 +468,13 @@ void main() {
     for (var i = 0; i < 20; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
+    debugPrint(
+      'cross-back offset='
+      '${tester.state<ScrollableState>(find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first).position.pixels} '
+      'primary=${FocusManager.instance.primaryFocus} '
+      'today=${find.text('今天的剧', skipOffstage: false).evaluate().length} '
+      'yesterday=${find.text('昨天的剧', skipOffstage: false).evaluate().length}',
+    );
     _expectFocusOn(tester, find.text('今天的剧'), '组首左键滚回并落上一组末项');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
