@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:media_kit_video/media_kit_video.dart';
 // The pinned OHOS plugin omits this export from its public barrel.
 // ignore: implementation_imports
@@ -54,6 +55,9 @@ class PlayerVideo extends StatelessWidget {
 
   Widget _video(BuildContext context) {
     final platform = player.platform;
+    if (Platform.operatingSystem == 'ohos') {
+      debugPrint('GUOAPP_SURFACE: player path platform=${Platform.operatingSystem} native=${platform is NativePlayer}');
+    }
     if (Platform.operatingSystem == 'ohos' && platform is NativePlayer) {
       return _OhosNativeVideo(player: player);
     }
@@ -323,6 +327,7 @@ class _OhosNativeVideoState extends State<_OhosNativeVideo> {
   final OhosVideoSurface _surface = OhosVideoSurface();
 
   void _onSurface(String surfaceId) {
+    debugPrint('GUOAPP_SURFACE: surface callback mounted=$mounted id=$surfaceId');
     if (!mounted) return;
     final platform = widget.player.platform;
     if (platform is! NativePlayer) return;

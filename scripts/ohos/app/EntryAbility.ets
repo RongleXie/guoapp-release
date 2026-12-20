@@ -114,6 +114,7 @@ export default class EntryAbility extends FlutterAbility {
     );
     const registry = engine.getPlatformViewsController()?.getRegistry();
     if (registry) {
+      console.info('GUOAPP_SURFACE: register view factory');
       (registry as PlatformViewRegistry).registerViewFactory(
         'duanju/ohos_surface_view',
         new OhosSurfaceViewFactory(surfaceChannel),

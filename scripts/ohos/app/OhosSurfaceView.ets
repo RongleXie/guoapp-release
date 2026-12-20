@@ -15,7 +15,9 @@ struct OhosSurfaceComponent {
       controller: this.controller,
     })
       .onLoad(() => {
-        this.onSurfaceId(this.viewId, this.controller.getXComponentSurfaceId());
+        const surfaceId = this.controller.getXComponentSurfaceId();
+        console.info('GUOAPP_SURFACE: xcomponent load viewId=' + this.viewId + ' surfaceId=' + surfaceId);
+        this.onSurfaceId(this.viewId, surfaceId);
       })
       .onDestroy(() => {})
   }
@@ -44,6 +46,7 @@ export class OhosSurfaceView extends PlatformView {
   }
 
   emitSurfaceId(surfaceId: string): void {
+    console.info('GUOAPP_SURFACE: emit surface viewId=' + this.viewId + ' surfaceId=' + surfaceId);
     if (!surfaceId) return;
     this.channel?.invokeMethod('surfaceReady', {
       viewId: this.viewId,
@@ -69,6 +72,7 @@ export class OhosSurfaceViewFactory extends PlatformViewFactory {
   }
 
   create(context: common.Context, viewId: number, args: Any): PlatformView {
+    console.info('GUOAPP_SURFACE: factory create viewId=' + viewId);
     return new OhosSurfaceView(context, viewId, args, this.channel);
   }
 }

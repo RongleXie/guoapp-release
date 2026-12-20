@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
@@ -48,7 +49,10 @@ class _OhosSurfaceViewState extends State<OhosSurfaceView> {
           viewType: 'duanju/ohos_surface_view',
           creationParams: const <String, Object>{},
           creationParamsCodec: const StandardMessageCodec(),
-          onPlatformViewCreated: (id) => _viewId = id,
+          onPlatformViewCreated: (id) {
+            debugPrint('GUOAPP_SURFACE: platform view created id=$id');
+            _viewId = id;
+          },
           hitTestBehavior: PlatformViewHitTestBehavior.transparent,
         ),
       ),
