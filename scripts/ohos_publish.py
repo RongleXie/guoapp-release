@@ -54,10 +54,10 @@ def upstream_version(commit):
 def snapshot(env):
     commit = env['GITHUB_SHA']
     if (env.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'push')
-            or env.get('GITHUB_REF') != 'refs/heads/main'
+            or env.get('GITHUB_REF') not in ('refs/heads/main', 'refs/heads/public/native-surface')
             or env.get('GITHUB_REPOSITORY') != REPO or env.get('GH_REPO') != REPO
             or not re.fullmatch('[a-f0-9]{40}', commit) or git('rev-parse', 'HEAD') != commit):
-        raise SystemExit('Expected a manual run on main at the workflow commit')
+        raise SystemExit('Expected a manual run on a permitted public branch at the workflow commit')
     repo = api('')
     if (repo.get('full_name') != REPO or repo.get('private') is not False
             or repo.get('visibility') != 'public'):
