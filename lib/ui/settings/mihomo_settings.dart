@@ -11,6 +11,8 @@ import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
 import 'settings_rows.dart';
 
 /// 代理内核 mihomo 设置页（网络与代理分组内）。
@@ -520,6 +522,7 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
     final address = await showDialog<String>(
       context: context,
       builder: (_) => _TextDialog(
+        store: widget.store,
         title: '订阅地址',
         hint: 'https://…',
         initial: initial,
@@ -576,12 +579,14 @@ class _MihomoSettingsViewState extends State<MihomoSettingsView> {
 
 class _TextDialog extends StatefulWidget {
   const _TextDialog({
+    this.store,
     required this.title,
     required this.hint,
     this.initial = '',
     this.url = false,
     this.multiline = false,
   });
+  final LocalStore? store;
   final String title, hint, initial;
   final bool url, multiline;
 
@@ -619,6 +624,20 @@ class _TextDialogState extends State<_TextDialog> {
       ),
     ),
     actions: [
+      if (widget.url && widget.store != null && AppScope.of(context).television)
+        ScanInputButton(
+          store: widget.store!,
+          filled: true,
+          title: tr('发送订阅地址到糖果'),
+          hint: tr('粘贴订阅地址，点发送后填入电视，再点保存。'),
+          placeholder: 'https://…',
+          validate: isValidConfigPushUrl,
+          invalidMessage: tr('地址不对，填 http 或 https 开头的地址'),
+          onSubmit: (text) async {
+            _controller.text = text;
+            return tr('已填入电视，请点保存');
+          },
+        ),
       FocusRing(
         radius: 20,
         child: TextButton(

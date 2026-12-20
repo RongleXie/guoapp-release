@@ -22,6 +22,10 @@ import '../settings/settings_rows.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
+import '../../remote/remote_server.dart' show RemoteReceiver;
+import 'vod_config_loader.dart';
 
 /// TV/pad 遥控形态：弹窗首焦只给遥控，手机不自动弹键盘、
 /// PC 不抢鼠标焦点（autofocus 门控同口径）。
@@ -1064,23 +1068,77 @@ class _VodConfigPageState extends State<VodConfigPage> {
                           ),
                         ),
                       ),
-                      FocusRing(
-                        radius: 20,
-                        child: OutlinedButton.icon(
-                          onPressed: _guard(
-                            () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => RemotePage(
-                                      store: _store,
-                                      configPush: true,
+                      // 扫码首选（303）：TV 原地弹窗扫码自动载入，
+                      // 不再跳遥控页；手机/PC 保留原推送页。
+                      if (AppScope.of(context).television)
+                        ScanInputButton(
+                          store: _store,
+                          filled: true,
+                          enabled: _canManage && !_busy,
+                          title: tr('推送影视配置到糖果'),
+                          hint: tr('粘贴影视 json 接口地址，点发送后电视自动载入。仅载入信任的接口，换接口后旧接口站点消失。'),
+                          placeholder: 'https://…/config.json',
+                          validate: isValidConfigPushUrl,
+                          invalidMessage: tr('接口地址不对，填 http 或 https 开头的 json 接口地址'),
+                          onSubmit: (url) async {
+                            _controller.text = url;
+                            if (mounted) {
+                              setState(() {
+                                _busy = true;
+                                _cancellableBusy = true;
+                                _cancelRequested = false;
+                              });
+                            }
+                            try {
+                            final onIndex = widget.onIndexAddress;
+                            if (onIndex != null && _isIndexAddress(url)) {
+                              await onIndex(url);
+                              return tr('在线仓库已切换');
+                            }
+                            final message = await loadVodConfigUrl(
+                              _repository,
+                              _store,
+                              url,
+                              shouldCancel: () =>
+                                  RemoteReceiver
+                                      .instance
+                                      .scanCancelRequested ||
+                                  _cancelRequested,
+                            );
+                            await _reload();
+                            return message;
+                            } finally {
+                              if (mounted) {
+                                setState(() {
+                                  _busy = false;
+                                  _cancellableBusy = false;
+                                });
+                              }
+                            }
+                          },
+                          onResult: _show,
+                        )
+                      else
+                        FocusRing(
+                          radius: 20,
+                          child: OutlinedButton.icon(
+                            onPressed: _guard(
+                              () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => RemotePage(
+                                        store: _store,
+                                        configPush: true,
+                                      ),
                                     ),
                                   ),
-                                ),
+                            ),
+                            icon: const Icon(
+                              Icons.qr_code_2_rounded,
+                              size: 18,
+                            ),
+                            label: Text(tr('扫码推送')),
                           ),
-                          icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                          label: Text(tr('扫码推送')),
                         ),
-                      ),
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(

@@ -30,6 +30,8 @@ import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
 import '../widgets/tv_focus_sections.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
 
 class ModulesPage extends StatefulWidget {
   const ModulesPage({super.key, required this.store});
@@ -605,7 +607,7 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _installAddress() async {
     final address = await showDialog<String>(
       context: context,
-      builder: (_) => const _AddressDialog(),
+      builder: (_) => _AddressDialog(store: _store),
     );
     if (address == null || address.isEmpty) return;
     await _run(
@@ -940,19 +942,19 @@ class _ModulesPageState extends State<ModulesPage>
           }
         },
         child: AlertDialog(
-        title: Text(title),
-        content: ValueListenableBuilder<String>(
-          valueListenable: _exportProgress,
-          builder: (_, value, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const LinearProgressIndicator(),
-              const SizedBox(height: 12),
-              Text(value),
-            ],
+          title: Text(title),
+          content: ValueListenableBuilder<String>(
+            valueListenable: _exportProgress,
+            builder: (_, value, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const LinearProgressIndicator(),
+                const SizedBox(height: 12),
+                Text(value),
+              ],
+            ),
           ),
-        ),
           actions: [
             FocusRing(
               radius: 20,
@@ -2890,7 +2892,8 @@ class _ModuleDialog extends StatelessWidget {
 }
 
 class _AddressDialog extends StatefulWidget {
-  const _AddressDialog();
+  const _AddressDialog({required this.store});
+  final LocalStore store;
 
   @override
   State<_AddressDialog> createState() => _AddressDialogState();
@@ -2937,6 +2940,21 @@ class _AddressDialogState extends State<_AddressDialog> {
       onSubmitted: (_) => _submit(),
     ),
     actions: [
+      if (AppScope.of(context).television)
+        ScanInputButton(
+          store: widget.store,
+          filled: true,
+          title: tr('发送模块地址到糖果'),
+          hint: tr('粘贴模块 zip 或配置地址，点发送后填入电视，再点下一步安装。仅安装信任的模块。'),
+          placeholder: 'https://…/module.zip',
+          validate: isValidConfigPushUrl,
+          invalidMessage: tr('地址不对，填 http 或 https 开头的地址'),
+          onSubmit: (text) async {
+            _controller.text = text;
+            if (mounted) setState(() => _error = null);
+            return tr('已填入电视，请点下一步安装');
+          },
+        ),
       FocusRing(
         radius: 20,
         child: TextButton(

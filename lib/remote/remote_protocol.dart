@@ -31,9 +31,7 @@ String remoteVerifyProof({
   required String host,
   required int port,
 }) => Hmac(sha256, utf8.encode(token))
-    .convert(
-      utf8.encode('candy-remote-verify:v1:$nonce:$deviceId:$host:$port'),
-    )
+    .convert(utf8.encode('candy-remote-verify:v1:$nonce:$deviceId:$host:$port'))
     .toString();
 
 /// 令牌代次指纹：电视解除配对轮换令牌后指纹随之变化，手机
@@ -241,6 +239,71 @@ const d=await r.json().catch(()=>({}));msg.textContent=d.message||(r.ok?'推送�
 catch(e){msg.textContent='连不上：确认手机和接收设备同一 Wi-Fi，再扫一次屏幕上的二维码。';}
 go.disabled=false;};
 </script></body></html>''';
+
+String _escapeHtml(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+
+/// 通用扫码输入页（303）：配置/模块/订阅/WebDAV 等长地址
+/// 共用，手机粘贴提交到 /input，令牌从二维码 t 参数读取；
+/// 结果页内显示，失败可改了重试（令牌过期前有效）。
+String scanInputPageHtml({
+  required String title,
+  required String hint,
+  required String placeholder,
+}) {
+  final safeTitle = _escapeHtml(title);
+  return '''<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$safeTitle</title>
+<style>body{font-family:system-ui,sans-serif;margin:0;padding:24px;background:#14100d;color:#f5efe8}
+h1{font-size:20px}input{width:100%;box-sizing:border-box;padding:14px;font-size:16px;border-radius:12px;border:1px solid #55483c;background:#221b15;color:#fff}
+button{width:100%;margin-top:14px;padding:14px;font-size:17px;border:0;border-radius:12px;background:#ff7a1a;color:#fff}
+button:disabled{opacity:.5}#msg{margin-top:16px;line-height:1.6;white-space:pre-wrap}.hint{color:#b8a894;font-size:13px;line-height:1.6}</style>
+</head><body>
+<h1>$safeTitle</h1>
+<p class="hint">${_escapeHtml(hint)}</p>
+<input id="text" type="url" inputmode="url" placeholder="${_escapeHtml(placeholder)}" autocomplete="off">
+<button id="go">发送到电视</button>
+<div id="msg"></div>
+<script>
+const t=new URLSearchParams(location.search).get('t')||'';
+const input=document.getElementById('text'),go=document.getElementById('go'),msg=document.getElementById('msg');
+go.onclick=async()=>{const v=input.value.trim();if(!v){msg.textContent='先填地址';return;}
+go.disabled=true;msg.textContent='正在发送，电视处理中…';
+try{const r=await fetch('/input?t='+encodeURIComponent(t),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:v})});
+const d=await r.json().catch(()=>({}));msg.textContent=d.message||(r.ok?'发送成功':'发送失败，请重试');if(r.ok){go.textContent='已发送';return;}
+catch(e){msg.textContent='连不上：确认手机和电视同一 Wi-Fi，再扫一次电视上的二维码。';}
+go.disabled=false;};
+</script></body></html>''';
+}
+
+/// 手机扫码粘贴缺协议自动补：局域网地址补 http，其余
+/// 补 https（与 TV 手输 normalizeTvUrlInput 同口径的最小版）。
+String normalizeScanInputUrl(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty || text.contains('://')) {
+    return text;
+  }
+  final host = text.split('/').first.split(':').first;
+  final lan = host == 'localhost' ||
+      RegExp(r'^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)')
+          .hasMatch(host);
+  return '${lan ? 'http' : 'https'}://$text';
+}
+
+/// 过期二维码扫开的提示页（不给手机看原始 JSON）。
+const scanExpiredPageHtml = '''<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>二维码已过期</title>
+<style>body{font-family:system-ui,sans-serif;margin:0;padding:24px;background:#14100d;color:#f5efe8;line-height:1.7}</style>
+</head><body><h1>二维码已过期</h1>
+<p>请在电视上点「刷新二维码」后重新扫码。确认手机和电视连同一 Wi-Fi。</p>
+</body></html>''';
 
 /// 手机同步备份到电视前保留电视自己的显示形态：手机备份带
 /// displayMode=phone，直接导入会把电视切成手机版。只改这一项，

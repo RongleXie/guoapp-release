@@ -15,6 +15,9 @@ import '../widgets/choice_panel.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/letter_keyboard.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
+import '../../remote/remote_server.dart' show RemoteReceiver;
 
 /// 站源弹窗里输入配置地址载入的哨兵返回值，与站源 id 不撞。
 const _configSentinel = '\u0000config:';
@@ -74,6 +77,7 @@ Future<void> pickSource(BuildContext anchor, LocalStore store) async {
     // 站源页直接输入配置地址载入，不用进模块页输入。
     header: store.profile.admin && !store.locked
         ? _ConfigAddressInput(
+            store: store,
             current: store.vodConfigAddress,
             history: store.catvodImportHistory,
           )
@@ -89,6 +93,14 @@ Future<void> pickSource(BuildContext anchor, LocalStore store) async {
           )
         : null,
   );
+  if (value != null && value.startsWith('\u0000config-done:')) {
+    if (!anchor.mounted) return;
+    ScaffoldMessenger.maybeOf(anchor)?.showSnackBar(
+      SnackBar(content: Text(value.substring('\u0000config-done:'.length))),
+    );
+    await pickSource(anchor, store);
+    return;
+  }
   if (value != null && value.startsWith(_configSentinel)) {
     if (!anchor.mounted) return;
     await _loadConfigFromPicker(
@@ -174,7 +186,12 @@ Future<void> _loadConfigFromPicker(
 /// 站源弹窗顶部的配置地址输入行：预填当前接口地址，
 /// 粘贴或输入后点「载入」直接换接口，不用进模块页。
 class _ConfigAddressInput extends StatefulWidget {
-  const _ConfigAddressInput({required this.current, this.history = const []});
+  const _ConfigAddressInput({
+    required this.store,
+    required this.current,
+    this.history = const [],
+  });
+  final LocalStore store;
   final String current;
 
   /// 历史配置地址：TV 免打字点选填入（确认点「载入」才换接口）。
@@ -227,6 +244,29 @@ class _ConfigAddressInputState extends State<_ConfigAddressInput> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      // 扫码首选（303）：遥控打网址太累，手机扫码粘贴
+      // 发送自动载入；键盘/粘贴/历史保留兜底。
+      if (AppScope.of(context).television) ...[
+        ScanInputButton(
+          store: widget.store,
+          filled: true,
+          title: tr('推送影视配置到糖果'),
+          hint: tr('粘贴影视 json 接口地址，点发送后电视自动载入。仅载入信任的接口，换接口后旧接口站点消失。'),
+          placeholder: 'https://…/config.json',
+          validate: isValidConfigPushUrl,
+          invalidMessage: tr('接口地址不对，填 http 或 https 开头的 json 接口地址'),
+          onSubmit: (url) => loadVodConfigUrl(
+            AppScope.of(context).repository,
+            widget.store,
+            url,
+            shouldCancel: () =>
+                RemoteReceiver.instance.scanCancelRequested,
+          ),
+          onResult: (message) =>
+              Navigator.pop(context, '\u0000config-done:$message'),
+        ),
+        const SizedBox(height: 8),
+      ],
       Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

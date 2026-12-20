@@ -13,6 +13,8 @@ import '../modules/module_install.dart' show offerRestoredModules;
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
 import 'settings_rows.dart';
 
 typedef SyncOpenSubpage = void Function(String title, WidgetBuilder body);
@@ -422,6 +424,25 @@ class _WebDavConfigViewState extends State<WebDavConfigView>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (AppScope.of(context).television) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ScanInputButton(
+              store: widget.store,
+              filled: true,
+              title: tr('发送 WebDAV 地址到糖果'),
+              hint: tr('粘贴 WebDAV 地址，点发送后填入电视，再填账号密码保存。'),
+              placeholder: 'https://dav.jianguoyun.com/dav/',
+              validate: isValidConfigPushUrl,
+              invalidMessage: tr('地址不对，填 http 或 https 开头的地址'),
+              onSubmit: (text) async {
+                _url.text = text;
+                return tr('已填入电视，请填账号密码后保存');
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         FormTextField(
           controller: _url,
           url: true,

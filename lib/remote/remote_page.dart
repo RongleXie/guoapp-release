@@ -39,6 +39,7 @@ class _RemotePageState extends State<RemotePage> {
   RemoteClient? _client;
   RemoteState? _state;
   Timer? _poll;
+  Timer? _qrTicker;
   double? _seeking;
   String? _error;
   bool _syncing = false;
@@ -82,7 +83,16 @@ class _RemotePageState extends State<RemotePage> {
   void initState() {
     super.initState();
     widget.store.addListener(_onStoreChanged);
+    // 二维码过期文案每秒刷新，进页已过期自动换新码，
+    // 不让用户对着死码扫（303 审计 P2）。
+    _qrTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (RemoteReceiver.instance.running &&
+          RemoteReceiver.instance.configTokenExpired) {
+        RemoteReceiver.instance.refreshConfigToken();
+      }
       if (!mounted) return;
       if (widget.configPush &&
           widget.store.profile.admin &&
@@ -118,6 +128,7 @@ class _RemotePageState extends State<RemotePage> {
     _discoverFocus.dispose();
     _syncFocus.dispose();
     _poll?.cancel();
+    _qrTicker?.cancel();
     _client?.close();
     _pushUrl.dispose();
     super.dispose();
@@ -235,6 +246,7 @@ class _RemotePageState extends State<RemotePage> {
 
   void _attach(RemoteClient client, RemoteState state) {
     _poll?.cancel();
+    _qrTicker?.cancel();
     _client?.close();
     setState(() {
       _client = client;
@@ -313,6 +325,7 @@ class _RemotePageState extends State<RemotePage> {
   Future<void> _forget() async {
     await _forgetMemoryOnly();
     _poll?.cancel();
+    _qrTicker?.cancel();
     _client?.close();
     if (mounted) {
       setState(() {
@@ -747,6 +760,30 @@ class _RemotePageState extends State<RemotePage> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 8),
+                Text(
+                  receiver.configTokenExpired
+                      ? tr('二维码已过期，点刷新二维码重新生成')
+                      : tr('二维码 5 分钟内有效，成功推送后立即失效'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: receiver.configTokenExpired
+                        ? colors.error
+                        : colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Center(
+                  child: FocusRing(
+                    radius: 20,
+                    child: OutlinedButton.icon(
+                      onPressed: receiver.refreshConfigToken,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: Text(tr('刷新二维码')),
+                    ),
+                  ),
+                ),
                 if (receiver.configStatus.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(

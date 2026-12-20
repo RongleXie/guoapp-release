@@ -400,10 +400,9 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
               // 约占 360，网格定高须按屏高收（此前固定 560
               // 在 720p 溢出 162px，站源弹窗真机矮屏同病）。
               final cap = television
-                  ? (MediaQuery.sizeOf(context).height - 360).clamp(
-                      140.0,
-                      560.0,
-                    )
+                  ? (MediaQuery.sizeOf(context).height -
+                            (widget.header != null ? 424 : 360))
+                        .clamp(120.0, 560.0)
                   : 420.0;
               return full.clamp(0.0, cap);
             }(),
