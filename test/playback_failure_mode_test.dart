@@ -1,6 +1,7 @@
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/playback_preferences.dart';
 import 'package:duanju_app/playback_recovery.dart';
+import 'package:duanju_app/playback_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -68,6 +69,12 @@ void main() {
         {'a'},
       );
       expect(candidates.map((d) => d.id), ['2', '4']);
+    });
+
+    test('自动换源超时加长：窗口/详情 30 秒、单站 20 秒', () {
+      expect(autoSwitchCandidateWindow, const Duration(seconds: 30));
+      expect(autoSwitchPerSourceTimeout, const Duration(seconds: 20));
+      expect(autoSwitchDetailTimeout, const Duration(seconds: 30));
     });
   });
 }

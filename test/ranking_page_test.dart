@@ -71,10 +71,13 @@ Widget _app(
   _RankingRepository repository,
   LocalStore store, {
   FormFactor formFactor = FormFactor.phone,
+  String? initialBoardId,
 }) => AppScope(
   repository: repository,
   formFactor: formFactor,
-  child: MaterialApp(home: RankingsPage(store: store)),
+  child: MaterialApp(
+    home: RankingsPage(store: store, initialBoardId: initialBoardId),
+  ),
 );
 
 Future<void> _settle(WidgetTester tester) async {
@@ -436,6 +439,29 @@ void main() {
     expect(tester.takeException(), isNull);
   },
     // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets('指定初始榜：首页热门剧点进落热播榜不落推荐榜', (tester) async {
+    final repository = _RankingRepository()
+      ..boardList = [
+        _board('all', '全部', '推荐榜'),
+        _board('all', '全部', '热播榜'),
+        _board('human', '真人', '热播榜'),
+      ];
+    final store = await openStore();
+    await tester.pumpWidget(
+      _app(repository, store, initialBoardId: 'hongguo-rank:all:热播榜'),
+    );
+    await _settle(tester);
+    expect(find.text('全部热播榜第1名').hitTestable(), findsOneWidget);
+    expect(
+      repository.requests.where((r) => r.contains('推荐榜')),
+      isEmpty,
+      reason: '初始落热播榜不应先拉推荐榜',
+    );
+    expect(tester.takeException(), isNull);
+  },
     timeout: const Timeout(Duration(seconds: 90)),
   );
 }

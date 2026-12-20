@@ -10,6 +10,7 @@ import '../../drama_feed.dart';
 import '../../explore_feed.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../ranking_models.dart';
 import '../../tmdb.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
@@ -102,6 +103,9 @@ class V3HomeState extends State<V3Home> {
   final _pager = PageController();
   CatalogCategory? _rankTab;
   DramaFeed? _rankFeed;
+
+  /// 热门剧对接的热播榜 id：标题点进排行榜落同一榜。
+  String? _rankBoardId;
 
   /// TMDB 每周趋势（填了 key 才有；空=降级现有榜单，不显示假数据）。
   final _tmdbService = TmdbService();
@@ -342,13 +346,18 @@ class V3HomeState extends State<V3Home> {
   }
 
   void _ensureRank(ExploreFeed explore) {
-    final rank = explore.tabs.where((tab) => tab.id.startsWith('app:rank:'));
-    final tab = rank.firstOrNull;
+    // 热门剧对接热播榜（全部组优先），不是声明顺序第一个
+    // 榜单——红果第一个是推荐榜，挂成热门剧与排行榜页
+    // 热播榜对不上（Jordan 2026-12-20 截图指出）。
+    final board = homeHotRankingBoard(explore.boards);
+    final tab = board == null ? null : rankingTab(board);
     if (tab == null) {
       _rankTab = null;
       _rankFeed = null;
+      _rankBoardId = null;
       return;
     }
+    _rankBoardId = board!.id;
     if (_rankTab?.id != tab.id) {
       _rankTab = tab;
       _rankFeed = explore.feedOf(tab);
@@ -1364,7 +1373,10 @@ class V3HomeState extends State<V3Home> {
                             scope: 'home:rank:${_rankTab!.id}',
                             onTitleTap: () => openPage(
                               context,
-                              (_) => RankingsPage(store: widget.store),
+                              (_) => RankingsPage(
+                                store: widget.store,
+                                initialBoardId: _rankBoardId,
+                              ),
                             ),
                             items: rankItems,
                             width: cardWidth,

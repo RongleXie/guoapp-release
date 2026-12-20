@@ -46,6 +46,38 @@ class RankingGroup {
   final List<RankingBoard> boards;
 }
 
+/// 首页「热门剧」对接的榜单：全部组的热播榜优先，其次
+/// 其他组的热播榜、含「热播/热门」的榜（含 legacy 总热播榜）。
+/// 绝不拿排第一的推荐榜冒充热门（红果声明顺序推荐榜在
+/// 热播榜前，首页曾因此把推荐榜挂成热门剧）；站源没有
+/// 热播/热门榜时返回 null，首页改走热门分类板块。
+RankingBoard? homeHotRankingBoard(List<RankingBoard> boards) {
+  String norm(String name) => name.replaceAll(RegExp(r'\s+'), '');
+  bool isAll(RankingBoard board) =>
+      board.group == 'all' || norm(board.groupName) == '全部';
+  RankingBoard? pick(bool Function(RankingBoard board) test) {
+    for (final board in boards) {
+      if (test(board)) return board;
+    }
+    return null;
+  }
+
+  return pick(
+        (board) => !board.isLegacy && isAll(board) && norm(board.name) == '热播榜',
+      ) ??
+      pick((board) => !board.isLegacy && norm(board.name) == '热播榜') ??
+      pick(
+        (board) =>
+            !board.isLegacy &&
+            (norm(board.name).contains('热播') ||
+                norm(board.name).contains('热门')),
+      ) ??
+      pick(
+        (board) =>
+            norm(board.name).contains('热播') || norm(board.name).contains('热门'),
+      );
+}
+
 /// 按声明顺序分组。存在真实分组榜单时隐藏 legacy 兼容榜，
 /// 避免同一热播榜在分组与旧入口重复出现；只有无分组/legacy
 /// 榜单时退回单组（旧单排胶囊形态）。

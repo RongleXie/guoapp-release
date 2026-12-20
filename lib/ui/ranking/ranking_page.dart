@@ -29,8 +29,12 @@ import '../widgets/tab_swipe.dart';
 /// 一次并行拉全部榜单。当前站源没有真实榜单时入口直接隐藏
 /// （见 source_features.dart），不拿目录热度冒充排行榜。
 class RankingsPage extends StatefulWidget {
-  const RankingsPage({super.key, required this.store});
+  const RankingsPage({super.key, required this.store, this.initialBoardId});
   final LocalStore store;
+
+  /// 指定打开时落的榜（如首页热门剧标题点进落热播榜）；
+  /// 只在首次加载该站源时应用一次，之后切榜/刷新不回跳。
+  final String? initialBoardId;
 
   @override
   State<RankingsPage> createState() => _RankingsPageState();
@@ -51,6 +55,10 @@ class _RankingsPageState extends State<RankingsPage> {
   List<RankingGroup> _groups = const [];
   int _groupIndex = 0;
   String? _boardId;
+
+  /// initialBoardId 已应用的站源：刷新/切组后不再回跳，
+  /// 切到别的站源也不拿旧源的指定榜套新源。
+  String? _initialAppliedSource;
   final _pages = <String, RankingPage>{};
   final _boardErrors = <String, String>{};
   final _loadingBoards = <String>{};
@@ -211,6 +219,19 @@ class _RankingsPageState extends State<RankingsPage> {
           0,
           groups.isEmpty ? 0 : groups.length - 1,
         );
+        // 指定初始榜（如首页热门剧→热播榜）：首次加载本源
+        // 时落到该榜所在组；找不到（站源改声明）保持默认。
+        final initialId = widget.initialBoardId;
+        if (initialId != null && _initialAppliedSource != source) {
+          _initialAppliedSource = source;
+          for (var i = 0; i < groups.length; i++) {
+            if (groups[i].boards.any((board) => board.id == initialId)) {
+              _groupIndex = i;
+              _boardId = initialId;
+              break;
+            }
+          }
+        }
         _loading = false;
       });
       final board = _board;
