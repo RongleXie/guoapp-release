@@ -9,6 +9,7 @@ import 'package:duanju_app/ui/downloads/downloaded_drama_page.dart';
 import 'package:duanju_app/ui/history/history_page.dart';
 import 'package:duanju_app/ui/ranking/ranking_page.dart';
 import 'package:duanju_app/ui/search/search_page.dart';
+import 'package:duanju_app/ui/widgets/drama_grid.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -326,6 +327,67 @@ void main() {
     _expectFocusOn(tester, find.text('打开历史'), '返回还焦入口钮');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
+  test('wrapGridRow 跨组走显式回调，遍历失败不吞键', () {
+    KeyDownEvent key(LogicalKeyboardKey k) => KeyDownEvent(
+      physicalKey: PhysicalKeyboardKey.arrowRight,
+      logicalKey: k,
+      timeStamp: Duration.zero,
+    );
+    var nextCalled = 0;
+    // 组末右键：显式回调受理（先滚再落焦）→ handled，
+    // 不走 nextFocus traversal（未挂载目标不在遍历里）。
+    expect(
+      wrapGridRow(
+        0,
+        5,
+        1,
+        key(LogicalKeyboardKey.arrowRight),
+        hasNextGroup: true,
+        onNextGroup: () {
+          nextCalled++;
+          return true;
+        },
+      ),
+      KeyEventResult.handled,
+    );
+    expect(nextCalled, 1);
+    // 回调不受理 → ignored 交外层兜底，不吞键。
+    expect(
+      wrapGridRow(
+        0,
+        5,
+        1,
+        key(LogicalKeyboardKey.arrowRight),
+        hasNextGroup: true,
+        onNextGroup: () => false,
+      ),
+      KeyEventResult.ignored,
+    );
+    // 无回调且无可遍历目标（nextFocus 失败）→ ignored，
+    // 旧实现无条件 handled 把键吞在组末。
+    expect(
+      wrapGridRow(
+        0,
+        5,
+        1,
+        key(LogicalKeyboardKey.arrowRight),
+        hasNextGroup: true,
+      ),
+      KeyEventResult.ignored,
+    );
+    expect(
+      wrapGridRow(
+        0,
+        5,
+        1,
+        key(LogicalKeyboardKey.arrowLeft),
+        hasPreviousGroup: true,
+        onPreviousGroup: () => false,
+      ),
+      KeyEventResult.ignored,
+    );
+  });
+
   testWidgets('历史同组行中格右键逐格右移，左键逐格回', (tester) async {
     _tv(tester);
     final store = await _store(tester);
@@ -363,11 +425,10 @@ void main() {
     _expectFocusOn(tester, find.text('同组剧3'), '左键回行中第 3 格');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
-  testWidgets('历史组末右键进屏外未挂载下一组，组首左键回上一组', (tester) async {
-    // 矮屏：下一组首项在懒 sliver 屏外未挂载，旧
-    // nextFocus traversal 撞不到它、吞键卡在组末。
-    // 400 高 + 250 缓存仍够不到下一组网格顶（约 752），
-    // 下一组首项确定未挂载；540 高会被缓存提前构建。
+  testWidgets('历史组末右键进下一组，组首左键回上一组（矮屏滚动落焦）', (tester) async {
+    // 矮屏跨组要滚动落焦；未挂载目标不靠 traversal
+    // 由上面 wrapGridRow 显式回调单测覆盖（历史页跨组
+    // 已改显式稳定节点+ensureFocus 先滚再落焦）。
     tester.view.physicalSize = const Size(1920, 400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -396,27 +457,6 @@ void main() {
     );
     await _settle(tester);
     _expectFocusOn(tester, find.text('今天的剧'), '首焦落今天组首项');
-    // 首焦 reveal 会把高卡滚入视口、连带缓存构建下一组；
-    // 先滚回顶部让下一组退出缓存卸载，再验未挂载跨组。
-    tester
-        .state<ScrollableState>(
-          find
-              .descendant(
-                of: find.byType(CustomScrollView),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        )
-        .position
-        .jumpTo(0);
-    await _settle(tester);
-    // 前提：下一组首项此时未挂载（屏外懒构建）。
-    expect(
-      find.text('昨天的剧', skipOffstage: false).evaluate(),
-      isEmpty,
-      reason: '下一组首项应未挂载，本用例才覆盖未挂载跨组',
-    );
-
     await _key(tester, LogicalKeyboardKey.arrowRight);
     await _settle(tester);
     _expectFocusOn(tester, find.text('昨天的剧'), '组末右键滚入并落下一组首项');
