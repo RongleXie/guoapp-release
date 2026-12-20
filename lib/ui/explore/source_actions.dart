@@ -22,7 +22,12 @@ import '../../remote/remote_server.dart' show RemoteReceiver;
 /// 站源弹窗里输入配置地址载入的哨兵返回值，与站源 id 不撞。
 const _configSentinel = '\u0000config:';
 
-Future<void> pickSource(BuildContext anchor, LocalStore store) async {
+Future<void> pickSource(
+  BuildContext anchor,
+  LocalStore store, {
+  String? initialConfigAddress,
+  String? configError,
+}) async {
   // 统一站源列表：弹窗与影视配置同一份站点。打开前先刷模块
   // 列表，把接口站点（本地 py/js、远程 Python/JS/type4）发布
   // 进站源表，弹窗里不再只有红果等模块站源；刷新失败记日记
@@ -78,8 +83,9 @@ Future<void> pickSource(BuildContext anchor, LocalStore store) async {
     header: store.profile.admin && !store.locked
         ? _ConfigAddressInput(
             store: store,
-            current: store.vodConfigAddress,
+            current: initialConfigAddress ?? store.vodConfigAddress,
             history: store.catvodImportHistory,
+            error: configError,
           )
         : null,
     // 左上角弹窗恢复原样：底部只有一个「打开模块」跳模块页；
@@ -164,7 +170,11 @@ Future<void> _loadConfigFromPicker(
     ),
   );
   Navigator.of(anchor, rootNavigator: true).push(route);
+  // 尝试过的地址先落历史：失败后重开弹窗有 chip 可再选，
+  // 不用遥控器重打一遍（303 P2）。
+  await store.addCatvodImportHistory(url);
   String message;
+  var failed = false;
   try {
     message = await loadVodConfigUrl(
       repository,
@@ -173,6 +183,7 @@ Future<void> _loadConfigFromPicker(
       shouldCancel: () => cancelRequested,
     );
   } catch (failure) {
+    failed = true;
     message = '$failure';
   }
   if (!anchor.mounted) return;
@@ -180,7 +191,15 @@ Future<void> _loadConfigFromPicker(
   ScaffoldMessenger.maybeOf(
     anchor,
   )?.showSnackBar(SnackBar(content: Text(message)));
-  await pickSource(anchor, store);
+  // 失败/取消重开保留已输入地址并常显错误原因，不清空
+  // 字段让用户对着空白框猜（303 P2）；成功落当前接口。
+  final cancelled = message.startsWith(tr('已取消'));
+  await pickSource(
+    anchor,
+    store,
+    initialConfigAddress: failed || cancelled ? url : null,
+    configError: failed || cancelled ? message : null,
+  );
 }
 
 /// 站源弹窗顶部的配置地址输入行：预填当前接口地址，
@@ -190,9 +209,11 @@ class _ConfigAddressInput extends StatefulWidget {
     required this.store,
     required this.current,
     this.history = const [],
+    this.error,
   });
   final LocalStore store;
   final String current;
+  final String? error;
 
   /// 历史配置地址：TV 免打字点选填入（确认点「载入」才换接口）。
   final List<String> history;
@@ -202,6 +223,7 @@ class _ConfigAddressInput extends StatefulWidget {
 }
 
 class _ConfigAddressInputState extends State<_ConfigAddressInput> {
+  late String? _error = widget.error;
   late final _controller = TextEditingController(
     text:
         widget.current.startsWith('http://') ||
@@ -275,7 +297,7 @@ class _ConfigAddressInputState extends State<_ConfigAddressInput> {
               controller: _controller,
               url: true,
               onSubmitted: (_) => _submit(),
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _error = null),
               decoration: InputDecoration(
                 labelText: tr('配置地址'),
                 hintText: 'https://…/config.json',
@@ -313,6 +335,16 @@ class _ConfigAddressInputState extends State<_ConfigAddressInput> {
           ),
         ],
       ),
+      if (_error != null && _error!.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        Text(
+          _error!,
+          style: TextStyle(
+            fontSize: 13,
+            color: Theme.of(context).colorScheme.error,
+          ),
+        ),
+      ],
       // 历史点选是 TV 免打字入口；手机版面不动。
       if (AppScope.of(context).television && widget.history.isNotEmpty) ...[
         const SizedBox(height: 8),

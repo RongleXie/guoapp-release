@@ -592,7 +592,6 @@ class _EpisodeGridState extends State<EpisodeGrid> {
           button: true,
           selected: selected,
           label: '${tr('选集分段')} $label',
-          excludeSemantics: true,
           child: Material(
             key: _chipKey(group),
             color: selected
@@ -790,7 +789,6 @@ class _EpisodeCell extends StatelessWidget {
         if (marker != null)
           marker == Icons.check_rounded ? tr('已下载') : tr('下载中'),
       ].join(tr('，')),
-      excludeSemantics: true,
       child: FocusRing(
         radius: 14,
         child: Ink(
