@@ -162,8 +162,30 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   /// （ensureFocus），不靠 nextFocus traversal 撞未挂载
   /// 节点吞键。恒返回 true 表示已受理落焦链。
   bool _focusAcrossGroup(WatchEntry target, WatchEntry? first, int direction) {
+    final node = _nodeFor(target, first);
+    // 目标已在缓存区构建但远在屏外时，revealFocus 的
+    // ensureVisible(keepVisibleAtEnd) 对屏外上方目标不
+    // 滚动（实测组首左键 offset 不动、焦点落屏外卡）；
+    // 先按目标实际位置把列表跳到它附近，再走落焦链。
+    final targetContext = node.context;
+    if (targetContext != null &&
+        targetContext.mounted &&
+        _scrollController.hasClients) {
+      final box = targetContext.findRenderObject();
+      if (box is RenderBox && box.attached && box.hasSize) {
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        final position = _scrollController.position;
+        if (rect.bottom < 0 || rect.top > position.viewportDimension) {
+          final next = (position.pixels + rect.top - 80).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          );
+          if (next != position.pixels) _scrollController.jumpTo(next);
+        }
+      }
+    }
     ensureFocus(
-      _nodeFor(target, first),
+      node,
       scrollIntoView: () {
         if (!_scrollController.hasClients) return;
         final position = _scrollController.position;
