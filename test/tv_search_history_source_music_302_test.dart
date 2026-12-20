@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
+import 'support/source_fixture.dart';
 
 /// 302 F 路：搜索/历史撤销条、历史列记忆、站源清除落点/
 /// busy 停止/进度弹窗 BACK、文件浏览器、站源弹窗空签、
@@ -311,8 +312,12 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 90)));
 
   testWidgets('搜索追剧不抢焦：OK 追剧保焦、再按一次撤销', (tester) async {
+    // ONLY_HONGGUO 单站源无聚合行追剧钮，本用例不适用
+    // （CI 双变体阻塞，302 整合实证）。
+    if (!allSourcesEnabled) return;
     _tv(tester);
     final store = await openStore({'transformed': true, 'configLoaded': true});
+    await tester.runAsync(() => store.setSearchAggregate(true));
     final repository = _SearchRepository()
       ..boardList = const [
         RankingBoard(
