@@ -399,7 +399,14 @@ void main() {
     // 首焦 reveal 会把高卡滚入视口、连带缓存构建下一组；
     // 先滚回顶部让下一组退出缓存卸载，再验未挂载跨组。
     tester
-        .state<ScrollableState>(find.byType(Scrollable).first)
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
         .position
         .jumpTo(0);
     await _settle(tester);
