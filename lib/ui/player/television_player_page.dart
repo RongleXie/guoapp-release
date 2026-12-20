@@ -215,6 +215,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _seasonKeys = <GlobalKey>[];
   int _seasonChipRevealed = -1;
   bool _switchingSeason = false;
+  int _panelEpoch = 0;
+  int _rowIndex = 1;
+  FocusNode? _barReturn;
   int _lineIndex = 0;
   int _panelIndex = 0;
   int _panelTop = 0;
@@ -359,6 +362,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final failed = _session.error != null;
     if (failed == _failed) return;
     _failed = failed;
+    // 报错先关弹幕弹窗，否则焦点被偷到弹窗后面的重试钮。
+    if (failed && _danmakuDialog && mounted) {
+      Navigator.of(context).pop();
+    }
     // 报错清全部浮层状态（选集/设置卡/子菜单），焦点交重试钮。
     if (failed && (_panel || _settings || _menu != null)) {
       setState(() {
@@ -408,8 +415,14 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     });
   }
 
-  void _reveal({bool force = false}) {
+  void _reveal({bool force = false, bool landingNext = false}) {
     if (_visible && !force) {
+      if (landingNext && _menu == null && !_settings && !_panel) {
+        // 菜单键定版：呼菜单不暂停、焦点落下一集再左右移；
+        // 末集下一集禁用落播放钮。
+        (_enabled(_next) ? _next : _play).requestFocus();
+        return _scheduleHide();
+      }
       // 菜单已显但焦点丢失（掉 scope/停画面）时菜单键/下键
       // 必须补落点：旧口径只续计时，方向键无处落、焦点
       // 不能动（Jordan 播放菜单键反馈）。
@@ -419,7 +432,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     setState(() => _visible = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _visible && _menu == null && !_settings && !_panel) {
-        _play.requestFocus();
+        (landingNext && _enabled(_next) ? _next : _play).requestFocus();
       }
     });
     _scheduleHide();
@@ -440,6 +453,17 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     final node = FocusManager.instance.primaryFocus;
     if (node == null || node is FocusScopeNode || node == _surface) {
+      // 聚焦项变禁用掉焦时落最近启用项，不一律跳播放。
+      final row = _row;
+      for (var d = 0; d < row.length; d++) {
+        for (final i in [_rowIndex + d, _rowIndex - d]) {
+          if (i >= 0 && i < row.length && _enabled(row[i])) {
+            _rowIndex = i;
+            row[i].requestFocus();
+            return;
+          }
+        }
+      }
       _play.requestFocus();
     }
   }
@@ -615,6 +639,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       index += direction
     ) {
       if (_enabled(row[index])) {
+        _rowIndex = index;
         row[index].requestFocus();
         return;
       }
@@ -806,7 +831,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         title: Text(tr('弹幕设置')),
         content: SizedBox(
           width: 520,
-          height: 420,
+          height: math.min(
+            420.0,
+            math.max(200.0, MediaQuery.sizeOf(dialogContext).height - 160),
+          ),
           child: DanmakuSettingsList(
             session: _session,
             onFailure: () => _sayNotice(tr('播放偏好未能保存，请重试')),
@@ -816,7 +844,6 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
           FocusRing(
             radius: 20,
             child: TextButton(
-              autofocus: true,
               onPressed: () => Navigator.pop(dialogContext),
               child: Text(tr('关闭')),
             ),
@@ -1128,6 +1155,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       0,
       ((_groupEnd - _groupStart) + 1) ~/ 2 - _panelRows,
     );
+    _panelEpoch++;
     setState(() {
       _panel = true;
       _panelTable = episodes;
@@ -1212,14 +1240,19 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       return;
     }
     _switchingSeason = true;
+    final epoch = _panelEpoch;
     unawaited(
       _session.playSeason(season).then((ok) {
         _switchingSeason = false;
         if (!mounted) return;
         if (ok) {
           _seasonIndex = _currentSeasonIndex;
-          _closePanel(target: _play);
-        } else if (_panel) {
+          // 只关同一次打开的面板：切换中关掉重开的新面板
+          // 不能被异步成功关掉抢焦。
+          if (_panel && epoch == _panelEpoch) {
+            _closePanel(target: _play);
+          }
+        } else if (_panel && epoch == _panelEpoch) {
           _sayNotice(tr('{0}切换失败，请稍后重试', [season.label]));
           _panelFocus.requestFocus();
         }
@@ -1452,6 +1485,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     final key = event.logicalKey;
     final down = event is KeyDownEvent;
+    // 长按确认不重复激活：底栏/设置行/子菜单确认放行给
+    // InkWell，KeyRepeat 同样激活会反复暂停/开关/重开子菜单。
+    if (_confirms.contains(key) && event is KeyRepeatEvent) {
+      return KeyEventResult.handled;
+    }
     // 焦点在浮现的「换线路」按钮上：确认键/空格放行给按钮
     // 本身激活，不呼出菜单/不暂停；方向键先呼出播控（焦点
     // 留在按钮），再按方向键才进播控行。
@@ -1509,7 +1547,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         } else if (_settings) {
           _closeSettings();
         } else {
-          _reveal();
+          _reveal(landingNext: true);
         }
       }
       return KeyEventResult.handled;
@@ -1545,7 +1583,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (horizontal != 0) {
         _step(horizontal * 10);
       } else if (key == LogicalKeyboardKey.arrowDown) {
-        _play.requestFocus();
+        final back = _barReturn;
+        (back != null && _enabled(back) ? back : _play).requestFocus();
       } else if (_confirms.contains(key)) {
         if (down) _togglePause();
       } else if (key != LogicalKeyboardKey.arrowUp) {
@@ -1567,6 +1606,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (horizontal != 0) {
         _moveInRow(node, horizontal);
       } else if (key == LogicalKeyboardKey.arrowUp) {
+        _barReturn = node;
+        _rowIndex = _row.indexOf(node);
         _bar.requestFocus();
       }
     } else {
@@ -2709,10 +2750,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final rows = ((_groupEnd - _groupStart) + 1) ~/ 2;
     const cellHeight = 46.0;
     const gap = 8.0;
+    final short = MediaQuery.sizeOf(context).height < 600;
     return Positioned(
       right: 32,
-      top: 84,
-      bottom: 158,
+      top: short ? 24 : 84,
+      bottom: short ? 138 : 158,
       width: 356,
       child: _MenuEnter(
         key: const ValueKey('episodes'),

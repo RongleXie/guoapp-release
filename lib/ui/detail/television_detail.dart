@@ -166,11 +166,14 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   Timer? _repeat;
   LogicalKeyboardKey? _held;
   int _repeatCount = 0;
+  DateTime? _lastStepAt;
+  bool _rapidStep = false;
 
   /// 长按重复步进时网格/横排动画缩短到步进间隔以内，
   /// 焦点格不跑出可见窗等动画追（287 审计 P1）。
-  Duration get _motionDuration =>
-      _repeatCount > 0 ? const Duration(milliseconds: 45) : _focusDuration;
+  Duration get _motionDuration => _repeatCount > 0 || _rapidStep
+      ? const Duration(milliseconds: 45)
+      : _focusDuration;
 
   @visibleForTesting
   bool get debugOnLeftColumn => _column == _Column.left;
@@ -451,6 +454,11 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     }
     _stopRepeat();
     _navigated = true;
+    final now = DateTime.now();
+    _rapidStep =
+        _lastStepAt != null &&
+        now.difference(_lastStepAt!) < const Duration(milliseconds: 200);
+    _lastStepAt = now;
     final before = _cursorSnapshot;
     final (handled, refocus) = _step(key);
     if (!handled) return KeyEventResult.ignored;
@@ -691,6 +699,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   }
 
   void _enterGrid() {
+    if (_episodes.isEmpty) return;
     // 首落点认续播集（与播放钮同一集），不是已看完的当前集；
     // 无记录时 resumeIndex 为展示组首集方向的第 0 集。
     _cell = [_cell, _details.resumeIndex].firstWhere(
@@ -728,6 +737,9 @@ class TelevisionDetailState extends State<TelevisionDetail> {
       _actionItems[_actionIndex].$6();
       return;
     }
+    // 换季瞬态集数/线路清空时记忆行可能暂不可用：OK 不得
+    // 对空表取下标崩溃（审计 P0），季行除外仍可再选季。
+    if (_episodes.isEmpty && _rightRow != _Row.seasons) return;
     switch (_rightRow) {
       case _Row.seasons:
         widget.onSeason(_details.seasons[_seasonIndex]);
@@ -1669,13 +1681,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
 
   Widget _seasonTabs() {
     final focusedRow = _focused(_Row.seasons);
-    return ShaderMask(
-      blendMode: BlendMode.dstIn,
-      shaderCallback: (bounds) => const LinearGradient(
-        stops: [0, .86, 1],
-        colors: [Colors.white, Colors.white, Colors.transparent],
-      ).createShader(bounds),
-      child: _tabStrip(
+    // 不做右侧渐隐：聚焦季胶囊靠右时白环会被渐隐吃掉。
+    return _tabStrip(
         height: V3.chipRowHeightTv,
         spacing: V3.chipGapTv,
         children: [
@@ -1722,8 +1729,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
                 );
               },
             ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -1953,7 +1959,7 @@ class _Surface extends StatelessWidget {
     onTap: onTap,
     child: AnimatedScale(
       scale: focused ? scale : 1,
-      duration: _focusDuration,
+      duration: const Duration(milliseconds: 80),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: color,

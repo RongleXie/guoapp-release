@@ -2306,6 +2306,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         if (showSeasons)
           Expanded(
             child: _circleEntry(
+              key: const ValueKey('seasons-entry'),
               icon: Icons.layers_outlined,
               label: tr('查全季'),
               onTap: () => unawaited(_openSeasonsSheet(details)),
@@ -2320,6 +2321,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                   onTap: () => unawaited(_openReviewsSheet(details)),
                 )
               : _circleEntry(
+                  key: const ValueKey('rating-entry'),
                   icon: Icons.star_outline_rounded,
                   label: tr('评分'),
                   onTap: () => unawaited(_openRatingSheet(details)),
@@ -2328,6 +2330,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         if (_relatedItems.isNotEmpty)
           Expanded(
             child: _circleEntry(
+              key: const ValueKey('related-entry'),
               icon: Icons.grid_view_rounded,
               label: tr('相关'),
               onTap: () => unawaited(_openRelatedSheet(details)),
@@ -2354,18 +2357,23 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         spacing: 7,
         children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: active ? V3.pillWhite : V3.circleButton,
-              shape: BoxShape.circle,
-              border: Border.all(color: V3.glassCardBorder),
-            ),
-            child: Icon(
-              icon,
-              size: 20,
-              color: active ? V3.onPillWhite : Colors.white,
+          // 圆入口必须有白色焦点环：裸 InkWell 只有淡色
+          // overlay，焦点落在查全季也看不清（2026-12-20 截图）。
+          FocusRing(
+            radius: 22,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: active ? V3.pillWhite : V3.circleButton,
+                shape: BoxShape.circle,
+                border: Border.all(color: V3.glassCardBorder),
+              ),
+              child: Icon(
+                icon,
+                size: 20,
+                color: active ? V3.onPillWhite : Colors.white,
+              ),
             ),
           ),
           Text(

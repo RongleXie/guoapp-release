@@ -818,7 +818,14 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     }
     // 平板遥控形态同样常显焦点环：automatic 下触摸模式环
     // 不显形，方向键移动了也看不见，像焦点卡死。
-    final remoteHighlight = television || formFactor == FormFactor.pad;
+    // auto 形态 formFactor 为 null、按尺寸分 pad：模拟器
+    // auto-pad 时旧判据漏掉，鼠标点过后焦点环全不画。
+    final view = View.of(context);
+    final logicalSize = view.physicalSize / view.devicePixelRatio;
+    final remoteHighlight =
+        television ||
+        formFactor == FormFactor.pad ||
+        (formFactor == null && logicalSize.shortestSide >= 600);
     if (remoteHighlight != _syncedHighlightTelevision) {
       _syncedHighlightTelevision = remoteHighlight;
       WidgetsBinding.instance.addPostFrameCallback(

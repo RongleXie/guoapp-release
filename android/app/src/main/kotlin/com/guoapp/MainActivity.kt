@@ -146,12 +146,18 @@ class MainActivity : FlutterActivity() {
         return runCatching { base.createConfigurationContext(densityOnly) }.getOrDefault(base)
     }
 
-    // 安卓模拟器判定：雷电/Nox/MuMu/官方 AVD 等。模拟器有
+    // 安卓模拟器判定：雷电/Nox/MuMu/官方 AVD 等。雷电伪装
+    // 真机型号并隐藏 qemu 标记（Jordan 2026-12-20 实测详情
+    // 停在平板页），特征词全漏；但其 CPU ABI 是 x86_64，
+    // 现行安卓真机/盒子均为 ARM，x86 ABI 即模拟器铁证。
+    // 误伤面：x86 设备横屏按方向/回车/空格会被切电视形态
+    // 并持久化，可在设置›外观切回。模拟器有
     // 虚拟触摸屏，Dart 遥控自救的方向键判据（无触摸横屏）
     // 对它永远不成立，装手机包在模拟器测 TV 切不进电视
     // 形态、播放页菜单键无效控件选不中。判据取 qemu 系统
     // 属性 + 指纹/型号/硬件特征词，真机不会命中。
     private fun isEmulatorDevice(): Boolean {
+        if (Build.SUPPORTED_ABIS.any { it.startsWith("x86") }) return true
         val qemu = runCatching {
             val props = Class.forName("android.os.SystemProperties")
             val get = props.getMethod("get", String::class.java, String::class.java)
@@ -167,6 +173,7 @@ class MainActivity : FlutterActivity() {
         return listOf(
             "emulator", "sdk_gphone", "generic_x86", "goldfish", "ranchu",
             "vbox", "ldplayer", "leidian", "nox", "mumu", "genymotion",
+            "ttvm", "droid4x", "bluestacks", "test-keys", "userdebug",
             "google_sdk", "android sdk built for",
         ).any { marks.contains(it) }
     }

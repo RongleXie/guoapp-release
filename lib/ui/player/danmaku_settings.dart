@@ -80,9 +80,9 @@ class DanmakuSettingsList extends StatelessWidget {
           children: [
             _focusRing(
               SwitchListTile(
-                // 抽屉（pad 遥控）打开落首行；TV 弹窗不抢宿主
-                // 「关闭」钮的 autofocus 落点，手机/PC 不动。
-                autofocus: form == FormFactor.pad,
+                // 遥控形态打开落首行，不落「关闭」钮；
+                // 手机/PC 不动。
+                autofocus: remote,
                 contentPadding: EdgeInsets.zero,
                 title: Text(tr('显示弹幕')),
                 value: session.danmakuEnabled,

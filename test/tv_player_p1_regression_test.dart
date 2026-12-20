@@ -295,4 +295,35 @@ void main() {
     expect(find.text('45'), findsNothing, reason: '确认应作用于网格游标并关面板');
     await _finish(tester, session);
   });
+
+  testWidgets('菜单键呼菜单落下一集，左右移焦，长按确认不重复暂停', (tester) async {
+    final session = await _pumpPlayer(
+      tester,
+      detail: DramaDetail(drama('show', title: '测试剧'), _episodes(3)),
+      index: 0,
+    );
+    await _key(tester, LogicalKeyboardKey.contextMenu);
+    await _settle(tester);
+    final nextCenter = tester.getCenter(
+      find.byIcon(Icons.skip_next_rounded),
+    );
+    final focusRect = FocusManager.instance.primaryFocus!.rect;
+    expect(
+      (focusRect.center - nextCenter).distance,
+      lessThan(30),
+      reason: '菜单键焦点应落下一集',
+    );
+    await _key(tester, LogicalKeyboardKey.arrowRight);
+    expect(_focusedTexts(), contains('选集'));
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    // 长按确认：KeyDown 激活下一集一次，Repeat 不再触发。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await _settle(tester);
+    expect(session.index, 1, reason: '长按确认只切一集');
+    await _finish(tester, session);
+  });
 }
