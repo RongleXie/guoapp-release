@@ -8,6 +8,7 @@ import 'package:duanju_app/ui/music/music_player_page.dart';
 import 'package:duanju_app/ui/shell/app_shell.dart';
 import 'package:duanju_app/ui/settings/settings_rows.dart';
 import 'package:duanju_app/ui/widgets/form_text_field.dart';
+import 'package:duanju_app/ui/widgets/tv_focus_sections.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -105,8 +106,10 @@ Future<void> _pumpMusic(WidgetTester tester, LocalStore store) async {
 }
 
 Future<void> _tapTab(WidgetTester tester, String label) async {
+  // 本文件是 TV 形态：页签行是 TvTabRow（焦点切签），
+  // TabBar 只在手机/PC 保留，这里找不到是走法过期。
   await tester.tap(
-    find.descendant(of: find.byType(TabBar), matching: find.text(label)),
+    find.descendant(of: find.byType(TvTabRow), matching: find.text(label)),
   );
   await _pump(tester);
   await _pump(tester);

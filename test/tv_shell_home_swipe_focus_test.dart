@@ -267,7 +267,11 @@ void main() {
         () => openStore({}, null, null, false),
       ))!;
       addTearDown(store.dispose);
-      final repository = FakeRepository()..detailFailure = '加载失败';
+      // 清空假仓储默认推荐：否则 refill 灌池，下一条不保证
+      // 是 seed 的另一条。池里只留 seed 两条。
+      final repository = FakeRepository()
+        ..detailFailure = '加载失败'
+        ..recommended = const [];
       await tester.pumpWidget(
         AppScope(
           repository: repository,
@@ -307,7 +311,12 @@ void main() {
       expect(_label(), 'swipe-feed');
       // 长按连发下键同样刷下一条（确认键连发不重复激活）。
       await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pump(const Duration(milliseconds: 500));
+      // 翻页动画 320ms 须逐帧泵：单次 pump(500ms) 只让
+      // ticker 在该帧起步、进度仍为 0，页不会换（真机连续
+      // 帧无此问题）。分步泵满动画时长。
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       expect(find.text(secondTitle), findsWidgets);
       expect(_label(), 'swipe-feed');
       // 卸载页面收掉菜单/跳过定时器，不留 pending timer。

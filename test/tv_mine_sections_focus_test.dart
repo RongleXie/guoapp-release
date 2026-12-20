@@ -45,14 +45,22 @@ String? get _label => _primary?.debugLabel;
 
 Rect _primaryRect() {
   final box = _primary!.context!.findRenderObject()! as RenderBox;
-  return box.localToGlobal(Offset.zero) & box.size;
+  // FocusRing 聚焦放大（AnimatedScale）后 localToGlobal&size
+  // 左上移位、尺寸未缩放，卡底标题会被误判出界；按完整
+  // 变换算真实视觉 rect。
+  return MatrixUtils.transformRect(
+    box.getTransformTo(null),
+    Offset.zero & box.size,
+  );
 }
 
 void _expectOn(WidgetTester tester, String text, String reason) {
+  final center = tester.getCenter(find.text(text).first);
   expect(
-    _primaryRect().contains(tester.getCenter(find.text(text).first)),
+    _primaryRect().contains(center),
     isTrue,
-    reason: '$reason（当前 label=$_label rect=${_primaryRect()}）',
+    reason: '$reason（当前 label=$_label rect=${_primaryRect()} '
+        '目标「$text」中心=$center）',
   );
 }
 
@@ -139,7 +147,9 @@ void main() {
 
   testWidgets('追剧 TV：头行/页签行/网格逐边', (tester) async {
     final store = await openStore();
-    for (var i = 1; i <= 6; i++) {
+    // 追剧展示最新收藏在前（favorites reversed）：倒序收藏，
+    // 展示序才是追剧剧1..6，首卡断言才对得上。
+    for (var i = 6; i >= 1; i--) {
       await tester.runAsync(
         () => store.toggleFavorite(drama('f$i', title: '追剧剧$i')),
       );
@@ -205,11 +215,12 @@ void main() {
     expect(_label, 'history-clear', reason: '右2下到清空');
     await _keys(tester, LogicalKeyboardKey.arrowLeft, 2);
     expect(_label, 'history-search', reason: '左2下回搜索框');
-    // 下回网格（搜索框列位对应第 4 格），左 3 下回首项。
+    // 下回网格：搜索框右对齐（宽 260 + 编辑/清空在右），
+    // 中心最近的是第 5 列，落第 5 格，左 4 下回首项。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectOn(tester, '历史剧4', '下1下按列落第4格');
-    await _keys(tester, LogicalKeyboardKey.arrowLeft, 3);
-    _expectOn(tester, '历史剧1', '左3下回首项');
+    _expectOn(tester, '历史剧5', '下1下按列落第5格');
+    await _keys(tester, LogicalKeyboardKey.arrowLeft, 4);
+    _expectOn(tester, '历史剧1', '左4下回首项');
     // 下到第二行首格（第 6 格），上回首项。
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectOn(tester, '历史剧6', '下1下到第二行');
@@ -285,7 +296,9 @@ void main() {
     expect(_label, 'downloads-search', reason: '下1下到已下载搜索框');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(_primary, isNot(isA<FocusScopeNode>()), reason: '下1下进海报网格');
-    expect(_label, startsWith('downloads-d'), reason: '落已下载海报');
+    // 海报节点 label 是 downloads-<drama.id>，id 带站源前缀
+    // （hongguo:d3），按列落第 3 张已下载海报。
+    expect(_label, startsWith('downloads-hongguo:d'), reason: '落已下载海报');
   }, timeout: const Timeout(Duration(seconds: 90)));
 
   testWidgets('音乐 TV：页签行焦点切签，三签内容逐边', (tester) async {

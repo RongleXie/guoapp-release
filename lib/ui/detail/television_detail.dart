@@ -645,7 +645,9 @@ class TelevisionDetailState extends State<TelevisionDetail> {
 
   /// 返回（是否处理， 是否把焦点收回主体）。跨到 status 重试钮时
   /// 焦点不在主体上，refocus 为 false。分区边表（六键闭环）：
-  /// top：左右逐钮边缘停；下：返回→左栏记忆钮、功能钮→右栏记忆区。
+  /// top：左右逐钮边缘停；下：返回→左栏追剧、功能钮→右栏记忆区。
+  /// 跨栏进左栏（顶栏下/右栏左/status 左）落顶部追剧钮，
+  /// 只有底栏下载上键落左栏末项（几何最近），不跳简介卡。
   /// left：上下逐钮，首上→顶栏返回，末下→底栏下载/播放；
   ///       右→右栏记忆区，左停。
   /// seasons/lines：左右逐格，首左→左栏；上→上一区/顶栏功能钮；
@@ -672,7 +674,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         _zone != _Zone.status &&
         !_availableRight.contains(_zone)) {
       if (left) {
-        _zone = _Zone.left;
+        _enterLeft();
       } else if (up) {
         _zone = _seasoned && _zone != _Zone.seasons
             ? _Zone.seasons
@@ -699,7 +701,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
           _topId = ids[(index + (left ? -1 : 1)).clamp(0, ids.length - 1)];
         } else if (down) {
           if (_topId == _TopId.back) {
-            _zone = _Zone.left;
+            _enterLeft();
           } else {
             return _enterRight();
           }
@@ -752,7 +754,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         // 逃回稳定区，右停住——与重试钮真实焦点口径一致
         // （此前右键误入上键分支跳季卡/顶栏，不对称）。
         if (left) {
-          _zone = _Zone.left;
+          _enterLeft();
         } else if (down) {
           _enterBottom(_BottomId.play);
         } else if (up && _seasoned) {
@@ -773,6 +775,12 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     _bottomId = id;
   }
 
+  /// 跨栏进左栏落顶部追剧（左栏顺序：追剧→更新已读→简介卡）。
+  void _enterLeft() {
+    _zone = _Zone.left;
+    _leftId = _LeftId.follow;
+  }
+
   /// 跨入右栏：落记忆区（首次网格当前集）；空集直达 status
   /// 重试钮，无重试落季卡，再无则落左栏（顶栏/底栏跨入时
   /// 左栏是唯一稳定落点，左栏右键跨入则停在左栏）。
@@ -785,7 +793,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
       if (_seasoned) {
         _enter(_Zone.seasons);
       } else if (_zone != _Zone.left) {
-        _zone = _Zone.left;
+        _enterLeft();
       }
       return (true, true);
     }
@@ -828,10 +836,10 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   void _rightSide(int delta) {
     switch (_zone) {
       case _Zone.order:
-        if (delta < 0) _zone = _Zone.left;
+        if (delta < 0) _enterLeft();
       case _Zone.seasons:
         if (delta < 0 && _seasonIndex == 0) {
-          _zone = _Zone.left;
+          _enterLeft();
         } else {
           _season = (_seasonIndex + delta).clamp(
             0,
@@ -840,7 +848,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         }
       case _Zone.lines:
         if (delta < 0 && _lineIndex == 0) {
-          _zone = _Zone.left;
+          _enterLeft();
         } else {
           _line = (_lineIndex + delta).clamp(0, _details.playLines.length - 1);
         }
@@ -848,7 +856,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         // 左右按展示顺序切区间：倒序时右键去绝对组号更小的组；
         // 展示最左一组再左键回左栏，展示末组右键停住。
         if (delta < 0 && _rangePosition == 0) {
-          _zone = _Zone.left;
+          _enterLeft();
           break;
         }
         final range = (_range + (_reversed ? -delta : delta)).clamp(
@@ -869,7 +877,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
             ? _cell == _episodes.length - 1
             : _cell == 0;
         if (delta < 0 && atDisplayFirst) {
-          _zone = _Zone.left;
+          _enterLeft();
           break;
         }
         final cell = (_cell! + (_reversed ? -delta : delta)).clamp(
@@ -1965,7 +1973,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         _navigated = true;
         switch (event.logicalKey) {
           case LogicalKeyboardKey.arrowLeft:
-            _move(() => _zone = _Zone.left);
+            _move(_enterLeft);
           case LogicalKeyboardKey.arrowUp:
             if (_seasoned) {
               _move(() => _enter(_Zone.seasons));

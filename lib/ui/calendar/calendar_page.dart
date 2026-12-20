@@ -251,6 +251,15 @@ class _CalendarPageState extends State<CalendarPage> {
   bool _pageHadFocus = false;
   FocusNode? _lastFocusNode;
 
+  /// pad 首键停靠节点：pad 进页不 autofocus 任何控件（触摸
+  /// 优先），焦点停在路由 scope 时方向键走框架几何遍历、
+  /// 第一下落左上返回钮，段表 handler 根本收不到键。故
+  /// pad 时 wrapper 节点 autofocus 停靠（无环不可见），
+  /// 首键进段表落选中段胶囊（与排行榜 pad 同口径：内容
+  /// 选中胶囊优先，无胶囊才落返回钮）。TV 有胶囊/重试钮
+  /// autofocus，不停靠。
+  final _entryFocus = FocusNode(debugLabel: 'cal|entry');
+
   bool get _remote {
     final form = AppScope.formFactorOf(context);
     return form == FormFactor.television || form == FormFactor.pad;
@@ -258,6 +267,9 @@ class _CalendarPageState extends State<CalendarPage> {
 
   void _focusChanged() {
     final primary = FocusManager.instance.primaryFocus;
+    // 停靠节点不算页面落点：记了它，悬空自救会落回不可见
+    // 节点、方向键全死。
+    if (primary == _entryFocus) return;
     final nodeContext = primary?.context;
     if (primary == null || primary is FocusScopeNode || nodeContext == null) {
       return;
@@ -291,6 +303,7 @@ class _CalendarPageState extends State<CalendarPage> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_focusChanged);
+    _entryFocus.dispose();
     _pool.dispose();
     widget.store.removeListener(_storeChanged);
     // 在途结果代次失效，回来也不再 setState/合并；
@@ -1162,7 +1175,9 @@ class _CalendarPageState extends State<CalendarPage> {
     final current = zoneCurrentNode((node) => _pool.keyOf(node) != null);
     if (current == null) {
       final primary = FocusManager.instance.primaryFocus;
-      if (primary == null || primary is FocusScopeNode) {
+      if (primary == null ||
+          primary is FocusScopeNode ||
+          primary == _entryFocus) {
         final state = _zoneState;
         _go(
           state.segmentIndex >= 0
@@ -1280,12 +1295,17 @@ class _CalendarPageState extends State<CalendarPage> {
     return KeyEventResult.handled;
   }
 
-  Widget _remoteWrap(Widget child) => Focus(
-    canRequestFocus: false,
-    skipTraversal: true,
-    onKeyEvent: (_, event) => _onRemoteKey(event),
-    child: child,
-  );
+  Widget _remoteWrap(Widget child) {
+    final pad = AppScope.formFactorOf(context) == FormFactor.pad;
+    return Focus(
+      focusNode: _entryFocus,
+      canRequestFocus: pad,
+      autofocus: pad,
+      skipTraversal: true,
+      onKeyEvent: (_, event) => _onRemoteKey(event),
+      child: child,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

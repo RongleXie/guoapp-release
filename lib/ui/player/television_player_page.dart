@@ -324,6 +324,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      // 关子菜单/面板/设置卡的还焦 requestFocus 只排队微任务，
+      // 同帧 postframe 里 primaryFocus 仍是 null：不先落待处理
+      // 焦点，修复会误判掉焦并抢落播放钮，覆盖还焦目标
+      // （倍速菜单 Esc 回倍速钮实测飞到中央播放钮）。
+      FocusManager.instance.applyFocusChangesIfNeeded();
       final primary = FocusManager.instance.primaryFocus;
       if (primary != null && primary is! FocusScopeNode) return;
       if (_menu != null) {
@@ -507,6 +512,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 上次控件（变禁用则落播放钮）。换线路钮、弹窗等真实
   /// 焦点不抢；设置卡/子菜单/选集面板开着时各有落点修复。
   void _repairRowFocus() {
+    // 同 _onFocusLost：先落排队中的还焦请求再判掉焦。
+    FocusManager.instance.applyFocusChangesIfNeeded();
     if (!mounted ||
         !_visible ||
         _menu != null ||
@@ -991,6 +998,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 掉到 scope/画面/主行时落回记忆行。Dialog 与换线路钮
   /// 的焦点不抢。
   void _repairSettingsFocus() {
+    FocusManager.instance.applyFocusChangesIfNeeded();
     if (!mounted ||
         !_settings ||
         _menu != null ||
@@ -1157,6 +1165,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// 子菜单焦点修复：聚焦档位卸载/列表缩短掉 scope 时落回
   /// 当前档（与 _openMenu 落点同口径），方向键不失联。
   void _repairMenuFocus() {
+    FocusManager.instance.applyFocusChangesIfNeeded();
     final menu = _menu;
     if (!mounted || menu == null || _danmakuDialog) return;
     final node = FocusManager.instance.primaryFocus;

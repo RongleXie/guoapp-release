@@ -112,7 +112,13 @@ void _expectFocusNear(WidgetTester tester, Finder finder, String reason) {
   final focus = FocusManager.instance.primaryFocus;
   expect(focus, isNotNull, reason: reason);
   final distance = (focus!.rect.center - tester.getCenter(finder)).distance;
-  expect(distance, lessThan(42), reason: '$reason（距离 $distance）');
+  expect(
+    distance,
+    lessThan(42),
+    reason:
+        '$reason（距离 $distance，焦点 ${focus.debugLabel} '
+        '${focus.rect} 文案 ${_focusedTexts()}）',
+  );
 }
 
 /// 按预算按键数走一条边并断言落点：按键数写死，边表改动
@@ -155,7 +161,8 @@ void main() {
     await _settle(tester);
     await tester.tap(find.text('清晰度'));
     await _settle(tester);
-    expect(find.text('720P'), findsOneWidget);
+    // 底栏清晰度钮显当前档 720P，子菜单里也有一项 720P。
+    expect(find.text('720P'), findsNWidgets(2));
     expect(find.text('自动'), findsOneWidget);
     // 初始落当前档（自动），上移到 720P。
     await _key(tester, LogicalKeyboardKey.arrowUp);
@@ -168,8 +175,10 @@ void main() {
     await session.play(1);
     await _settle(tester);
     expect(tester.takeException(), isNull);
-    expect(find.text('1080P'), findsOneWidget);
-    expect(find.text('720P'), findsOneWidget);
+    // 底栏清晰度钮显新当前档 1080P，子菜单里也有一项。
+    expect(find.text('1080P'), findsNWidgets(2), reason: '底栏钮+子菜单项');
+    // 底栏钮已切 1080P，720P 只剩子菜单一项。
+    expect(find.text('720P'), findsOneWidget, reason: '仅子菜单项');
     expect(_focusedTexts(), contains('720P'), reason: '焦点应跟随原档位归位');
 
     // 新档位可达且可确认：上移到 1080P 按确认生效并关菜单。
@@ -385,9 +394,24 @@ void main() {
     );
     _expectFocusNear(tester, next, '菜单键落下一集');
 
-    // 中央链与右侧弹幕链端（无弹幕站源调参钮禁用，右停住）。
+    // 中央链与右侧弹幕链：红果支持弹幕，调参钮可用，
+    // 弹右 1 键落调参、调参右端停住、左逐格回下一集。
     await _walk(tester, [_r], 1, find.text('弹'), '下一集→弹');
-    await _walk(tester, [_r], 1, find.text('弹'), '弹右端停住（调参禁用）');
+    await _walk(
+      tester,
+      [_r],
+      1,
+      find.byIcon(Icons.tune_rounded),
+      '弹→弹幕调参',
+    );
+    await _walk(
+      tester,
+      [_r],
+      1,
+      find.byIcon(Icons.tune_rounded),
+      '调参右端停住',
+    );
+    await _walk(tester, [_l], 1, find.text('弹'), '调参→弹');
     await _walk(tester, [_l], 1, next, '弹→下一集');
     await _walk(tester, [_l, _l], 2, previous, '下一集→上一集');
     await _walk(tester, [_l], 1, previous, '上一集左端停住');

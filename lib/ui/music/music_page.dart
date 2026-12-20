@@ -36,7 +36,14 @@ class MusicPage extends StatefulWidget {
 class _MusicPageState extends State<MusicPage>
     with SingleTickerProviderStateMixin {
   late final MusicStore _music = MusicStore(widget.store);
-  late final TabController _tabs = TabController(length: 3, vsync: this);
+  // 遥控形态切签动画归零（见 didChangeDependencies）：
+  // TabBarView warp 300ms 期间不更新 children，ExcludeFocus
+  // 是旧值，段表下键串到旧签内容、新签反被排除（焦点切签
+  // 后下键没进内容实证）。形态决定动画时长，控制器随形态
+  // 在 didChangeDependencies 建/重建，手机/PC 保留滑动动画。
+  TabController? _tabsOrNull;
+  bool? _tabsRemote;
+  TabController get _tabs => _tabsOrNull!;
   final _keyword = TextEditingController();
   // 三 tab 首落点与删项还焦（296 P1）：此前音乐三页零初始
   // 焦点、删歌单/音源焦点掉 scope 或位置复用到下一项删除钮。
@@ -73,7 +80,6 @@ class _MusicPageState extends State<MusicPage>
   @override
   void initState() {
     super.initState();
-    _tabs.addListener(_onTabChanged);
     unawaited(_music.load());
   }
 
@@ -81,12 +87,28 @@ class _MusicPageState extends State<MusicPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _player.bind(_repository, _music);
+    final remote = _remote;
+    if (_tabsOrNull == null || _tabsRemote != remote) {
+      final old = _tabsOrNull;
+      final index = old?.index ?? 0;
+      old?.removeListener(_onTabChanged);
+      old?.dispose();
+      _tabsOrNull = TabController(
+        length: 3,
+        vsync: this,
+        initialIndex: index,
+        animationDuration: remote ? Duration.zero : kTabScrollDuration,
+      );
+      _tabsRemote = remote;
+      _lastTab = index;
+      _tabs.addListener(_onTabChanged);
+    }
   }
 
   @override
   void dispose() {
-    _tabs.removeListener(_onTabChanged);
-    _tabs.dispose();
+    _tabsOrNull?.removeListener(_onTabChanged);
+    _tabsOrNull?.dispose();
     _keyword.dispose();
     _searchFieldFocus.dispose();
     _favoritesFocus.dispose();

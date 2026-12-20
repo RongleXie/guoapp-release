@@ -97,6 +97,13 @@ class _RankingsPageState extends State<RankingsPage> {
   bool _pageHadFocus = false;
   FocusNode? _lastFocusNode;
 
+  /// pad 首键停靠节点（同日历页口径）：pad 进页不
+  /// autofocus 控件，焦点停 scope 时首键走几何遍历落
+  /// 返回钮、段表收不到键；wrapper 节点 autofocus 停靠
+  /// （无环不可见），首键落选中组/榜胶囊，无胶囊落
+  /// 返回钮。TV 有返回钮/重试钮 autofocus，不停靠。
+  final _entryFocus = FocusNode(debugLabel: 'rank|entry');
+
   bool get _remote {
     final form = AppScope.formFactorOf(context);
     return form == FormFactor.television || form == FormFactor.pad;
@@ -104,6 +111,8 @@ class _RankingsPageState extends State<RankingsPage> {
 
   void _focusChanged() {
     final primary = FocusManager.instance.primaryFocus;
+    // 停靠节点不算页面落点（悬空自救落回它会键死）。
+    if (primary == _entryFocus) return;
     final nodeContext = primary?.context;
     if (primary == null || primary is FocusScopeNode || nodeContext == null) {
       return;
@@ -183,6 +192,7 @@ class _RankingsPageState extends State<RankingsPage> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_focusChanged);
+    _entryFocus.dispose();
     _pool.dispose();
     widget.store.removeListener(_storeChanged);
     _generation++;
@@ -686,7 +696,8 @@ class _RankingsPageState extends State<RankingsPage> {
   }
 
   /// TV/pad 显式段表方向键（见 _pool 注释）。手机/PC 不接；
-  /// 弹窗/详情盖住时让位；焦点悬空时第一下落返回钮入口。
+  /// 弹窗/详情盖住时让位；焦点悬空/停靠时第一下落选中
+  /// 组/榜胶囊（与日历 pad 同口径），无胶囊落返回钮。
   KeyEventResult _onRemoteKey(KeyEvent event) {
     if (event is KeyUpEvent || !_remote) return KeyEventResult.ignored;
     final direction = arrowDirectionOf(event);
@@ -697,8 +708,10 @@ class _RankingsPageState extends State<RankingsPage> {
     final current = zoneCurrentNode((node) => _pool.keyOf(node) != null);
     if (current == null) {
       final primary = FocusManager.instance.primaryFocus;
-      if (primary == null || primary is FocusScopeNode) {
-        _go('rank|back', null);
+      if (primary == null ||
+          primary is FocusScopeNode ||
+          primary == _entryFocus) {
+        _go(_belowHeaderKey ?? 'rank|back', null);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -772,12 +785,17 @@ class _RankingsPageState extends State<RankingsPage> {
     return KeyEventResult.handled;
   }
 
-  Widget _remoteWrap(Widget child) => Focus(
-    canRequestFocus: false,
-    skipTraversal: true,
-    onKeyEvent: (_, event) => _onRemoteKey(event),
-    child: child,
-  );
+  Widget _remoteWrap(Widget child) {
+    final pad = AppScope.formFactorOf(context) == FormFactor.pad;
+    return Focus(
+      focusNode: _entryFocus,
+      canRequestFocus: pad,
+      autofocus: pad,
+      skipTraversal: true,
+      onKeyEvent: (_, event) => _onRemoteKey(event),
+      child: child,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

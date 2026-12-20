@@ -102,6 +102,14 @@ class _SearchPageState extends State<SearchPage> {
   final _aggExpanded = <String>{};
   bool _aggExpandInit = false;
 
+  /// 提交后等结果到达落正文入口（网格首格/组头/状态钮）：
+  /// 结果异步到达时 autofocus 不抢已有键盘焦点，不登记
+  /// 就会停在确定键上进不了正文。模式胶囊切模式提交不
+  /// 登记，焦点留胶囊可切回；等待期改词/移回模式/输入框
+  /// 取消登记，不抢焦。
+  bool _pendingBodyFocus = false;
+  bool _pendingBodyFocusScheduled = false;
+
   /// pad 聚合网格列数/条目数（builder 写入，段表判定用）。
   int _aggGridColumns = 1;
   int _aggGridCount = 0;
@@ -230,37 +238,95 @@ class _SearchPageState extends State<SearchPage> {
     super.dispose();
   }
 
+  /// 删除/清空正聚焦控件后的显式还焦：被删节点仍是
+  /// primaryFocus（只是已脱离焦点树），rescueZoneFocus
+  /// 只救掉回 scope 的悬空、会误判焦点还在而放行，焦点
+  /// 就停在已消失的删除钮上。故这里认脱离/被删键/scope
+  /// 三种悬空，下一帧落目标；用户已自行移到别的真实
+  /// 节点则不抢。
+  void _refocusAfterRemoval(
+    FocusNode target, {
+    Set<String> removed = const {},
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || pageRouteCovered(context)) return;
+      final primary = FocusManager.instance.primaryFocus;
+      final key = _pool.keyOf(primary);
+      final stranded =
+          primary == null ||
+          primary is FocusScopeNode ||
+          !focusNodeAttached(primary) ||
+          (key != null && removed.contains(key));
+      if (!stranded) return;
+      if (focusNodeAttached(target) && target.canRequestFocus) {
+        target.requestFocus();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   void _forget(String query, [int? index]) {
     unawaited(HapticFeedback.selectionClick());
+    // 删的正是聚焦行：不等落盘完成，按预测剩余列表立即
+    // 还焦（同下标词节点删后自动改绑下一词，末词落上一
+    // 词，无剩余落热搜首词/输入框）。落盘慢/写链排队时
+    // 焦点不悬在将删行上；落盘后下面的还焦再兜一遍，
+    // 焦点已在目标词上时不抢。焦点在别处（触摸点删）
+    // 不动焦点。
+    if (index != null && _isRemote(context)) {
+      final primaryKey = _pool.keyOf(FocusManager.instance.primaryFocus);
+      if (primaryKey == 'recent|$index' ||
+          primaryKey == 'recentDel|$index') {
+        final remaining = [
+          for (final entry in widget.store.recentSearches)
+            if (entry != query) entry,
+        ];
+        final target = remaining.isNotEmpty
+            ? 'recent|${index.clamp(0, remaining.length - 1)}'
+            : _hotWords.isNotEmpty
+            ? 'hot|0'
+            : null;
+        _refocusAfterRemoval(
+          target == null ? _focus : _pool.node(target),
+          removed: {'recent|$index', 'recentDel|$index'},
+        );
+      }
+    }
     unawaited(
       widget.store.forgetSearch(query).then((_) {
         if (!mounted || index == null || !_isRemote(context)) return;
-        // 删除正聚焦的最近词：落同下标下一词/上一词/清空/
-        // 热搜首词，不悬空到 scope。
+        // 删除正聚焦的最近词：落同下标下一词（末词删后
+        // 落上一词）/热搜首词/输入框，不悬空。
         final recent = widget.store.recentSearches;
         final target = recent.isNotEmpty
             ? 'recent|${index.clamp(0, recent.length - 1)}'
             : _hotWords.isNotEmpty
             ? 'hot|0'
             : null;
-        rescueZoneFocus(
-          context,
-          pageHadFocus: _pageHadFocus,
-          target: () => target == null ? _focus : _pool.node(target),
+        _refocusAfterRemoval(
+          target == null ? _focus : _pool.node(target),
+          removed: {'recent|$index', 'recentDel|$index'},
         );
       }).catchError((Object _) {}),
     );
   }
 
   void _clearRecent() {
+    // 同 _forget：清空钮正聚焦时不等落盘立即落热搜首词/
+    // 输入框，落盘后还焦兜底。
+    if (_isRemote(context) &&
+        _pool.keyOf(FocusManager.instance.primaryFocus) == 'clear') {
+      _refocusAfterRemoval(
+        _hotWords.isNotEmpty ? _pool.node('hot|0') : _focus,
+        removed: const {'clear'},
+      );
+    }
     unawaited(
       widget.store.clearRecentSearches().then((_) {
         if (!mounted || !_isRemote(context)) return;
-        rescueZoneFocus(
-          context,
-          pageHadFocus: _pageHadFocus,
-          target: () =>
-              _hotWords.isNotEmpty ? _pool.node('hot|0') : _focus,
+        _refocusAfterRemoval(
+          _hotWords.isNotEmpty ? _pool.node('hot|0') : _focus,
+          removed: const {'clear'},
         );
       }).catchError((Object _) {}),
     );
@@ -269,6 +335,11 @@ class _SearchPageState extends State<SearchPage> {
   void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
+    // 键盘确定/联想/最近/热搜/重试/带词进来提交：结果
+    // 到达落正文入口；模式胶囊切模式提交留焦胶囊。
+    final primaryKey = _pool.keyOf(FocusManager.instance.primaryFocus);
+    _pendingBodyFocus =
+        _isRemote(context) && !(primaryKey?.startsWith('mode|') ?? false);
     _controller.text = query;
     _focus.unfocus();
     _debounce?.cancel();
@@ -310,6 +381,8 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _changed(String text) {
+    // 等待结果期间改词：取消提交落焦，焦点留键盘/输入框。
+    _pendingBodyFocus = false;
     _debounce?.cancel();
     final query = text.trim();
     final generation = ++_suggestion;
@@ -398,15 +471,12 @@ class _SearchPageState extends State<SearchPage> {
     return 'grid';
   }
 
-  void _goKey(String? key, FocusNode? current) {
-    if (key == null) return;
-    if (key == 'grid') {
-      _gridFocusHandle.focusIndex(0);
-      return;
-    }
+  bool _goKey(String? key, FocusNode? current) {
+    if (key == null) return false;
+    if (key == 'grid') return _gridFocusHandle.focusIndex(0);
     if (key == 'field') {
       revealFocus(_focus);
-      return;
+      return true;
     }
     // 懒列表目标先滚向估算位置再重试落焦。
     final parts = key.split('|');
@@ -429,11 +499,45 @@ class _SearchPageState extends State<SearchPage> {
       case 'aggRow' || 'aggFollow' || 'aggHeader':
         scroll = () => _jump(_aggScroll, index * 76);
     }
-    zoneFocus(
+    return zoneFocus(
       _pool.node(key),
       scrollIntoView: scroll,
       fallback: current == null ? null : () => revealFocus(current),
     );
+  }
+
+  /// 提交落焦兑现：正文入口就绪（结果/组/空态状态钮）
+  /// 后下一帧落焦；等待期焦点已移回模式胶囊/输入框或
+  /// 改了词则取消，不抢。入口未就绪（加载中）继续等
+  /// 下一次 build。
+  void _schedulePendingBodyFocus() {
+    if (!_pendingBodyFocus || _pendingBodyFocusScheduled) return;
+    if (_controller.text.trim() != _submitted) {
+      _pendingBodyFocus = false;
+      return;
+    }
+    final entry = _bodyEntryKey;
+    if (entry == null) return;
+    _pendingBodyFocusScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingBodyFocusScheduled = false;
+      if (!mounted || !_pendingBodyFocus || pageRouteCovered(context)) {
+        return;
+      }
+      final primary = FocusManager.instance.primaryFocus;
+      final primaryKey = _pool.keyOf(primary);
+      if (primary == _focus ||
+          (primaryKey?.startsWith('mode|') ?? false) ||
+          _controller.text.trim() != _submitted) {
+        _pendingBodyFocus = false;
+        return;
+      }
+      final ready = _bodyEntryKey;
+      if (ready == null) return;
+      _pendingBodyFocus = false;
+      _goKey(ready, null);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _jump(ScrollController controller, double offset) {
@@ -681,6 +785,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   Widget build(BuildContext context) {
     if (_isRemote(context)) {
+      _schedulePendingBodyFocus();
       rescueZoneFocus(
         context,
         pageHadFocus: _pageHadFocus,
@@ -1327,6 +1432,10 @@ class _SearchPageState extends State<SearchPage> {
             radius: 12,
             child: ListTile(
               focusNode: _pool.node('hot|$index'),
+              // 空态热搜首词是落点（状态钮 autofocus 只在
+              // 无热搜时开，见空态注释）；最近区热搜不抢
+              // 键盘入口焦。已有焦点时 autofocus 不抢。
+              autofocus: !inList && index == 0,
               leading: const Icon(Icons.trending_up_rounded),
               title: Text(word, maxLines: 1, overflow: TextOverflow.ellipsis),
               onTap: () => _submit(word),

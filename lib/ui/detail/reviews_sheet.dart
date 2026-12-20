@@ -79,9 +79,18 @@ class _ReviewsSheetState extends State<ReviewsSheet> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  bool _started = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 首载不能放 initState：_loadFirst 同步读 _remote
+    // （AppScope/MediaQuery 依赖），initState 里 dependOn
+    // 抛断言且加载根本不启动（转圈常驻、首焦停关闭钮）。
+    // didChangeDependencies 依赖变化会重入，守卫只首载一次，
+    // 形态变化靠 build 重建、重试走重试钮。
+    if (_started) return;
+    _started = true;
     unawaited(_loadFirst());
   }
 

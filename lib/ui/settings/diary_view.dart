@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../app_language.dart';
 import '../../diagnostics_report.dart';
 import '../../diary_service.dart';
+import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/group_card.dart';
@@ -75,6 +76,8 @@ class _DiaryViewState extends State<DiaryView> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final form = AppScope.formFactorOf(context);
+    final remote = form == FormFactor.television || form == FormFactor.pad;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -131,21 +134,28 @@ class _DiaryViewState extends State<DiaryView> {
                           : BorderSide.none,
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: SelectionArea(
-                      child: ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.all(12),
-                        itemCount: entries.length,
-                        itemBuilder: (context, index) => Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            entries[index],
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                              color: _failure.hasMatch(entries[index])
-                                  ? colors.error
-                                  : colors.onSurfaceVariant,
+                    // 遥控形态排除选字区焦点：SelectionArea 自带
+                    // SelectableRegion 节点与 diary-log 同 rect，
+                    // 方向键会落到它身上并被选字逻辑吃掉，日志
+                    // 滚不了也出不去。手机/PC 保留划选复制。
+                    child: ExcludeFocus(
+                      excluding: remote,
+                      child: SelectionArea(
+                        child: ListView.builder(
+                          controller: _scroll,
+                          padding: const EdgeInsets.all(12),
+                          itemCount: entries.length,
+                          itemBuilder: (context, index) => Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              entries[index],
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                                color: _failure.hasMatch(entries[index])
+                                    ? colors.error
+                                    : colors.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ),

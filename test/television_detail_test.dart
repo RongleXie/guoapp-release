@@ -27,6 +27,7 @@ Drama _drama(String key, {String? title}) => Drama(
   score: '8.5',
   views: '700849',
   onlineDate: '2024-01-01',
+  vip: false,
   episodes: 80,
   tags: const ['甜宠', '逆袭', '都市', '爽剧', '豪门', '复仇'],
 );
@@ -539,11 +540,10 @@ void main() {
     expect(find.text('选集 · 全80集'), findsOneWidget, reason: '第一段不退出');
     expect(harness.state.debugFocusId, 'bottom:play');
 
-    await _key(tester, LogicalKeyboardKey.arrowUp);
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    // 网格左右线性逐集：展示首集左键才回左栏（续播集左移
+    // 只是逐集往前，不踢左栏）。
+    harness.state.focusEpisode(0);
+    await _pump(tester);
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     expect(harness.state.debugZone, 'left');
     await harness.navigatorKey.currentState!.maybePop();
@@ -552,6 +552,11 @@ void main() {
     await harness.navigatorKey.currentState!.maybePop();
     await _pump(tester);
     expect(find.text('打开详情'), findsOneWidget, reason: '第二段退出');
+    // 等退出动画结束旧路由真正卸载再重开：夹具两次 push
+    // 共用同一 GlobalKey（生产每页 DetailPage 各自建 key，
+    // 快速返回重开是两个不同 key），动画中重推会同 key
+    // 双挂断言，与实现无关。
+    await tester.pump(const Duration(milliseconds: 500));
 
     // 顶栏返回钮 OK 直接退出，不先回播放钮。
     await tester.tap(find.text('打开详情'));
@@ -620,7 +625,14 @@ void main() {
     expect(harness.state.debugCellIndex, 34, reason: '倒序仍落续播集');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     expect(harness.state.debugCellIndex, 35, reason: '展示左移=集号+1');
+    // 区间展示首集（第 50 集）左键线性跨区间到第 51 集，
+    // 不踢左栏；全表展示首集是第 80 集，其左键才回左栏。
     harness.state.focusEpisode(49);
+    await _pump(tester);
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    expect(harness.state.debugZone, 'grid', reason: '区间首集左跨区间');
+    expect(harness.state.debugCellIndex, 50);
+    harness.state.focusEpisode(79);
     await _pump(tester);
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     expect(harness.state.debugZone, 'left', reason: '展示首集左回左栏');

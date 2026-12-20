@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
+import 'support/source_fixture.dart';
 
 /// 搜索/排行榜/新剧日历 TV 显式段表逐边用例：真实页面、
 /// 六键（方向+空格/回车=OK+ESC 返回），断言每下按键的
@@ -57,6 +58,16 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// 删除/清空最近词的落盘写链在 harness 里要真实异步才
+/// 落（假时钟 pump 不推进），先 runAsync 放行写链再
+/// settle 重建，否则词还没删、断言测的是未删状态。
+Future<void> _flushStoreWrites(WidgetTester tester) async {
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 300)),
+  );
+  await _settle(tester);
+}
+
 Future<void> _key(
   WidgetTester tester,
   LogicalKeyboardKey key, {
@@ -71,6 +82,14 @@ Future<void> _key(
 }
 
 String? get _label => FocusManager.instance.primaryFocus?.debugLabel;
+
+/// 同一用例内换场景：先卸载旧页再挂新页。直接 pumpWidget
+/// 同类型页面会复用 State（旧榜单/旧失败态/旧焦点都在），
+/// 测到的不是新场景。
+Future<void> _unmount(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump();
+}
 
 void _expectLabel(String? label, String reason) =>
     expect(_label, label, reason: reason);
@@ -379,6 +398,7 @@ void main() {
     // 空榜/坏榜：状态钮可达、上键回选中榜胶囊。
     final repository2 = _RankingRepository()
       ..boardList = [_board('all', '全部', '空榜'), _board('all', '全部', '坏榜')];
+    await _unmount(tester);
     await tester.pumpWidget(
       _app(repository2, store, RankingsPage(store: store)),
     );
@@ -397,7 +417,7 @@ void main() {
     expect(tester.takeException(), isNull);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
-  testWidgets('排行榜 pad 首键落入口，无榜空态有落点', (tester) async {
+  testWidgets('排行榜 pad 首键落选中组胶囊，无榜空态有落点', (tester) async {
     _tv(tester);
     final store = await openStore();
     await tester.pumpWidget(
@@ -410,8 +430,9 @@ void main() {
     );
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('rank|back', 'pad 焦点悬空第一下落返回钮');
+    _expectLabel('rank|group|0', 'pad 首键落选中组胶囊（与日历段胶囊同口径）');
 
+    await _unmount(tester);
     await tester.pumpWidget(
       _app(
         _RankingRepository(),
@@ -499,6 +520,7 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('cal|retry', '顶栏下回重试钮');
 
+    await _unmount(tester);
     await tester.pumpWidget(
       _app(
         _CalendarRepository(),
@@ -538,20 +560,29 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowRight);
     _expectLabel('clear', '键盘右边缘进正文入口（清空钮）');
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('mode|1', '正文上回模式选中胶囊（本站）');
-    await _key(tester, LogicalKeyboardKey.arrowUp);
-    expect(_label, isNull, reason: '模式上到输入框');
+    if (allSourcesEnabled) {
+      _expectLabel('mode|1', '正文上回模式选中胶囊（本站）');
+      await _key(tester, LogicalKeyboardKey.arrowUp);
+    }
+    // ONLY_HONGGUO 单站源无聚合、模式胶囊不渲染，正文上
+    // 直接回输入框。
+    expect(_label, isNull, reason: '正文/模式上到输入框');
     expect(
       FocusManager.instance.primaryFocus,
       isNot(isA<FocusScopeNode>()),
       reason: '输入框有真实焦点',
     );
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('mode|1', '输入框下回模式选中');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('mode|0', '模式左移聚合');
-    await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('key|5', '模式左边缘回键盘记忆格');
+    if (allSourcesEnabled) {
+      _expectLabel('mode|1', '输入框下回模式选中');
+      await _key(tester, LogicalKeyboardKey.arrowLeft);
+      _expectLabel('mode|0', '模式左移聚合');
+      await _key(tester, LogicalKeyboardKey.arrowLeft);
+    } else {
+      _expectLabel('clear', '输入框下回正文入口（清空钮）');
+      await _key(tester, LogicalKeyboardKey.arrowLeft);
+    }
+    _expectLabel('key|5', '模式/正文左边缘回键盘记忆格');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('key|11', '键盘下移同列');
     await _key(tester, LogicalKeyboardKey.arrowLeft, times: 5);
@@ -570,7 +601,7 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('recentDel|1', '删除钮同列下移');
     await _key(tester, LogicalKeyboardKey.space);
-    await _settle(tester);
+    await _flushStoreWrites(tester);
     _expectLabel('recent|0', '删除正聚焦词后落同下标词，不悬空');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('hot|0', '最近末词下到热搜首词');
@@ -581,7 +612,7 @@ void main() {
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('clear', '最近首词上回清空');
     await _key(tester, LogicalKeyboardKey.space);
-    await _settle(tester);
+    await _flushStoreWrites(tester);
     _expectLabel('hot|0', '清空后落热搜首词');
     expect(tester.takeException(), isNull);
   }, timeout: const Timeout(Duration(seconds: 90)));
@@ -626,7 +657,11 @@ void main() {
     expect(find.textContaining('搜到第0部'), findsWidgets);
     expect(_label, startsWith('grid-tile-'), reason: '结果首格落点');
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('mode|1', '网格首行上回模式选中胶囊');
+    if (allSourcesEnabled) {
+      _expectLabel('mode|1', '网格首行上回模式选中胶囊');
+    } else {
+      expect(_label, isNull, reason: '无模式胶囊时网格首行上回输入框');
+    }
     await _key(tester, LogicalKeyboardKey.arrowDown);
     expect(_label, startsWith('grid-tile-'), reason: '模式下回网格首格');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
@@ -652,18 +687,28 @@ void main() {
     );
     await _settle(tester);
     expect(find.text('没有找到「不存在」'), findsOneWidget);
-    await _key(tester, LogicalKeyboardKey.arrowRight, times: 6);
+    // 带词进来落点在正文（重试钮/热搜首词）；左回键盘
+    // 记忆格，再右边缘进空态重试钮。
+    await _key(tester, LogicalKeyboardKey.arrowLeft);
+    _expectLabel('key|5', '空态左回键盘记忆格');
+    await _key(tester, LogicalKeyboardKey.arrowRight);
     _expectLabel('status', '键盘右边缘进空态重试钮');
     await _key(tester, LogicalKeyboardKey.arrowDown);
     _expectLabel('hot|0', '重试下到热搜首词');
     await _key(tester, LogicalKeyboardKey.arrowUp);
     _expectLabel('status', '热搜上回重试钮');
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    _expectLabel('mode|1', '重试上回模式选中胶囊');
+    if (allSourcesEnabled) {
+      _expectLabel('mode|1', '重试上回模式选中胶囊');
+    } else {
+      expect(_label, isNull, reason: '无模式胶囊时重试上回输入框');
+    }
     expect(tester.takeException(), isNull);
   }, timeout: const Timeout(Duration(seconds: 90)));
 
   testWidgets('聚合 TV 组头展开收起与行列，pad 左栏网格', (tester) async {
+    // ONLY_HONGGUO 单站源无聚合搜索，本用例不适用。
+    if (!allSourcesEnabled) return;
     _tv(tester);
     final store = await openStore({'transformed': true, 'configLoaded': true});
     await tester.runAsync(() => store.setSearchAggregate(true));
@@ -679,14 +724,15 @@ void main() {
     );
     await _settle(tester);
     _expectLabel('aggHeader|0', '聚合首组组头落点');
+    // 扁平条目下标：组头占 0，首个版本行是 1。
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggRow|0', '组头下到首个版本行');
+    _expectLabel('aggRow|1', '组头下到首个版本行');
     await _key(tester, LogicalKeyboardKey.arrowRight);
-    _expectLabel('aggFollow|0', '版本行右进追剧钮');
+    _expectLabel('aggFollow|1', '版本行右进追剧钮');
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggFollow|1', '追剧钮同列下移');
+    _expectLabel('aggFollow|2', '追剧钮同列下移');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
-    _expectLabel('aggRow|1', '追剧钮左回行');
+    _expectLabel('aggRow|2', '追剧钮左回行');
     await _key(tester, LogicalKeyboardKey.arrowUp, times: 2);
     _expectLabel('aggHeader|0', '版本行上回组头');
     await _key(tester, LogicalKeyboardKey.space);
@@ -697,12 +743,13 @@ void main() {
     await _key(tester, LogicalKeyboardKey.enter);
     await _settle(tester);
     await _key(tester, LogicalKeyboardKey.arrowDown);
-    _expectLabel('aggRow|0', '展开后下到版本行');
+    _expectLabel('aggRow|1', '展开后下到首个版本行');
     await _key(tester, LogicalKeyboardKey.arrowLeft);
     _expectLabel('key|5', '聚合行左回键盘记忆格');
 
     // pad 聚合：左站源栏 ↔ 右网格，卡下追剧钮再下同列。
     final repository2 = _SearchRepository()..boardList = const [_hotBoard];
+    await _unmount(tester);
     await tester.pumpWidget(
       _app(
         repository2,

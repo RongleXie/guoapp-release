@@ -96,9 +96,18 @@ class _CastDevicesState extends State<_CastDevices> {
     return form == FormFactor.television || form == FormFactor.pad;
   }
 
+  bool _started = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 首搜不能放 initState：_search 同步经 _land 读 _remote
+    // （AppScope/MediaQuery 依赖），initState 里 dependOn
+    // 抛断言且搜索根本不启动（设备表永远搜不到）。
+    // didChangeDependencies 依赖变化会重入，守卫只首搜一次，
+    // 重新搜索走刷新钮。
+    if (_started) return;
+    _started = true;
     unawaited(_search());
   }
 
