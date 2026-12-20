@@ -42,7 +42,7 @@ struct OhosSurfaceComponent {
   build() {
     XComponent({
       id: `guoapp_surface_${this.viewId}`,
-      type: XComponentType.SURFACE,
+      type: XComponentType.TEXTURE,
       controller: this.controller,
     })
       .onLoad(() => {
