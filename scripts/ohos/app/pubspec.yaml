@@ -30,6 +30,7 @@ dependencies:
   lpinyin: ^2.0.3
   google_mlkit_translation: 0.15.1
   flutter_secure_storage: 10.3.4
+  desktop_drop: ^0.8.4
   file_picker:
     path: file_picker
   ffmpeg_kit_flutter_new_min_gpl:

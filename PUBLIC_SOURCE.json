@@ -3,7 +3,7 @@
   "upstream": "jiaguoliang2022/guoapp",
   "private": {
     "branch": "feat/ohos-poc",
-    "commit": "b27e0a213698c5d9abe7a24884a558d52cc8020d",
+    "commit": "f06f29ee313ea1f2589810af937ca8585c4546cd",
     "patch": null,
     "repository": "RongleXie/guoapp"
   },
