@@ -51,6 +51,39 @@ def version_from(text):
     return value
 
 
+def changelog(text, version):
+    """Return the changelog section for one exact application version."""
+    if isinstance(text, bytes):
+        text = text.decode('utf-8')
+    if not isinstance(text, str):
+        text = str(text)
+    sections = re.split(r'^##[ \t]+(.+?)\s*$', text, flags=re.MULTILINE)
+    for title, body in zip(sections[1::2], sections[2::2]):
+        if title.strip() == version and body.strip():
+            return body.strip()
+    return f'本版本未提供独立更新日志，主要变更为同步上游 {version}。'
+
+
+def release_notes(info, meta, changes, run_id):
+    return (
+        f'## 更新内容\n\n{changes.strip()}\n\n'
+        '## 平台与验证\n\n'
+        '- Android 手机与 Android TV、Windows、iOS、macOS、Linux 和 HarmonyOS ARM64 统一归档。\n'
+        '- 本轮公开验证已通过 Dart analyze、Go 测试与 vet、Flutter 测试分片、各平台构建、Android 冒烟、HarmonyOS HAP 构建和资产摘要校验。\n'
+        '- HarmonyOS 包为 ARM64 Release HAP，当前未签名，ohos-inventory.json 和 SHA256SUMS 随包提供。\n\n'
+        '## 构建追溯\n\n'
+        f'- 上游提交：{info["upstream"]}\n'
+        f'- 私有源码提交：{info["private_sha"]}\n'
+        f'- 公开构建提交：{info["sha"]}\n'
+        f'- Android 证书 SHA-256：{meta["android_cert"]}\n'
+        f'- GitHub Actions 构建记录：https://github.com/{PUBLIC}/actions/runs/{run_id}\n\n'
+        '## 安装与签名限制\n\n'
+        '- Android 使用临时测试签名，不能覆盖其他证书签名的安装。\n'
+        '- iOS IPA 与 HarmonyOS HAP 未签名，需要使用对应平台的签名或侧载流程。\n'
+        '- 下载需要私有库权限，AltStore 客户端还需支持访问私有附件。'
+    )
+
+
 def context(env):
     sha = env.get('REUSED_PUBLIC_SHA') or env.get('GITHUB_SHA', '')
     reused = bool(env.get('REUSED_PUBLIC_SHA'))
@@ -66,8 +99,11 @@ def context(env):
             fail('Reused public commit is not available in the checkout')
     elif git('rev-parse', 'HEAD') != sha:
         fail('Expected the public main workflow at its event commit')
-    version = version_from(git('show', 'HEAD:pubspec.yaml'))
-    source = json.loads(git('show', 'HEAD:PUBLIC_SOURCE.json'))
+    # Use the verified public SHA in both normal and reuse modes. In reuse
+    # mode the checkout can be the current workflow commit, while sha points
+    # to the candidate whose Artifact is being published.
+    version = version_from(git('show', sha + ':pubspec.yaml'))
+    source = json.loads(git('show', sha + ':PUBLIC_SOURCE.json'))
     if (source.get('upstream') != UPSTREAM or source.get('version') != version
             or not re.fullmatch(SHA, str(source.get('commit', '')))):
         fail('Public snapshot provenance differs from the app version')
@@ -311,13 +347,11 @@ def publish(info, directory):
             or data['apps'][0]['versions'][0]['downloadURL'] != prefix + quote(ipa, safe='')
             or data['apps'][0]['versions'][0]['sha256'] != digests[ipa]):
         fail('AltStore does not point to the verified private release')
-    notes = (f'糖果 {info["version"]}，全部客户端与鸿蒙包统一归档。\n\n'
-             f'上游 `{info["upstream"]}`\n\n私有源 `{info["private_sha"]}`\n\n'
-             f'公开构建 `{info["sha"]}`\n\n'
-             f'Android 证书 SHA-256 `{meta["android_cert"]}`\n\n'
-             f'构建记录 https://github.com/{PUBLIC}/actions/runs/{os.environ["GITHUB_RUN_ID"]}\n\n'
-             'Android 使用临时测试签名，不能覆盖其他证书签名的安装。iOS IPA 与鸿蒙 HAP 未签名。'
-             '下载需要私有库权限，AltStore 客户端还需支持访问私有附件。')
+    # In reuse mode HEAD is the current workflow checkout, while info['sha']
+    # is the verified public candidate. Read the changelog from that exact
+    # candidate so a later workflow change cannot alter an old release note.
+    changes = changelog(git('show', info['sha'] + ':CHANGELOG.md'), info['version'])
+    notes = release_notes(info, meta, changes, os.environ['GITHUB_RUN_ID'])
     files = [str(directory / name) for name in sorted(digests)]
     subprocess.run(['gh', 'release', 'create', info['tag'], '--repo', PRIVATE, '--draft',
                     '--target', info['private_sha'], '--title', f'糖果 {info["version"]} 私有版',
