@@ -89,6 +89,16 @@ class AppearanceSettings extends StatelessWidget {
               onTap: () => _editTmdbKey(context),
             ),
             const Divider(indent: 64, endIndent: 16),
+            // 全形态（含 TV）都显示：发现页横幅在 TV 首页同样
+            // 生效，开关必须遥控可达，不能只进搜索索引。
+            SwitchTile(
+              title: tr('发现页显示横幅卡片'),
+              subtitle: tr('关闭后发现页顶部不显示推荐横幅与继续观看大卡片，海报直接排列表'),
+              value: store.exploreBanner,
+              onChanged: (value) =>
+                  saveSetting(context, () => store.setExploreBanner(value)),
+            ),
+            const Divider(indent: 64, endIndent: 16),
             if (!AppScope.of(context).television) ...[
               SwitchTile(
                 title: tr('在主页导航显示历史'),
@@ -163,6 +173,21 @@ class AppearanceSettings extends StatelessWidget {
         ),
         GroupCard(
           children: [
+            // PC A 方案保险开关：仅窗口形态显示（新版照 TV
+            // 与旧版都能切回）；手机/平板/电视不出现。
+            if (AppScope.formFactorOf(context) == FormFactor.window) ...[
+              SwitchTile(
+                icon: Icons.desktop_windows_rounded,
+                title: tr('旧 PC 形态'),
+                subtitle: tr(
+                  '开启后电脑端回到旧版宽侧栏界面，关闭恢复电视同款版式；切换后立即生效。此开关只保留一个版本',
+                ),
+                value: store.pcLegacyLayout,
+                onChanged: (value) =>
+                    saveSetting(context, () => store.setPcLegacyLayout(value)),
+              ),
+              const Divider(indent: 64, endIndent: 16),
+            ],
             SettingsTile(
               icon: Icons.devices_rounded,
               title: tr('界面模式'),
@@ -207,6 +232,7 @@ extension _TmdbKeyEdit on AppearanceSettings {
           child: FormTextField(
             controller: controller,
             autofocus: true,
+            ascii: true,
             onSubmitted: (value) => Navigator.pop(dialogContext, value),
             decoration: InputDecoration(
               hintText: tr('粘贴 TMDB API key 或读访问令牌'),
@@ -313,6 +339,9 @@ class _TvDetailBlurTileState extends State<_TvDetailBlurTile> {
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
+          // 焦点环外扩 3px，滑杆紧贴说明文字时环压字（豆包
+          // 二轮 P2）：留 10px 间距，环与文字不重叠。
+          const SizedBox(height: 10),
           FocusRing(
             radius: 12,
             child: SliderFocusEscape(

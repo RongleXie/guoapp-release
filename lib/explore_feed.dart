@@ -50,6 +50,10 @@ class ExploreFeed extends ChangeNotifier {
   CatalogCategory get tab => _tab;
   bool get recommending => _tab.id == recommendTab.id;
 
+  /// 当前站源声明的榜单（带分组）：首页热门剧按组+榜名
+  /// 选热播榜，tabs 只剩 id+名分不清全部/真人同名榜。
+  List<RankingBoard> get boards => _catalog?.boards ?? const [];
+
   Object _captureStoreSignature() {
     final currentSource = store.source;
     final banner = store.exploreBanner;

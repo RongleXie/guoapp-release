@@ -1,6 +1,5 @@
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
@@ -10,7 +9,13 @@ import '../v3/v3_tokens.dart';
 /// 选集正序/倒序的会话内共享状态：详情页、播放面板、TV 面板共用一份，
 /// 一处切换、其他已打开的选集列表同步；不落盘，重启回正序。
 ///
-/// 分组口径（长剧）：分组仍是绝对集号区间（1-20、21-40、41-45），
+/// TV 选集区间大小：TV 详情页与 TV 播放选集面板（及 TV 下载
+/// 选集）共用同一常量（糖葫芦详情/播放面板均为「第 1–50 集」）；
+/// 手机/PC 仍用 episodeGroupSize=20，不为对齐改动手机/PC。
+const tvEpisodeRangeSize = 50;
+
+/// 分组口径（长剧）：分组仍是绝对集号区间（手机/PC 1-20、21-40、
+/// 41-45；TV 传 size=tvEpisodeRangeSize 即 1-50、51-100…），
 /// 倒序只是把分组的展示顺序与组内集序同时翻转（41-45 组在前、
 /// 组内 45→41），集的绝对下标不变，当前集高亮/定位/点选映射都
 /// 以绝对下标为准，不会因倒序播错集。
@@ -26,60 +31,95 @@ class EpisodeOrder {
 }
 
 /// 第 [group] 组的绝对起始下标（group 为绝对组号，与展示顺序无关）。
-int episodeGroupStart(int group) => group * episodeGroupSize;
+int episodeGroupStart(int group, {int size = episodeGroupSize}) =>
+    group * size;
 
 /// 第 [group] 组的绝对结束下标（不含）。
-int episodeGroupEnd(int count, int group) =>
-    min(episodeGroupStart(group) + episodeGroupSize, count);
+int episodeGroupEnd(int count, int group, {int size = episodeGroupSize}) =>
+    min(episodeGroupStart(group, size: size) + size, count);
 
 /// 分组在展示顺序中的绝对组号序列：正序 0,1,2…，倒序末组在前。
-List<int> episodeGroupsInDisplayOrder(int count, bool reversed) {
-  final groups = [for (var group = 0; group < episodeGroupCount(count); group++) group];
+List<int> episodeGroupsInDisplayOrder(
+  int count,
+  bool reversed, {
+  int size = episodeGroupSize,
+}) {
+  final groups = [
+    for (var group = 0; group < episodeGroupCount(count, size: size); group++)
+      group,
+  ];
   return reversed ? groups.reversed.toList() : groups;
 }
 
 /// 绝对组号 [group] 在展示顺序中的位置（分页/胶囊下标）。
-int episodeGroupDisplayPosition(int count, int group, bool reversed) =>
-    reversed ? episodeGroupCount(count) - 1 - group : group;
+int episodeGroupDisplayPosition(
+  int count,
+  int group,
+  bool reversed, {
+  int size = episodeGroupSize,
+}) => reversed ? episodeGroupCount(count, size: size) - 1 - group : group;
 
 /// 展示位置 [position] 对应的绝对组号。
-int episodeGroupAtDisplayPosition(int count, int position, bool reversed) =>
-    reversed ? episodeGroupCount(count) - 1 - position : position;
+int episodeGroupAtDisplayPosition(
+  int count,
+  int position,
+  bool reversed, {
+  int size = episodeGroupSize,
+}) => reversed ? episodeGroupCount(count, size: size) - 1 - position : position;
 
 /// 组内展示偏移 [offset] 对应的绝对集下标。
-int episodeIndexAtOffset(int count, int group, int offset, bool reversed) {
-  final start = episodeGroupStart(group);
+int episodeIndexAtOffset(
+  int count,
+  int group,
+  int offset,
+  bool reversed, {
+  int size = episodeGroupSize,
+}) {
+  final start = episodeGroupStart(group, size: size);
   if (!reversed) return start + offset;
-  return episodeGroupEnd(count, group) - 1 - offset;
+  return episodeGroupEnd(count, group, size: size) - 1 - offset;
 }
 
 /// 绝对集下标 [index] 在其组内的展示偏移（定位当前集用）。
-int episodeOffsetOfIndex(int count, int index, bool reversed) {
-  final group = index ~/ episodeGroupSize;
+int episodeOffsetOfIndex(
+  int count,
+  int index,
+  bool reversed, {
+  int size = episodeGroupSize,
+}) {
+  final group = index ~/ size;
   return reversed
-      ? episodeGroupEnd(count, group) - 1 - index
-      : index - episodeGroupStart(group);
+      ? episodeGroupEnd(count, group, size: size) - 1 - index
+      : index - episodeGroupStart(group, size: size);
 }
 
 /// 某组按展示顺序排列的绝对集下标。
-List<int> episodeIndicesInGroup(int count, int group, bool reversed) => [
+List<int> episodeIndicesInGroup(
+  int count,
+  int group,
+  bool reversed, {
+  int size = episodeGroupSize,
+}) => [
   for (
     var offset = 0;
-    offset < episodeGroupEnd(count, group) - episodeGroupStart(group);
+    offset <
+        episodeGroupEnd(count, group, size: size) -
+            episodeGroupStart(group, size: size);
     offset++
   )
-    episodeIndexAtOffset(count, group, offset, reversed),
+    episodeIndexAtOffset(count, group, offset, reversed, size: size),
 ];
 
 /// 分组胶囊文案：倒序写成 45-41，与组内展示方向一致。
 String episodeGroupLabelOrdered(
   List<Episode> episodes,
   int group,
-  bool reversed,
-) {
-  if (!reversed) return episodeGroupLabel(episodes, group);
-  final start = episodeGroupStart(group);
-  final end = episodeGroupEnd(episodes.length, group) - 1;
+  bool reversed, {
+  int size = episodeGroupSize,
+}) {
+  if (!reversed) return episodeGroupLabel(episodes, group, size: size);
+  final start = episodeGroupStart(group, size: size);
+  final end = episodeGroupEnd(episodes.length, group, size: size) - 1;
   return '${episodes[end].number}-${episodes[start].number}';
 }
 

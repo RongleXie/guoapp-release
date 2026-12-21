@@ -16,6 +16,7 @@ Widget _app({
   required ValueChanged<int> onPick,
   bool selecting = false,
   Set<int> selected = const {},
+  int groupSize = episodeGroupSize,
 }) => MaterialApp(
   home: Scaffold(
     body: EpisodeGrid(
@@ -26,6 +27,7 @@ Widget _app({
       onSelectionChanged: () {},
       onPick: onPick,
       touch: true,
+      groupSize: groupSize,
     ),
   ),
 );
@@ -66,6 +68,61 @@ void main() {
     expect(episodeGroupLabelOrdered(episodes, 2, true), '45-41');
     expect(episodeGroupLabelOrdered(episodes, 2, false), '41-45');
     expect(episodeGroupLabelOrdered(episodes, 0, true), '20-1');
+  });
+
+  test('302 TV 区间 50 与手机 20 并存：size 参数互不影响', () {
+    expect(tvEpisodeRangeSize, 50);
+    expect(episodeGroupSize, 20, reason: '手机/PC 口径不动');
+    expect(episodeGroupCount(120), 6);
+    expect(episodeGroupCount(120, size: tvEpisodeRangeSize), 3);
+    final episodes = _episodes(120);
+    expect(
+      episodeGroupLabelOrdered(episodes, 1, false, size: tvEpisodeRangeSize),
+      '51-100',
+    );
+    expect(
+      episodeGroupLabelOrdered(episodes, 1, true, size: tvEpisodeRangeSize),
+      '100-51',
+    );
+    for (final reversed in [false, true]) {
+      for (var index = 0; index < 120; index++) {
+        final group = index ~/ tvEpisodeRangeSize;
+        final offset = episodeOffsetOfIndex(
+          120,
+          index,
+          reversed,
+          size: tvEpisodeRangeSize,
+        );
+        expect(
+          episodeIndexAtOffset(
+            120,
+            group,
+            offset,
+            reversed,
+            size: tvEpisodeRangeSize,
+          ),
+          index,
+          reason: 'index=$index reversed=$reversed',
+        );
+      }
+    }
+  });
+
+  testWidgets('302 TV 下载选集网格 50 一段（groupSize 传入）', (tester) async {
+    await tester.pumpWidget(
+      _app(
+        count: 120,
+        current: 60,
+        onPick: (_) {},
+        groupSize: tvEpisodeRangeSize,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1-50'), findsOneWidget);
+    expect(find.text('51-100'), findsOneWidget);
+    expect(find.text('101-120'), findsOneWidget);
+    expect(find.text('41-60'), findsNothing);
+    expect(find.text('61'), findsOneWidget, reason: '当前集组跟随');
   });
 
   testWidgets('超过 20 集显示 1-20/21-40 分组且只渲染当前组', (tester) async {

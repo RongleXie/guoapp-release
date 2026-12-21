@@ -376,10 +376,19 @@ class SettingsTile extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.enabled = true,
+    this.busy = false,
+    this.focusNode,
+    this.autofocus = false,
   });
   final String title;
   final String? subtitle;
   final IconData? icon;
+
+  /// 外部焦点节点（删项还焦落相邻行、空态落点用）；不传
+  /// 走 TileFocus 内部节点。传了改用 FocusRing 画白边，
+  /// 否则内部节点的焦点环跟不上外部落焦。
+  final FocusNode? focusNode;
+  final bool autofocus;
 
   /// 分类色只给设置行左侧图标；不传按标题稳定取色。
   final Color? iconColor;
@@ -387,6 +396,11 @@ class SettingsTile extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onTap;
   final bool enabled;
+
+  /// 忙碌轴（残留 P1）：与真禁用分开。busy 时置灰、拦动作，
+  /// 但保持可聚焦——此前 enabled:!busy 按 OK 后节点被禁用、
+  /// 焦点掉回 scope，忙碌结束也不还焦，遥控像失联。
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
@@ -397,10 +411,10 @@ class SettingsTile extends StatelessWidget {
     // value 封顶随实际行宽与系统字号缩放（TV/PC 宽行、大字号放宽，
     // 手机窄行保持 220）；行宽无界时按窄行处理。
     final textScaleFactor = MediaQuery.textScalerOf(context).scale(14) / 14;
-    return TileFocus(
-      builder: (focusNode) => LayoutBuilder(
+    Widget tile(FocusNode node) => LayoutBuilder(
         builder: (context, constraints) => ListTile(
-          focusNode: focusNode,
+          focusNode: node,
+          autofocus: autofocus,
           minTileHeight: subtitle == null ? 56 : 68,
           contentPadding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
           horizontalTitleGap: 14,
@@ -413,7 +427,7 @@ class SettingsTile extends StatelessWidget {
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w500,
-              color: enabled ? primaryText : tertiaryText,
+              color: enabled && !busy ? primaryText : tertiaryText,
             ),
           ),
           subtitle: subtitle == null
@@ -466,11 +480,16 @@ class SettingsTile extends StatelessWidget {
                           ),
                       ],
                     )),
-          onTap: onTap,
+          // busy 时 onTap 换 guard noop 保焦防重入；真禁用
+          // （无权限等）仍 enabled:false 跳过遍历。
+          onTap: busy ? () {} : onTap,
           enabled: enabled,
         ),
-      ),
-    );
+      );
+    final external = focusNode;
+    return external != null
+        ? FocusRing(radius: 20, scale: 1, child: tile(external))
+        : TileFocus(builder: tile);
   }
 }
 

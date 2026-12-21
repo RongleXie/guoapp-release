@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_language.dart';
 import '../follow_notifications.dart';
@@ -27,10 +28,46 @@ class ReservePage extends StatefulWidget {
 }
 
 class _ReservePageState extends State<ReservePage> {
+  /// TV 显式方向链节点：已预约行主体与候选预约钮各按
+  /// 剧 id 一份。候选预约钮上键走显式链（见 _CandidateRow
+  /// 的 onArrowUp），不再按几何落到同列的取消预约钮——
+  /// 上键后顺手 OK 就误取消，正是 P2 要堵的误操作。
+  /// 手机/PC 不挂节点，触摸鼠标原样。
+  final _reservedNodes = <String, FocusNode>{};
+  final _candidateNodes = <String, FocusNode>{};
+
+  FocusNode _nodeFor(Map<String, FocusNode> nodes, String id) =>
+      nodes.putIfAbsent(id, FocusNode.new);
+
+  @override
+  void dispose() {
+    for (final node in _reservedNodes.values) {
+      node.dispose();
+    }
+    for (final node in _candidateNodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
   ReservationBook get _book => ReservationBook(
     widget.store.preferences,
     profileId: widget.store.profile.id,
   );
+
+  /// TV 预约/取消后原行或按钮被拆、焦点掉回 scope：下一帧
+  /// 落回本页首个可见可聚焦项（已预约行/候选预约钮/空态
+  /// 卡），六键不中断。焦点还在真实节点上就不抢。
+  void _restoreFocusAfterChange() {
+    if (!AppScope.televisionOf(context)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null && primary is! FocusScopeNode) return;
+      focusFirstInContent(context);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   Future<void> _reserve(Drama drama) async {
     final store = widget.store;
@@ -52,6 +89,7 @@ class _ReservePageState extends State<ReservePage> {
     }
     if (!mounted) return;
     setState(() {});
+    _restoreFocusAfterChange();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已预约「{0}」，更新后会提醒你', [drama.title]))),
     );
@@ -62,6 +100,7 @@ class _ReservePageState extends State<ReservePage> {
     await FollowNotifier.syncReservations(widget.store);
     if (!mounted) return;
     setState(() {});
+    _restoreFocusAfterChange();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已取消预约「{0}」（追剧保留）', [item.drama.title]))),
     );
@@ -129,6 +168,7 @@ class _ReservePageState extends State<ReservePage> {
               child: Text(tr('取消')),
             ),
             FilledButton(
+              autofocus: true,
               onPressed: () => Navigator.pop(context, true),
               child: Text(tr('保存')),
             ),
@@ -182,6 +222,19 @@ class _ReservePageState extends State<ReservePage> {
 
   @override
   Widget build(BuildContext context) {
+    // TV 形态接页键逐格走（只在本页子树内，行尾备注/取消钮
+    // 左右可达）；手机/PC 不接，触摸与鼠标键盘原样。
+    final television = AppScope.televisionOf(context);
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) =>
+          television ? remotePageKey(context, event) : KeyEventResult.ignored,
+      child: _page(context, television),
+    );
+  }
+
+  Widget _page(BuildContext context, bool television) {
     final store = widget.store;
     return Scaffold(
       body: SafeArea(
@@ -223,15 +276,34 @@ class _ReservePageState extends State<ReservePage> {
                         ),
                       ),
                       if (reserved.isEmpty)
-                        GroupCard(
-                          padding: const EdgeInsets.all(20),
-                          children: [
-                            Text(
-                              tr('还没有预约，从下面挑一部等下一季吧。'),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        )
+                        // TV 且无候选时空态卡是落点；有候选时首焦
+                        // 直接落首个预约钮（见下），空态卡不抢。
+                        television && candidates.isEmpty
+                            ? FocusRing(
+                                radius: 20,
+                                scale: 1,
+                                child: Focus(
+                                  autofocus: true,
+                                  child: GroupCard(
+                                    padding: const EdgeInsets.all(20),
+                                    children: [
+                                      Text(
+                                        tr('还没有预约，从下面挑一部等下一季吧。'),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : GroupCard(
+                                padding: const EdgeInsets.all(20),
+                                children: [
+                                  Text(
+                                    tr('还没有预约，从下面挑一部等下一季吧。'),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              )
                       else
                         GroupCard(
                           padding: const EdgeInsets.symmetric(
@@ -239,10 +311,14 @@ class _ReservePageState extends State<ReservePage> {
                             vertical: 6,
                           ),
                           children: [
-                            for (final item in reserved)
+                            for (final (index, item) in reserved.indexed)
                               _ReservedRow(
                                 store: store,
                                 item: item,
+                                focusNode: television
+                                    ? _nodeFor(_reservedNodes, item.id)
+                                    : null,
+                                autofocus: television && index == 0,
                                 status: _statusOf(item),
                                 onOpen: () => openPage<void>(
                                   context,
@@ -270,10 +346,40 @@ class _ReservePageState extends State<ReservePage> {
                             vertical: 6,
                           ),
                           children: [
-                            for (final drama in candidates)
+                            for (final (index, drama) in candidates.indexed)
                               _CandidateRow(
                                 store: store,
                                 drama: drama,
+                                focusNode: television
+                                    ? _nodeFor(_candidateNodes, drama.id)
+                                    : null,
+                                // 上键显式链：上一候选的预约钮；
+                                // 首个候选去末个已预约行主体
+                                // （不是行尾取消钮）；无已预约
+                                // 时无上项，停住不乱跳。
+                                onArrowUp: !television
+                                    ? null
+                                    : () {
+                                        final target = index > 0
+                                            ? _nodeFor(
+                                                _candidateNodes,
+                                                candidates[index - 1].id,
+                                              )
+                                            : reserved.isEmpty
+                                            ? null
+                                            : _nodeFor(
+                                                _reservedNodes,
+                                                reserved.last.id,
+                                              );
+                                        if (target != null &&
+                                            focusNodeAttached(target)) {
+                                          focusSync(target);
+                                        }
+                                      },
+                                autofocus:
+                                    television &&
+                                    reserved.isEmpty &&
+                                    index == 0,
                                 onReserve: () => unawaited(_reserve(drama)),
                               ),
                           ],
@@ -299,14 +405,18 @@ class _ReservedRow extends StatelessWidget {
     required this.onOpen,
     required this.onEdit,
     required this.onCancel,
+    this.autofocus = false,
+    this.focusNode,
   });
 
   final LocalStore store;
   final WatchReservation item;
+  final FocusNode? focusNode;
   final String status;
   final VoidCallback onOpen;
   final VoidCallback onEdit;
   final VoidCallback onCancel;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
@@ -319,6 +429,8 @@ class _ReservedRow extends StatelessWidget {
           child: FocusRing(
             radius: 12,
             child: InkWell(
+              autofocus: autofocus,
+              focusNode: focusNode,
               borderRadius: BorderRadius.circular(12),
               onTap: onOpen,
               child: Padding(
@@ -367,15 +479,25 @@ class _ReservedRow extends StatelessWidget {
             ),
           ),
         ),
-        IconButton(
-          tooltip: tr('备注与预计日期'),
-          icon: const Icon(Icons.event_note_outlined),
-          onPressed: onEdit,
+        // 行尾钮套焦点环：TV 右键逐格可达且落点可见（此前
+        // 只有默认 focusColor，环口径与全站不一致）。
+        FocusRing(
+          radius: 999,
+          scale: 1,
+          child: IconButton(
+            tooltip: tr('备注与预计日期'),
+            icon: const Icon(Icons.event_note_outlined),
+            onPressed: onEdit,
+          ),
         ),
-        IconButton(
-          tooltip: tr('取消预约'),
-          icon: const Icon(Icons.notifications_off_outlined),
-          onPressed: onCancel,
+        FocusRing(
+          radius: 999,
+          scale: 1,
+          child: IconButton(
+            tooltip: tr('取消预约'),
+            icon: const Icon(Icons.notifications_off_outlined),
+            onPressed: onCancel,
+          ),
         ),
       ],
     );
@@ -387,11 +509,22 @@ class _CandidateRow extends StatelessWidget {
     required this.store,
     required this.drama,
     required this.onReserve,
+    this.autofocus = false,
+    this.focusNode,
+    this.onArrowUp,
   });
 
   final LocalStore store;
   final Drama drama;
   final VoidCallback onReserve;
+  final bool autofocus;
+  final FocusNode? focusNode;
+
+  /// TV 上键显式去向（非空即 TV 形态）：回调里落焦到
+  /// 合理相邻项；无论落没落成，上键都被吞掉，绝不
+  /// 放行给几何最近邻落到同列取消预约钮。手机/PC 为
+  /// null，不包键位层。
+  final VoidCallback? onArrowUp;
 
   @override
   Widget build(BuildContext context) {
@@ -430,13 +563,42 @@ class _CandidateRow extends StatelessWidget {
               ],
             ),
           ),
-          FilledButton.tonalIcon(
-            onPressed: onReserve,
-            icon: const Icon(Icons.notifications_active_outlined, size: 18),
-            label: Text(tr('预约')),
+          FocusRing(
+            radius: 999,
+            scale: 1,
+            child: _arrowUpKey(
+              FilledButton.tonalIcon(
+                autofocus: autofocus,
+                focusNode: focusNode,
+                onPressed: onReserve,
+                icon: const Icon(
+                  Icons.notifications_active_outlined,
+                  size: 18,
+                ),
+                label: Text(tr('预约')),
+              ),
+            ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _arrowUpKey(Widget child) {
+    final onArrowUp = this.onArrowUp;
+    if (onArrowUp == null) return child;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyUpEvent ||
+            event.logicalKey != LogicalKeyboardKey.arrowUp) {
+          return KeyEventResult.ignored;
+        }
+        onArrowUp();
+        return KeyEventResult.handled;
+      },
+      child: child,
     );
   }
 }
@@ -456,6 +618,10 @@ class _Cover extends StatelessWidget {
       child: CoverImage(
         drama: drama,
         repository: AppScope.of(context).repository,
+        // TV 小封面不渲染重试钮：候选行封面在行主体外，封面
+        // 失败时重试钮会抢下键落点，六键逐格被它劫走；手机/
+        // PC 触摸鼠标保留点按重试。
+        retryable: !AppScope.televisionOf(context),
         placeholder: ColoredBox(
           color: Theme.of(context).colorScheme.surfaceContainerHighest,
         ),

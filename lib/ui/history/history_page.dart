@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../local_store.dart';
@@ -19,6 +20,8 @@ import '../widgets/page_header.dart';
 import '../widgets/search_field.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/status_view.dart';
+import '../widgets/tv_focus_sections.dart';
+import '../widgets/undo_bar.dart';
 import '../v3/v3_header.dart';
 import '../v3/v3_tokens.dart';
 
@@ -29,9 +32,18 @@ typedef _View = ({
 });
 
 class HistoryPage extends StatefulWidget {
-  const HistoryPage({super.key, required this.store, this.root = false});
+  const HistoryPage({
+    super.key,
+    required this.store,
+    this.root = false,
+    this.entryFocus,
+  });
   final LocalStore store;
   final bool root;
+
+  /// 壳层侧栏右键/顶栏下键进历史的落点（首张海报，
+  /// 空列表时搜索框）；不传则用本页自有节点。
+  final FocusNode? entryFocus;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
@@ -44,11 +56,25 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   bool get shellTabBarHidden => _selection != null;
 
   final _query = TextEditingController();
-  final _firstPoster = FocusNode();
-  final _editButton = FocusNode();
-  final _searchField = FocusNode();
+  late final _firstPoster = widget.entryFocus ?? FocusNode();
+  late final _ownsFirstPoster = widget.entryFocus == null;
+  final _editButton = FocusNode(debugLabel: 'history-edit');
+  final _clearButton = FocusNode(debugLabel: 'history-clear');
+  final _selectAllFocus = FocusNode(debugLabel: 'history-select-all');
+  final _deleteFocus = FocusNode(debugLabel: 'history-delete');
+  final _doneFocus = FocusNode(debugLabel: 'history-done');
+  final _searchField = FocusNode(debugLabel: 'history-search');
+  // 每条记录一个稳定焦点节点（首项走 _firstPoster 壳层
+  // 入口节点）：跨时段组落焦认显式目标节点，不靠
+  // nextFocus traversal——下一组首项在懒 sliver 屏外
+  // 未挂载时遍历里没有它，会吞键卡在组末。
+  final _posterNodes = <String, FocusNode>{};
+  final _scrollController = ScrollController();
   final _entered = <Object>{};
   final _gridColumns = GridColumnsRef();
+  // 头行↔网格上下往返列记忆（302 F）：竖移保留期望列，
+  // 网格内横移清记忆（_gridKey），头行横移段表更新。
+  final _columnMemory = TvColumnMemory();
   Set<String>? _selection;
 
   bool get _v3 => widget.store.v3Ui;
@@ -65,30 +91,171 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   @override
   void initState() {
     super.initState();
-    if (!widget.root) _keepFocus(_firstPoster);
+    // push 进来落首项（空态落搜索框）：上一页残留焦点不在
+    // 本页子树内时不能当「已有焦点」挡住首焦（P1）。
+    if (!widget.root) {
+      _keepFocus(_firstPoster, fallback: _searchField, entry: true);
+    }
   }
 
   @override
   void dispose() {
     _query.dispose();
-    _firstPoster.dispose();
+    if (_ownsFirstPoster) _firstPoster.dispose();
     _editButton.dispose();
+    _clearButton.dispose();
+    _selectAllFocus.dispose();
+    _deleteFocus.dispose();
+    _doneFocus.dispose();
     _searchField.dispose();
+    for (final node in _posterNodes.values) {
+      node.dispose();
+    }
+    _scrollController.dispose();
     super.dispose();
   }
 
-  void _keepFocus(FocusNode target, [FocusNode? fallback]) =>
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !AppScope.of(context).television) return;
-        final focused = FocusManager.instance.primaryFocus;
-        if (focused != null && focused is! FocusScopeNode) return;
-        for (final node in [target, ?fallback]) {
-          if (node.context?.mounted ?? false) {
-            revealFocus(node);
-            return;
-          }
+  /// 遥控形态（TV/pad，与 _wide/_television 接页键口径
+  /// 一致；此前只认 television，pad push 进来无首焦）把
+  /// 焦点保到 [target]（不在树上退 [fallback]）。
+  /// [entry] 为 push 首焦：当前焦点只要不在本页子树内
+  /// （上一页残留/路由 scope）就落首项，不被残留挡住；
+  /// 非 entry（删除/编辑切换）已有真实焦点时不抢。
+  /// 返回上一页还焦走路由 scope 的 focusedChild，不受
+  /// 首焦影响；从详情返回本页不重跑 initState，还焦到
+  /// 原海报的既有逻辑不变。
+  void _keepFocus(
+    FocusNode target, {
+    FocusNode? fallback,
+    bool entry = false,
+    int attempt = 0,
+  }) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted) return;
+    final form = AppScope.formFactorOf(context);
+    if (!AppScope.tvLayoutOf(context) && form != FormFactor.pad) return;
+    final focused = FocusManager.instance.primaryFocus;
+    if (focused != null && focused is! FocusScopeNode) {
+      if (!entry) return;
+      var inside = false;
+      focused.context?.visitAncestorElements((element) {
+        if (element == context) {
+          inside = true;
+          return false;
         }
+        return true;
       });
+      if (inside) return;
+    }
+    for (final node in [target, ?fallback]) {
+      if (node.context?.mounted ?? false) {
+        revealFocus(node);
+        return;
+      }
+    }
+    // 首帧目标还没建出（懒网格/转场）时再等一帧，不静默放弃。
+    if (attempt < 2) {
+      _keepFocus(
+        target,
+        fallback: fallback,
+        entry: entry,
+        attempt: attempt + 1,
+      );
+    }
+  });
+
+  /// [entry] 的海报焦点节点：全表首项用壳层入口节点
+  /// [_firstPoster]，其余用稳定节点表（跨组显式落焦与
+  /// 重建还焦都认它，不随懒 sliver 挂载/卸载换节点）。
+  FocusNode _nodeFor(WatchEntry entry, WatchEntry? first) => entry == first
+      ? _firstPoster
+      : _posterNodes.putIfAbsent(entry.drama.id, FocusNode.new);
+
+  /// 跨时段组显式落焦：目标可能在懒 sliver 屏外未挂载，
+  /// 先按方向滚半屏多、逐帧重试到构建出来再落焦
+  /// （ensureFocus），不靠 nextFocus traversal 撞未挂载
+  /// 节点吞键。恒返回 true 表示已受理落焦链。
+  bool _focusAcrossGroup(WatchEntry target, WatchEntry? first, int direction) {
+    final node = _nodeFor(target, first);
+    // 目标已在缓存区构建但远在屏外时，revealFocus 的
+    // ensureVisible(keepVisibleAtEnd) 对屏外上方目标不
+    // 滚动（实测组首左键 offset 不动、焦点落屏外卡）；
+    // 先按目标实际位置把列表跳到它附近，再走落焦链。
+    final targetContext = node.context;
+    if (targetContext != null &&
+        targetContext.mounted &&
+        _scrollController.hasClients) {
+      final box = targetContext.findRenderObject();
+      if (box is RenderBox && box.attached && box.hasSize) {
+        final rect = box.localToGlobal(Offset.zero) & box.size;
+        final position = _scrollController.position;
+        if (rect.bottom < 0 || rect.top > position.viewportDimension) {
+          final next = (position.pixels + rect.top - 80).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          );
+          if (next != position.pixels) _scrollController.jumpTo(next);
+        }
+      }
+    }
+    ensureFocus(
+      node,
+      scrollIntoView: () {
+        if (!_scrollController.hasClients) return;
+        final position = _scrollController.position;
+        final next =
+            (position.pixels + direction * position.viewportDimension * 0.6)
+                .clamp(position.minScrollExtent, position.maxScrollExtent);
+        if (next != position.pixels) _scrollController.jumpTo(next);
+      },
+    );
+    return true;
+  }
+
+  /// 历史网格左右键显式逐格：组内落相邻项稳定节点
+  /// （行中格右移不靠几何最近邻猜——同组行中右键曾
+  /// 无用例覆盖、实测落不到下一格），组末/组首跨组
+  /// 落相邻组首/末项；全表首尾停住。上下键交页键。
+  KeyEventResult _gridKey(
+    List<WatchEntry> entries,
+    int index,
+    int periodIndex,
+    List<MapEntry<WatchPeriod, List<WatchEntry>>> periodGroups,
+    WatchEntry? first,
+    KeyEvent event,
+  ) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowRight:
+        _columnMemory.forget();
+        if (index < entries.length - 1) {
+          _focusAcrossGroup(entries[index + 1], first, 1);
+        } else if (periodIndex < periodGroups.length - 1) {
+          _focusAcrossGroup(
+            periodGroups[periodIndex + 1].value.first,
+            first,
+            1,
+          );
+        }
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.arrowLeft:
+        _columnMemory.forget();
+        if (index > 0) {
+          _focusAcrossGroup(entries[index - 1], first, -1);
+        } else if (periodIndex > 0) {
+          _focusAcrossGroup(
+            periodGroups[periodIndex - 1].value.last,
+            first,
+            -1,
+          );
+        } else {
+          // 全表首项左键交外层（壳层回侧栏）。
+          return KeyEventResult.ignored;
+        }
+        return KeyEventResult.handled;
+      default:
+        return KeyEventResult.ignored;
+    }
+  }
 
   void _startEditing() {
     setState(() => _selection = {});
@@ -116,17 +283,35 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       await saveSetting(context, () => widget.store.removeHistory(ids));
       if (!mounted) return;
       setState(() => _selection = null);
-      _keepFocus(_firstPoster, _searchField);
+      final message = entry == null
+          ? tr('已删除 1 条观看记录')
+          : tr('已删除「{0}」的观看记录', [entry.drama.title]);
+      // TV/pad 撤销走遥控可达的撤销条（SnackBar 撤销钮
+      // 六键够不着，假闭环）；关条还焦首项/搜索框。
+      // 手机/PC 原 SnackBar 不变。
+      if (entry != null && remoteUndoForm(context)) {
+        await showUndoBar(
+          context,
+          message: message,
+          // 空态时搜索框挂的也是 _firstPoster，同节点。
+          returnFocus: _firstPoster,
+          onUndo: () =>
+              widget.store.restoreHistory([entry]).catchError((Object failure) {
+                messenger.showSnackBar(SnackBar(content: Text('$failure')));
+              }),
+        );
+        if (mounted) {
+          _keepFocus(_firstPoster, fallback: _searchField);
+        }
+        return;
+      }
+      _keepFocus(_firstPoster, fallback: _searchField);
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             persist: false,
-            content: Text(
-              entry == null
-                  ? tr('已删除 1 条观看记录')
-                  : tr('已删除「{0}」的观看记录', [entry.drama.title]),
-            ),
+            content: Text(message),
             action: entry == null
                 ? null
                 : SnackBarAction(
@@ -180,7 +365,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     await saveSetting(context, () => widget.store.removeHistory(ids));
     if (!mounted) return;
     setState(() => _selection = null);
-    _keepFocus(_firstPoster, _searchField);
+    _keepFocus(_firstPoster, fallback: _searchField);
   }
 
   @override
@@ -205,7 +390,13 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _finishEditing();
         },
-        child: switch (AppScope.formFactorOf(context)) {
+        // 版式认 tvLayout：PC A 方案走 TV 历史版式，
+        // 搜索框真键盘（内置键盘只真 TV）。
+        child: switch (
+          AppScope.tvLayoutOf(context)
+              ? FormFactor.television
+              : AppScope.formFactorOf(context)
+        ) {
           FormFactor.phone => _phone(context, view),
           FormFactor.pad || FormFactor.window => _wide(context, view),
           FormFactor.television => _television(context, view),
@@ -269,6 +460,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       tr('清空'),
       view.shown.isEmpty ? null : () => _remove(_ids(view), clear: true),
       icon: icons ? Icons.delete_outline_rounded : null,
+      focusNode: _clearButton,
     ),
   ];
 
@@ -278,6 +470,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     return _textButton(
       everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
+      focusNode: _selectAllFocus,
     );
   }
 
@@ -287,6 +480,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     return FocusRing(
       radius: 20,
       child: FilledButton.icon(
+        focusNode: _deleteFocus,
         style: FilledButton.styleFrom(
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
@@ -304,7 +498,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
   List<Widget> _editActions(_View view, {bool done = true}) => [
     _selectAll(view),
     _deleteButton(view),
-    if (done) _textButton(tr('完成'), _finishEditing),
+    if (done) _textButton(tr('完成'), _finishEditing, focusNode: _doneFocus),
   ];
 
   Widget _title(_View view, double size) => Semantics(
@@ -640,7 +834,31 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     );
   }
 
-  Widget _wide(BuildContext context, _View view) {
+  // 显式分区：头行（搜索/编辑/清空或编辑动作）→ 时段
+  // 网格逐行；海报左右内层 _gridKey 显式逐格/跨组先接，
+  // 上下与头行走分区表，左边缘交壳层回侧栏。
+  KeyEventResult _sectionKey(BuildContext context, KeyEvent event) {
+    return tvSectionPageKey(
+      context,
+      event,
+      leftEdgeIgnored: true,
+      columnMemory: _columnMemory,
+      // 编辑态已勾选海报的 selected 不劫持上下落点，恒记列。
+      selectedPriority: false,
+    );
+  }
+
+  Widget _wide(BuildContext context, _View view) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (node, event) =>
+        AppScope.formFactorOf(context) == FormFactor.pad
+        ? _sectionKey(context, event)
+        : KeyEventResult.ignored,
+    child: _wideBody(context, view),
+  );
+
+  Widget _wideBody(BuildContext context, _View view) {
     // 头部控件在 LayoutBuilder 外构建，缩放只重排搜索框宽度（上游 09683df）；
     // 编辑态不带「完成」按钮（左上角关闭图标即退出，与我方原版一致）。
     final leading = ToggleIconSwitcher(
@@ -656,7 +874,9 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
             ),
     );
     final title = _title(view, 28);
-    final search = _search();
+    // pad 空态首焦落点：搜索框挂 _searchField（此前宽屏
+    // 搜索框无节点，空态 fallback 落不到、焦点悬空）。
+    final search = _search(focusNode: _searchField);
     final actions = view.selection == null
         ? _browseActions(view)
         : _editActions(view, done: false);
@@ -708,41 +928,49 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
     );
   }
 
-  Widget _television(BuildContext context, _View view) => Scaffold(
-    backgroundColor: _v3 ? V3.bgPrimary : null,
-    body: SafeArea(
-      child: _content(
-        context,
-        view,
-        inset: televisionInset,
-        top: 27,
-        header: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              televisionInset,
-              0,
-              televisionInset,
-              8,
-            ),
-            child: SizedBox(
-              height: 48,
-              child: Row(
-                spacing: 12,
-                children: [
-                  Expanded(child: _title(view, 24)),
-                  _trailing(
-                    view,
-                    SizedBox(
-                      width: 260,
-                      child: _search(focusNode: _searchField),
+  double get _tvInset => AppScope.pcTvLayoutOf(context)
+      ? V3.pageInset(FormFactor.television)
+      : televisionInset;
+
+  Widget _television(BuildContext context, _View view) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (_, event) => _sectionKey(context, event),
+    child: Scaffold(
+      backgroundColor: _v3 ? V3.bgPrimary : null,
+      body: SafeArea(
+        child: _content(
+          context,
+          view,
+          inset: _tvInset,
+          top: 27,
+          header: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(_tvInset, 0, _tvInset, 8),
+              child: SizedBox(
+                height: 48,
+                child: Row(
+                  spacing: 12,
+                  children: [
+                    Expanded(child: _title(view, 24)),
+                    _trailing(
+                      view,
+                      SizedBox(
+                        width: 260,
+                        child: _search(
+                          focusNode: view.shown.isEmpty
+                              ? _firstPoster
+                              : _searchField,
+                        ),
+                      ),
+                      spacing: 12,
                     ),
-                    spacing: 12,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
@@ -762,11 +990,34 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
           .add(entry);
     }
     final first = view.shown.firstOrNull;
-    final delegate = AdaptivePosterGridDelegate.progress(
-      context,
-      columnsRef: _gridColumns,
-    );
+    final periodGroups = periods.entries.toList();
+    // TV 栅格密度跟进追剧口径（301）：卡宽 ~150 按内容宽
+    // 算列，不再固定 5 列大卡留白。手机/平板/PC 不动。
+    final SliverGridDelegate delegate;
+    if (AppScope.tvLayoutOf(context)) {
+      final width =
+          MediaQuery.sizeOf(context).width -
+          inset * 2 -
+          (AppScope.pcTvLayoutOf(context) ? 72 : 0);
+      final columns = AppScope.pcTvLayoutOf(context)
+          ? pcTvGridColumns(width)
+          : ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
+      _gridColumns.value = columns;
+      final tileWidth = (width - V3.cardGapTv * (columns - 1)) / columns;
+      delegate = SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columns,
+        crossAxisSpacing: V3.cardGapTv,
+        mainAxisSpacing: 24,
+        mainAxisExtent: ProgressPoster.extentFor(context, tileWidth),
+      );
+    } else {
+      delegate = AdaptivePosterGridDelegate.progress(
+        context,
+        columnsRef: _gridColumns,
+      );
+    }
     return CustomScrollView(
+      controller: _scrollController,
       slivers: [
         SliverPadding(
           padding: EdgeInsets.only(top: top),
@@ -797,8 +1048,8 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                   ),
           )
         else ...[
-          for (final MapEntry(key: period, value: entries)
-              in periods.entries) ...[
+          for (final (periodIndex, MapEntry(key: period, value: entries))
+              in periodGroups.indexed) ...[
             // 手机 V3 参考图无时段分组标题，记录卡直接排列。
             if (!(_v3 && AppScope.formFactorOf(context) == FormFactor.phone))
               SliverPadding(
@@ -855,10 +1106,12 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                       key: ValueKey(entry.drama.id),
                       canRequestFocus: false,
                       skipTraversal: true,
-                      onKeyEvent: (_, event) => wrapGridRow(
+                      onKeyEvent: (_, event) => _gridKey(
+                        entries,
                         index,
-                        _gridColumns.value,
-                        entries.length,
+                        periodIndex,
+                        periodGroups,
+                        first,
                         event,
                       ),
                       child: EnterOnce(
@@ -869,7 +1122,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
                           context,
                           entry,
                           view.selection,
-                          focusNode: entry == first ? _firstPoster : null,
+                          focusNode: _nodeFor(entry, first),
                         ),
                       ),
                     );
@@ -879,7 +1132,7 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
           ],
           SliverPadding(
             padding: EdgeInsets.only(
-              bottom: AppScope.of(context).television
+              bottom: AppScope.tvLayoutOf(context)
                   ? 27
                   : AppScope.formFactorOf(context) == FormFactor.phone &&
                         _v3 &&
@@ -1152,6 +1405,25 @@ class _HistoryPageState extends State<HistoryPage> with ShellTabBarHider {
       onMore: selection == null
           ? () => setState(() => _selection = {drama.id})
           : null,
+      contextActions: selection == null
+          ? dramaContextActions(
+              context,
+              widget.store,
+              drama,
+              onDetail: () => openPage<void>(
+                context,
+                (_) => DetailPage(store: widget.store, drama: drama),
+              ),
+              onPlay: () => openPage<void>(
+                context,
+                (_) => DetailPage(
+                  store: widget.store,
+                  drama: drama,
+                  autoplay: true,
+                ),
+              ),
+            )
+          : const [],
     );
   }
 }

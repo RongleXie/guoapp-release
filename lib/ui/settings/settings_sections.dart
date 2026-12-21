@@ -10,6 +10,7 @@ import '../../app_device.dart';
 import '../../app_language.dart';
 import '../../app_update.dart';
 import '../../app_updater.dart';
+import '../../content_translation.dart';
 import '../../core_bridge.dart';
 import '../../crash_reporter.dart';
 import '../../download_preferences.dart';
@@ -126,6 +127,11 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
   (
     title: tr('界面模式'),
     keywords: '电视 手机 平板 窗口 模式',
+    group: SettingsGroup.appearance,
+  ),
+  (
+    title: tr('旧 PC 形态'),
+    keywords: '电脑 PC 旧版 宽侧栏 电视版式 窗口 legacy',
     group: SettingsGroup.appearance,
   ),
   (title: tr('模糊封面'), keywords: '模糊 封面 眼睛 隐私', group: SettingsGroup.appearance),
@@ -255,16 +261,9 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
   (title: tr('全屏显示时间'), keywords: '全屏 时间 时钟', group: SettingsGroup.playback),
   (title: tr('全屏显示网速'), keywords: '全屏 网速 速度', group: SettingsGroup.playback),
   (title: tr('窗口置顶'), keywords: '置顶 窗口 小窗', group: SettingsGroup.playback),
-  (
-    title: tr('纯黑深色模式'),
-    keywords: '纯黑 深色 oled',
-    group: SettingsGroup.appearance,
-  ),
-  (
-    title: tr('跟随系统取色'),
-    keywords: '取色 系统颜色 主题色',
-    group: SettingsGroup.appearance,
-  ),
+  // 纯黑深色/跟随系统取色现行界面无开关、不生效，不进索引
+  // 免得搜得到却找不到（幽灵设置）；纯黑旧键已在 local_store
+  // 启动迁移清掉，也不要为凑索引接通纯黑。
   (
     title: tr('发现页显示横幅卡片'),
     keywords: '发现页 横幅 hero',
@@ -359,6 +358,83 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
   (title: tr('启动时需要登录'), keywords: '启动 登录 密码 用户', group: SettingsGroup.users),
   (title: tr('锁定当前用户'), keywords: '锁定 用户 密码', group: SettingsGroup.users),
 ];
+
+/// 搜索结果的平台/形态过滤：索引是全平台一份，但不少设置项
+/// 只在特定平台或形态下渲染（如窗口置顶仅桌面、字母键盘仅
+/// TV），不过滤就会搜得到、点进去却找不到。按标题与索引原文
+/// tr() 比对（语言切换后两边同译，仍一致）；未列出的恒可见。
+/// 调用方（设置页搜索）与分组 visibleFor 一起用。
+bool settingsSearchEntryVisible(
+  SettingsSearchEntry entry, {
+  required bool television,
+  // 测试注入：englishActive 是全局语言态、翻译可用性走
+  // dart:io 平台判据，测试宿主上凑不齐真值组合。生产不传。
+  bool? englishActiveOverride,
+  bool? translationSupportedOverride,
+}) {
+  final title = entry.title;
+  bool matches(String source) => title == tr(source);
+  // 翻译站源内容：外观组仅英文界面且本机支持端侧翻译
+  // （Android/iOS）时渲染，条件与 appearance_settings 一致。
+  if (matches('翻译站源内容')) {
+    return (englishActiveOverride ?? englishActive) &&
+        (translationSupportedOverride ?? ContentTranslation.supported);
+  }
+  // 听书模式：播放组卡片条件 backgroundToggleSupported || !television
+  // （见 _playback 听剧与后台卡）；Windows/Linux 切 TV 形态时
+  // 卡片不渲染，搜索也不能露。Android/iOS/macOS 后台切换
+  // 可用，TV 形态照样有开关。
+  if (matches('听书模式')) {
+    return MediaControls.backgroundToggleSupported || !television;
+  }
+  // 桌面专属（窗口置顶卡 Win/Mac/Linux 都渲染，TV 形态的
+  // 桌面窗口同样有，不按 television 挡；小窗置顶仅 Windows）。
+  if (matches('窗口置顶')) return desktopPlatform;
+  if (matches('小窗置顶')) return Platform.isWindows;
+  // 控制组：分组本身桌面非 TV 才可见，组内再分平台。
+  if (matches('快捷键')) return desktopPlatform && !television;
+  if (matches('老板键') || matches('启用老板键')) {
+    return (Platform.isWindows || Platform.isMacOS) && !television;
+  }
+  if (matches('小窗贴边隐藏') || matches('贴边自动暂停')) {
+    return Platform.isWindows && !television;
+  }
+  // 旧 PC 形态开关仅窗口形态渲染：桌面非 TV 才搜得到，
+  // 手机/平板/电视搜到也找不到控件。
+  if (matches('旧 PC 形态')) return desktopPlatform && !television;
+  // TV 专属（外观组电视分支）。
+  if (matches('搜索用字母键盘') || matches('TV 详情背景虚化')) return television;
+  // 非 TV 专属：外观组模糊封面/历史导航四项（+泛称「模糊封面」
+  // 入口指向同一批控件），以及播放组竖屏样式/直达播放两项。
+  if (matches('在主页导航显示历史') ||
+      matches('在主页显示模糊封面按钮') ||
+      matches('模糊所有界面的封面') ||
+      matches('开屏自动模糊封面') ||
+      matches('模糊封面') ||
+      matches('横屏视频也使用竖屏样式') ||
+      matches('点开剧集直接播放（不进入详情页）')) {
+    return !television;
+  }
+  // 安卓专属：播放内核/兼容渲染，以及下载导出整卡三项。
+  if (matches('播放内核') ||
+      matches('兼容渲染模式') ||
+      matches('下载完成后自动导出') ||
+      matches('自动导出后删除 App 内副本') ||
+      matches('手动导出后删除 App 内副本')) {
+    return Platform.isAndroid;
+  }
+  // 移动非 TV 专属：手势组与离开应用自动小窗（画中画）。
+  if (matches('离开应用时自动小窗') ||
+      matches('双击快退/快进') ||
+      matches('滑动调节亮度/音量') ||
+      matches('上下滑动切换剧集') ||
+      matches('竖屏自动隐藏播控') ||
+      matches('状态栏跟随播控隐藏') ||
+      matches('横屏底部进度线')) {
+    return (Platform.isAndroid || Platform.isIOS) && !television;
+  }
+  return true;
+}
 
 typedef OpenSubpage = void Function(String title, WidgetBuilder body);
 
@@ -495,7 +571,8 @@ class SettingsSection extends StatelessWidget {
     final television = AppScope.of(context).television;
     final admin = store.profile.admin;
     final resource = editor.settings;
-    final editable = resource != null && !editor.saving;
+    // 可用与保存中分开：保存中走 busy 保焦，不禁用正聚焦控件。
+    final editable = resource != null;
     // updater 形式：队列内读当前值 copyWith，连拨开关不互相冲掉。
     void savePreferences(
       PlaybackPreferences Function(PlaybackPreferences current) update,
@@ -686,6 +763,7 @@ class SettingsSection extends StatelessWidget {
                 ? tr('播放和下载时跳过 m3u8 中的插播广告切片；如个别视频缺段可关闭，下次打开或新建下载时生效')
                 : adminOnly,
             value: resource?.filterHlsAds ?? true,
+            busy: editor.saving,
             onChanged: editable
                 ? (value) => _saveResource(
                     context,
@@ -888,6 +966,7 @@ class SettingsSection extends StatelessWidget {
             compact: compact,
           ),
           _PrefChips<double>(
+            anchorId: 'playback-speed',
             compact: compact,
             options: {
               for (final speed in playbackSpeeds) speed: _speedLabel(speed),
@@ -935,6 +1014,7 @@ class SettingsSection extends StatelessWidget {
               value: _qualityLabel(preferences.quality),
             ),
             _PrefChips<int>(
+              anchorId: 'playback-quality',
               compact: compact,
               options: {
                 for (final quality in qualities)
@@ -1033,7 +1113,7 @@ class SettingsSection extends StatelessWidget {
     final admin = store.profile.admin;
     final preferences = store.downloadPreferences;
     final settings = editor.settings;
-    final editable = settings != null && !editor.saving;
+    final editable = settings != null; // 保存中走 busy 保焦
     void savePreferences(
       DownloadPreferences Function(DownloadPreferences current) update,
     ) => saveSetting(context, () => store.updateDownloadPreferences(update));
@@ -1085,6 +1165,7 @@ class SettingsSection extends StatelessWidget {
             subtitle: admin ? null : adminOnly,
             options: _counts,
             value: settings?.downloadConcurrency,
+            busy: editor.saving,
             onChanged: editable
                 ? (value) => _saveResource(
                     context,
@@ -1096,6 +1177,7 @@ class SettingsSection extends StatelessWidget {
             title: tr('按站源分类保存'),
             subtitle: admin ? tr('新任务放入各站源的子目录，已有下载继续使用原位置') : adminOnly,
             value: settings?.downloadBySource ?? false,
+            busy: editor.saving,
             onChanged: editable
                 ? (value) => _saveResource(
                     context,
@@ -1172,7 +1254,7 @@ class SettingsSection extends StatelessWidget {
   List<Widget> _proxy(BuildContext context) {
     final admin = store.profile.admin;
     final settings = editor.settings;
-    final editable = settings != null && !editor.saving;
+    final editable = settings != null; // 保存中走 busy 保焦
     final mode = settings?.proxyMode;
     return [
       if (settings != null && settings.warning.isNotEmpty)
@@ -1193,6 +1275,7 @@ class SettingsSection extends StatelessWidget {
                   },
             options: _proxyModes,
             value: mode,
+            busy: editor.saving,
             onChanged: editable
                 ? (value) => value == 'manual'
                       ? _editProxy(context, settings)
@@ -1208,6 +1291,7 @@ class SettingsSection extends StatelessWidget {
               subtitle: tr('支持 HTTP、HTTPS、SOCKS5；仅保存在本机，不进入配置备份'),
               value: settings!.proxyUrl.isEmpty ? tr('未设置') : tr('已设置'),
               enabled: editable,
+              busy: editor.saving,
               onTap: () => _editProxy(context, settings),
             ),
         ],
@@ -1225,7 +1309,8 @@ class SettingsSection extends StatelessWidget {
           ),
         ],
       ),
-      if (settings != null) ..._sourceProxies(context, settings, editable),
+      if (settings != null)
+        ..._sourceProxies(context, settings, editable, editor.saving),
     ];
   }
 
@@ -1233,6 +1318,7 @@ class SettingsSection extends StatelessWidget {
     BuildContext context,
     ResourceSettings settings,
     bool editable,
+    bool saving,
   ) {
     final groups = <String, String>{
       for (final site in store.gatedSources(includeUnavailable: true))
@@ -1259,6 +1345,7 @@ class SettingsSection extends StatelessWidget {
               selected:
                   settings.sourceProxies[group] != null &&
                   settings.sourceProxies[group]?.mode != 'follow',
+              busy: saving,
               onTap: editable
                   ? () => _chooseSourceProxy(context, settings, group, name)
                   : null,
@@ -1308,9 +1395,14 @@ class SettingsSection extends StatelessWidget {
           _ProxyDialog(initial: settings.sourceProxies[group]?.url ?? ''),
     );
     if (address == null || !context.mounted) return;
+    // 清空保存 = 解除该站源单独代理（296 P2 清空输入
+    // 无法保存清除）。
     await _saveResource(
       context,
-      settings.withSourceProxy(group, SourceProxy('manual', address)),
+      settings.withSourceProxy(
+        group,
+        address.isEmpty ? null : SourceProxy('manual', address),
+      ),
     );
   }
 
@@ -1325,7 +1417,9 @@ class SettingsSection extends StatelessWidget {
     if (address == null || !context.mounted) return;
     await _saveResource(
       context,
-      settings.copyWith(proxyMode: 'manual', proxyUrl: address),
+      address.isEmpty
+          ? settings.copyWith(proxyMode: 'auto', proxyUrl: '')
+          : settings.copyWith(proxyMode: 'manual', proxyUrl: address),
     );
   }
 
@@ -1361,7 +1455,7 @@ class SettingsSection extends StatelessWidget {
                   '只重置当前用户的倍速、画质、弹幕、手势、播放内核与解码方式，其他用户不受影响。\n历史、收藏、追剧、接口和模块不受影响。',
                 )
               : tr(
-                  '外观、语言、播放、弹幕、下载、通知、更新等偏好恢复默认，代理与下载并发、在线模块仓库地址也恢复默认，老板键会被清除。\n保留：历史、收藏、追剧、搜索记录、影视接口、已安装模块、用户、TMDB 密钥、隐私浏览开关、站源开关与顺序。',
+                  '外观、语言、播放、弹幕、下载、通知、更新等偏好恢复默认，代理与下载并发、在线模块仓库地址也恢复默认，老板键会被清除。\n保留：历史、收藏、追剧、搜索记录、影视接口、已安装模块、用户、TMDB 密钥、隐私浏览开关、站源开关与顺序、WebDAV 自动同步配置（地址、账号与自动同步开关不动）。',
                 ),
         ),
         actions: [
@@ -1608,7 +1702,7 @@ class _UpdateCheckTileState extends State<_UpdateCheckTile> {
   Widget build(BuildContext context) => SettingsTile(
     title: tr('检查更新'),
     value: _busy ? tr('检查中') : null,
-    enabled: !_busy,
+    busy: _busy,
     onTap: _check,
   );
 }
@@ -1648,7 +1742,7 @@ class _AnnouncementTileState extends State<_AnnouncementTile> {
     title: tr('公告'),
     subtitle: tr('查看作者发布的最新公告'),
     value: _busy ? tr('加载中') : null,
-    enabled: !_busy,
+    busy: _busy,
     onTap: _open,
   );
 }
@@ -1711,7 +1805,7 @@ class _IgnoredUpdateTileState extends State<_IgnoredUpdateTile> {
           ? tr('启动不再提示当前最新版；有更新的版本仍会提示')
           : tr('已忽略 {0}，点按取消忽略', [ignored]),
       value: _busy ? tr('检查中') : null,
-      enabled: !_busy,
+      busy: _busy,
       onTap: _tap,
     );
   }
@@ -1753,7 +1847,7 @@ class _HongguoUpdateTileState extends State<_HongguoUpdateTile> {
   Widget build(BuildContext context) => SettingsTile(
     title: tr('检查红果模块更新'),
     value: _busy ? tr('检查中') : null,
-    enabled: !_busy,
+    busy: _busy,
     onTap: _check,
   );
 }
@@ -1798,7 +1892,8 @@ class _BackupCardState extends State<_BackupCard> {
                   '包含本地用户、追剧、观看记录、收藏、设置、站源开关和已安装模块清单；不含视频文件、影视配置地址、py/js 脚本、mihomo 订阅与 WebDAV 密码',
                 )
               : adminOnly,
-          enabled: admin && !_busy,
+          enabled: admin,
+          busy: _busy,
           onTap: () => _run(() => exportBackupFile(context, widget.store)),
         ),
         SettingsTile(
@@ -1806,7 +1901,8 @@ class _BackupCardState extends State<_BackupCard> {
           subtitle: admin
               ? tr('替换本机的用户、追剧、观看记录、设置和站源开关，已下载视频保留，完成后可安装备份里的模块')
               : adminOnly,
-          enabled: admin && !_busy,
+          enabled: admin,
+          busy: _busy,
           onTap: () => _run(() => restoreBackupFile(context, widget.store)),
         ),
       ],
@@ -1870,7 +1966,8 @@ class _RenderingTileState extends State<_RenderingTile> {
     title: tr('兼容渲染模式'),
     subtitle: tr('改用 Skia 渲染（关闭 Impeller），用于换了解码方式仍没有画面的设备'),
     value: _compatible ?? false,
-    onChanged: _compatible == null ? null : _switch,
+    busy: _compatible == null,
+    onChanged: _switch,
   );
 }
 
@@ -1987,6 +2084,7 @@ class _ProxyDialog extends StatefulWidget {
 
 class _ProxyDialogState extends State<_ProxyDialog> {
   late final _address = TextEditingController(text: widget.initial);
+  String? _error;
 
   @override
   void dispose() {
@@ -1996,7 +2094,16 @@ class _ProxyDialogState extends State<_ProxyDialog> {
 
   void _submit() {
     final address = _address.text.trim();
-    if (address.isNotEmpty) Navigator.pop(context, address);
+    // TV 非空但协议不对不保存：写明后果、保留已输入可改，
+    // 不把坏代理静默存下去导致全站连不上。手机口径不变。
+    if (AppScope.of(context).television &&
+        address.isNotEmpty &&
+        !RegExp(r'^(https?|socks5)://').hasMatch(address)) {
+      setState(() => _error = tr('代理地址无效，未保存：原代理不变，已输入保留，可改后再保存'));
+      return;
+    }
+    // 空地址也保存（清空代理），取消才返回 null。
+    Navigator.pop(context, address);
   }
 
   @override
@@ -2012,7 +2119,12 @@ class _ProxyDialogState extends State<_ProxyDialog> {
         decoration: InputDecoration(
           hintText: 'http://127.0.0.1:7890',
           helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
+          errorText: _error,
+          errorMaxLines: 2,
         ),
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
       ),
     ),
     actions: [
@@ -2157,13 +2269,17 @@ class _PrefHeader extends StatelessWidget {
 }
 
 /// 播放偏好 chips：与全站胶囊同档（高 30 / 字 12）；选中白底黑字。
+/// 整排挂锚点、选中 chip 带 selected 语义：进详情首落点与
+/// 搜索定位落当前值 chip，不落无意义的首 chip（如 0.5×）。
 class _PrefChips<T> extends StatelessWidget {
   const _PrefChips({
+    required this.anchorId,
     required this.options,
     required this.value,
     required this.onChanged,
     this.compact = false,
   });
+  final String anchorId;
   final Map<T, String> options;
   final T value;
   final ValueChanged<T> onChanged;
@@ -2174,12 +2290,16 @@ class _PrefChips<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = glassDarkOf(context);
-    return Wrap(
-      spacing: compact ? 6 : V3.chipGap,
-      runSpacing: compact ? 6 : V3.chipGap,
-      children: [
-        for (final option in options.entries)
-          FocusRing(
+    return SettingsItemAnchor(
+      id: anchorId,
+      child: Wrap(
+        spacing: compact ? 6 : V3.chipGap,
+        runSpacing: compact ? 6 : V3.chipGap,
+        children: [
+          for (final option in options.entries)
+            Semantics(
+              selected: option.key == value,
+              child: FocusRing(
             radius: 999,
             child: Material(
               color: option.key == value
@@ -2200,29 +2320,41 @@ class _PrefChips<T> extends StatelessWidget {
               clipBehavior: Clip.antiAlias,
               child: InkWell(
                 onTap: () => onChanged(option.key),
-                child: Container(
-                  height: compact ? 28 : V3.chipHeight,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 8 : V3.chipPaddingH,
+                // 焦点框/点击区保留最小内边距与最小宽，不贴字
+                // 收缩到文字宽度（282 审计 P2）。
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: compact ? 48 : 64,
+                    minHeight: compact ? 28 : V3.chipHeight,
                   ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    option.value,
-                    style: TextStyle(
-                      fontSize: V3.fontChip,
-                      fontWeight: FontWeight.w600,
-                      color: option.key == value
-                          ? V3.onPillWhite
-                          : dark
-                          ? V3.textPrimary
-                          : null,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 12 : V3.chipPaddingH,
+                      vertical: 4,
+                    ),
+                    child: Center(
+                      widthFactor: 1,
+                      child: Text(
+                        option.value,
+                        style: TextStyle(
+                          fontSize: V3.fontChip,
+                          fontWeight: FontWeight.w600,
+                          color: option.key == value
+                              ? V3.onPillWhite
+                              : dark
+                              ? V3.textPrimary
+                              : null,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

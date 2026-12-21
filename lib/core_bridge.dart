@@ -240,6 +240,27 @@ class CoverAsset {
   final Uint8List? bytes;
 }
 
+/// TMDB 封面响应上限：海报正常几百 KB，8MB 足够；
+/// 超限按封面不可用处理，不把异常大响应整包读进内存。
+const tmdbCoverMaxBytes = 8 * 1024 * 1024;
+
+/// 带上限收集响应字节：累计超 [maxBytes] 立即抛
+/// [AppFailure]（与封面不可用同口径），不继续读。
+@visibleForTesting
+Future<List<int>> collectCoverBytesLimited(
+  Stream<List<int>> stream, {
+  int maxBytes = tmdbCoverMaxBytes,
+}) async {
+  final bytes = <int>[];
+  await for (final chunk in stream) {
+    if (bytes.length + chunk.length > maxBytes) {
+      throw AppFailure(tr('海报暂不可用'));
+    }
+    bytes.addAll(chunk);
+  }
+  return bytes;
+}
+
 abstract class AppRepository {
   Future<void> syncIncognito(String mode, {bool clear = false}) async {}
   Future<void> resetNetwork() async {}
@@ -263,6 +284,7 @@ abstract class AppRepository {
   }) async => throw AppFailure(tr('当前环境不支持代理内核'));
   Future<List<MihomoGroup>> mihomoGroups() async => const [];
   Future<String> mihomoLocalConfig() async => '';
+  Future<String> mihomoSubscriptionUrl() async => '';
   final catalogUpdates = CatalogUpdates();
   final _downloadListeners = <VoidCallback>[];
   void addDownloadListener(VoidCallback listener) =>
@@ -587,6 +609,15 @@ class NativeRepository extends AppRepository {
   Future<String> mihomoLocalConfig() async {
     _adminPermission();
     final data = await _call({'action': 'mihomoLocalConfig'});
+    return data['text'] as String? ?? '';
+  }
+
+  /// 订阅地址完整值只给管理员编辑弹窗预填（状态只回主机名）：
+  /// 弹窗恒空时打开直接保存会覆盖清空已有订阅。
+  @override
+  Future<String> mihomoSubscriptionUrl() async {
+    _adminPermission();
+    final data = await _call({'action': 'mihomoSubscriptionUrl'});
     return data['text'] as String? ?? '';
   }
 
@@ -1763,9 +1794,14 @@ class NativeRepository extends AppRepository {
       cacheDirectory != null
           ? Future.value(cacheDirectory)
           : getApplicationCacheDirectory(),
-      externalDirectory != null || !Platform.isAndroid
+      externalDirectory != null
           ? Future<Directory?>.value(externalDirectory)
-          : getExternalStorageDirectory(),
+          : Platform.isAndroid
+          ? getExternalStorageDirectory()
+          // PC 路径语义：默认下载目录系统 Downloads/Candy（完整磁盘
+          // 路径），旧 support/downloads 有任务时核心自动保留旧址。
+          // 个别平台无系统下载目录时回退核心默认，不挡启动。
+          : getDownloadsDirectory().catchError((Object _) => null),
     ).wait;
     if (!background) {
       DiaryService.nativeLogPath = path.join(directory.path, 'logs', 'app.log');
@@ -1774,7 +1810,11 @@ class NativeRepository extends AppRepository {
       'action': 'initialize',
       'directory': directory.path,
       'cache': cache.path,
-      if (external != null) 'downloads': path.join(external.path, 'downloads'),
+      if (external != null)
+        'downloads': path.join(
+          external.path,
+          Platform.isAndroid ? 'downloads' : 'Candy',
+        ),
     });
     _initialized = true;
     if (imageCacheBudget != null) {
@@ -1923,12 +1963,22 @@ class NativeRepository extends AppRepository {
   @override
   Future<CoverAsset> cover(Drama drama, {bool force = false}) {
     final key = '${drama.id}\u0000${drama.cover}';
-    if (force) return _loadCover(drama, key, force: true);
-    final pending = _coverInflight[key];
+    // force 用独立 inflight key 去重：多处同时重试只发一轮，
+    // 且不与普通请求串结果（普通在途可能是旧缓存路径，
+    // force 必须真重取；force 在途也不能让普通请求搭车
+    // 拿到绕过缓存的结果语义）。两路各自完成、各自记账。
+    final inflightKey = force ? '$key\u0000force' : key;
+    final pending = _coverInflight[inflightKey];
     if (pending != null) return pending;
-    final future = _loadCover(drama, key);
-    _coverInflight[key] = future;
-    future.whenComplete(() => _coverInflight.remove(key)).ignore();
+    final future = _loadCover(drama, key, force: force);
+    _coverInflight[inflightKey] = future;
+    future
+        .whenComplete(() {
+          if (identical(_coverInflight[inflightKey], future)) {
+            _coverInflight.remove(inflightKey);
+          }
+        })
+        .ignore();
     return future;
   }
 
@@ -1970,10 +2020,10 @@ class NativeRepository extends AppRepository {
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw AppFailure(tr('海报暂不可用'));
         }
-        final bytes = await response.fold<List<int>>(
-          [],
-          (all, chunk) => all..addAll(chunk),
-        );
+        if (response.contentLength > tmdbCoverMaxBytes) {
+          throw AppFailure(tr('海报暂不可用'));
+        }
+        final bytes = await collectCoverBytesLimited(response);
         if (epoch != access?.profileEpoch) {
           throw AppFailure(tr('用户已切换，请重新操作'));
         }

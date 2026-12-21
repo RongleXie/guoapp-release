@@ -477,15 +477,21 @@ class Episode {
   String get label => named ? title.trim() : tr('第 {0} 集', [number]);
 }
 
-/// 选集分组大小：详情/竖屏/横屏/TV 统一 1-20、21-40… 分组切换。
+/// 选集分组大小：手机/PC 详情/竖屏/横屏 1-20、21-40… 分组切换。
+/// TV 详情与 TV 播放选集面板共用 tvEpisodeRangeSize（50，见
+/// episode_order.dart），经 [size] 传入，不改手机/PC 口径。
 const episodeGroupSize = 20;
 
-int episodeGroupCount(int count) =>
-    count <= 0 ? 0 : (count + episodeGroupSize - 1) ~/ episodeGroupSize;
+int episodeGroupCount(int count, {int size = episodeGroupSize}) =>
+    count <= 0 ? 0 : (count + size - 1) ~/ size;
 
-String episodeGroupLabel(List<Episode> episodes, int group) {
-  final start = group * episodeGroupSize;
-  final end = (start + episodeGroupSize).clamp(0, episodes.length) - 1;
+String episodeGroupLabel(
+  List<Episode> episodes,
+  int group, {
+  int size = episodeGroupSize,
+}) {
+  final start = group * size;
+  final end = (start + size).clamp(0, episodes.length) - 1;
   return '${episodes[start].number}-${episodes[end].number}';
 }
 

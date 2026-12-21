@@ -2,12 +2,41 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import 'music_models.dart';
 
 /// 平台搜索（落雪本体内置的那部分）：音源脚本只解析播放地址，
 /// 歌曲/歌单检索走各平台公开接口，产出的 musicInfo 与落雪格式一致。
 /// 咪咕搜索接口已多次变更，暂不内置（脚本仍可解析其歌曲）。
 class PlatformSearch {
+  /// 平台搜索 JSON 响应上限：搜索结果正常几十 KB，
+  /// 4MB 足够；超限抛 StateError 走现有搜索失败口径
+  /// （全平台合并时该平台记空、单平台向上报错），
+  /// 不把异常大响应整包读进内存再 jsonDecode。
+  static const maxJsonBytes = 4 * 1024 * 1024;
+
+  /// 歌单详情（全量歌曲）上限：大歌单几千首时网易/QQ 的
+  /// 全量响应可超过搜索的 4MB，按搜索上限会误杀正常大
+  /// 歌单；详情类单独放宽到 16MB，仍防异常大响应整包入内存。
+  static const playlistMaxJsonBytes = 16 * 1024 * 1024;
+
+  /// 带上限收集响应字节，累计超 [maxBytes] 立即抛 StateError。
+  @visibleForTesting
+  static Future<List<int>> collectJsonBytesLimited(
+    Stream<List<int>> stream, {
+    int maxBytes = maxJsonBytes,
+  }) async {
+    final bytes = <int>[];
+    await for (final chunk in stream) {
+      if (bytes.length + chunk.length > maxBytes) {
+        throw StateError('platform search response too large');
+      }
+      bytes.addAll(chunk);
+    }
+    return bytes;
+  }
+
   static const _ua =
       'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
@@ -15,6 +44,7 @@ class PlatformSearch {
   static Future<Object?> _getJson(
     String url, {
     Map<String, String> headers = const {},
+    int maxBytes = maxJsonBytes,
   }) async {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
@@ -25,10 +55,10 @@ class PlatformSearch {
       final response = await request.close().timeout(
         const Duration(seconds: 15),
       );
-      final bytes = await response.fold<List<int>>(
-        <int>[],
-        (all, chunk) => all..addAll(chunk),
-      );
+      if (response.contentLength > maxBytes) {
+        throw StateError('platform search response too large');
+      }
+      final bytes = await collectJsonBytesLimited(response, maxBytes: maxBytes);
       var text = utf8.decode(bytes, allowMalformed: true).trim();
       final start = text.indexOf('{');
       final end = text.lastIndexOf('}');
@@ -474,6 +504,7 @@ class PlatformSearch {
       await _getJson(
         'https://music.163.com/api/v1/playlist/detail?id=$id',
         headers: {'Referer': 'https://music.163.com/'},
+        maxBytes: playlistMaxJsonBytes,
       ),
     );
     final detail = _map(data['playlist']);
@@ -494,6 +525,7 @@ class PlatformSearch {
           'https://music.163.com/api/song/detail'
           '?ids=${Uri.encodeQueryComponent(jsonEncode(batch))}',
           headers: {'Referer': 'https://music.163.com/'},
+          maxBytes: playlistMaxJsonBytes,
         ),
       );
       for (final item in _list(songsData['songs'])) {
@@ -517,6 +549,7 @@ class PlatformSearch {
           'http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=$id'
           '&pn=$page&rn=100&encode=utf8&keyset=pl2012&identity=kuwo'
           '&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1',
+          maxBytes: playlistMaxJsonBytes,
         ),
       );
       final list = _list(data['musiclist']);
@@ -562,6 +595,7 @@ class PlatformSearch {
         await _getJson(
           'http://mobilecdn.kugou.com/api/v3/special/song'
           '?specialid=${playlist.id}&page=$page&pagesize=100',
+          maxBytes: playlistMaxJsonBytes,
         ),
       );
       final list = _list(_map(data['data'])['info']);
@@ -622,6 +656,7 @@ class PlatformSearch {
         '&format=json&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8'
         '&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0',
         headers: {'Referer': 'https://y.qq.com/'},
+        maxBytes: playlistMaxJsonBytes,
       ),
     );
     final cdlist = _list(data['cdlist']);

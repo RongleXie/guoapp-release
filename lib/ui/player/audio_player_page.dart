@@ -21,6 +21,7 @@ import '../widgets/contained_slider.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/follow_button.dart';
+import '../widgets/tv_focus_sections.dart';
 import 'cast_page.dart';
 import 'episode_grid.dart';
 import 'mini_player.dart';
@@ -62,6 +63,18 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   // 拖动只动指示器：局部刷新，不整页 setState（见竖屏同口径）。
   final _seekValue = ValueNotifier<double?>(null);
   bool _showPlaylist = true;
+  // TV/pad 显式节点池：头行/关注/进度/控制行/音量/动作行
+  // /选集侧栏分季钮逐个登记，方向键走 tvSectionKey 分区
+  // 表（此前零节点零页键，遥控只能靠几何遍历、首焦悬空）。
+  final _nodes = <String, FocusNode>{};
+
+  FocusNode _node(String id) =>
+      _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'audio-$id'));
+
+  bool get _remote {
+    final form = AppScope.formFactorOf(context);
+    return form == FormFactor.television || form == FormFactor.pad;
+  }
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -114,6 +127,9 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       unawaited(subscription.cancel());
     }
     _seekValue.dispose();
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -242,6 +258,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               children: [
                 for (final season in seasons)
                   ChoiceChip(
+                    autofocus: _remote && season.drama.id == current,
                     label: Text(season.label),
                     selected: season.drama.id == current,
                     showCheckmark: false,
@@ -324,6 +341,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             ),
             if (!compact)
               IconButton(
+                autofocus: _remote,
                 onPressed: () => Navigator.pop(context),
                 icon: const Icon(Icons.close_rounded),
                 tooltip: tr('关闭'),
@@ -338,6 +356,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             children: [
               for (final choice in choices)
                 ChoiceChip(
+                  autofocus: _remote && choice.selected,
                   label: Text(choice.label),
                   selected: choice.selected,
                   showCheckmark: false,
@@ -382,38 +401,56 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     value: AppTheme.systemBars(Brightness.dark),
     child: Theme(
       data: playerTheme(context),
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: DesktopPlayerShortcuts(
-          controller: _inputs,
-          child: PlayerPointerRegion(
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) {
+          if (!_remote) return KeyEventResult.ignored;
+          // 分区：头行 → 关注/进度滑杆（左右调进度、上下
+          // 逃逸）→ 控制行 → 音量行 → 动作行；宽屏选集
+          // 侧栏格子同表逐行可达。左边缘交外层。
+          // 侧栏选集当前集=selected：上下同列落不劫持；
+          // 本页无页签/胶囊行需 selected 优先。
+          return tvSectionPageKey(
+            context,
+            event,
+            leftEdgeIgnored: true,
+            selectedPriority: false,
+          );
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: DesktopPlayerShortcuts(
             controller: _inputs,
-            wheel: false,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                CoverBackdrop(
-                  drama: _session.detail.drama,
-                  sigma: 48,
-                  opacity: 1,
-                  overlay: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x59000000), Color(0xB3000000)],
+            child: PlayerPointerRegion(
+              controller: _inputs,
+              wheel: false,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CoverBackdrop(
+                    drama: _session.detail.drama,
+                    sigma: 48,
+                    opacity: 1,
+                    overlay: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x59000000), Color(0xB3000000)],
+                    ),
                   ),
-                ),
-                LayoutBuilder(
-                  builder: (context, box) {
-                    if (box.maxWidth >= 820) {
-                      return SafeArea(child: _desktopWide(box));
-                    }
-                    if (box.maxWidth > box.maxHeight && box.maxWidth >= 600) {
-                      return SafeArea(child: _compactWide(box));
-                    }
-                    return _narrow();
-                  },
-                ),
-              ],
+                  LayoutBuilder(
+                    builder: (context, box) {
+                      if (box.maxWidth >= 820) {
+                        return SafeArea(child: _desktopWide(box));
+                      }
+                      if (box.maxWidth > box.maxHeight && box.maxWidth >= 600) {
+                        return SafeArea(child: _compactWide(box));
+                      }
+                      return _narrow();
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -590,6 +627,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                     if (seasons.isNotEmpty)
                       Builder(
                         builder: (anchor) => TextButton.icon(
+                          focusNode: _node('seasons'),
                           onPressed: () => unawaited(_openSeasonsMenu(anchor)),
                           style: TextButton.styleFrom(
                             foregroundColor: Colors.white.withValues(alpha: .9),
@@ -642,6 +680,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             spacing: 8,
             children: [
               IconButton(
+                focusNode: _node('back'),
                 onPressed: () => unawaited(Navigator.maybePop(context)),
                 icon: const Icon(Icons.arrow_back_rounded),
                 color: Colors.white,
@@ -679,6 +718,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               ),
               if (widget.onMiniWindow case final mini?)
                 IconButton(
+                  focusNode: _node('mini'),
                   onPressed: mini,
                   icon: const Icon(Icons.picture_in_picture_alt_rounded),
                   color: Colors.white.withValues(alpha: .85),
@@ -695,6 +735,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         children: [
           const SizedBox(width: 4),
           IconButton(
+            focusNode: _node('back'),
             onPressed: () => unawaited(Navigator.maybePop(context)),
             icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
             color: Colors.white,
@@ -738,6 +779,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 ),
               ),
               TextButton(
+                focusNode: _node('save-retry'),
                 onPressed: _session.saveProgress,
                 child: Text(tr('重试保存')),
               ),
@@ -864,6 +906,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           ),
         ),
         FollowIcon(
+          focusNode: _node('follow'),
           store: widget.store,
           drama: drama,
           color: Colors.white,
@@ -881,6 +924,22 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     }
     return '';
   }
+
+  /// 保焦钮语义：未就绪/无上下集/busy 时钮不禁用（保焦
+  /// 拦动作），但读屏不能报可操作——禁用态用
+  /// Semantics(enabled:false)+ExcludeSemantics 只报
+  /// 禁用按钮名；可用态外层透明、钮自身语义照常。树
+  /// 结构恒定只改属性，状态翻转不重挂丢焦。
+  Widget _guardedSemantics({
+    required bool enabled,
+    required String label,
+    required Widget child,
+  }) => Semantics(
+    button: enabled ? null : true,
+    enabled: enabled ? null : false,
+    label: enabled ? null : label,
+    child: ExcludeSemantics(excluding: !enabled, child: child),
+  );
 
   Widget _progress() {
     final session = _session;
@@ -929,7 +988,10 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               ),
             ),
             child: ContainedSlider(
+              // 未就绪保焦拦调值：语义报禁用不报可操作。
+              enabled: seekable,
               slider: Slider(
+                focusNode: _node('progress'),
                 value: position,
                 max: max,
                 secondaryTrackValue: state.buffer.inMilliseconds
@@ -940,9 +1002,11 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 onChangeStart: seekable
                     ? (value) => _seekValue.value = value
                     : null,
+                // 未就绪也保焦可达（禁用滑杆遥控上不去、就绪
+                // 前后焦点行忽有忽无），调值动作拦下不生效。
                 onChanged: seekable
                     ? (value) => _seekValue.value = value
-                    : null,
+                    : (_) {},
                 onChangeEnd: (value) async {
                   if (seekable) {
                     await session.seekTo(Duration(milliseconds: value.round()));
@@ -986,6 +1050,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       spacing: 8,
       children: [
         IconButton(
+          focusNode: _node('mute'),
           onPressed: _session.toggleMute,
           icon: Icon(icon, size: 20),
           color: Colors.white.withValues(alpha: .78),
@@ -1006,6 +1071,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             ),
             child: ContainedSlider(
               slider: Slider(
+                focusNode: _node('volume'),
                 value: volume,
                 max: _session.volumeMax,
                 semanticFormatterCallback: (value) =>
@@ -1041,68 +1107,96 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Builder(
-          builder: (anchor) => SizedBox.square(
-            dimension: 48,
-            child: TextButton(
-              onPressed: session.ready
-                  ? () => unawaited(_openSpeed(anchor: wide ? anchor : null))
-                  : null,
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.white,
-                disabledForegroundColor: Colors.white38,
-                padding: EdgeInsets.zero,
-                shape: const CircleBorder(),
-                textStyle: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
+        _guardedSemantics(
+          enabled: session.ready,
+          label: tr('倍速'),
+          child: Builder(
+            builder: (anchor) => SizedBox.square(
+              dimension: 48,
+              child: TextButton(
+                focusNode: _node('speed'),
+                // 未就绪保焦拦动作不禁用（禁用正聚焦钮会掉焦），
+                // 灰字照旧示不可用。
+                onPressed: session.ready
+                    ? () => unawaited(_openSpeed(anchor: wide ? anchor : null))
+                    : () {},
+                style: TextButton.styleFrom(
+                  foregroundColor: session.ready
+                      ? Colors.white
+                      : Colors.white38,
+                  disabledForegroundColor: Colors.white38,
+                  padding: EdgeInsets.zero,
+                  shape: const CircleBorder(),
+                  textStyle: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
+                child: Text(speedLabel(session.speed)),
               ),
-              child: Text(speedLabel(session.speed)),
             ),
           ),
         ),
-        IconButton(
-          onPressed: session.hasPrevious
-              ? () => unawaited(session.previous())
-              : null,
-          icon: const Icon(Icons.skip_previous_rounded, size: 40),
-          color: Colors.white,
-          disabledColor: Colors.white38,
-          tooltip: tr('上一集'),
+        _guardedSemantics(
+          enabled: session.hasPrevious,
+          label: tr('上一集'),
+          child: IconButton(
+            focusNode: _node('previous'),
+            onPressed: session.hasPrevious
+                ? () => unawaited(session.previous())
+                : () {},
+            icon: const Icon(Icons.skip_previous_rounded, size: 40),
+            color: session.hasPrevious ? Colors.white : Colors.white38,
+            disabledColor: Colors.white38,
+            tooltip: tr('上一集'),
+          ),
         ),
-        SizedBox.square(
-          dimension: 72,
-          child: busy
-              ? const Padding(
-                  padding: EdgeInsets.all(18),
-                  child: CircularProgressIndicator(
-                    strokeWidth: 3,
-                    color: Colors.white,
-                  ),
-                )
-              : IconButton(
-                  onPressed: session.togglePlayback,
-                  icon: Icon(
+        _guardedSemantics(
+          enabled: !busy,
+          label: session.paused ? tr('播放') : tr('暂停'),
+          child: SizedBox.square(
+            dimension: 72,
+            // busy 时钮不卸载只换转圈（此前整钮换 Padding，
+            // 正聚焦掉 scope）；遥控首焦落播放钮。
+            child: IconButton(
+              focusNode: _node('play'),
+              autofocus: _remote,
+              onPressed: busy ? () {} : session.togglePlayback,
+              icon: busy
+                  ? const SizedBox.square(
+                      dimension: 36,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Icon(
                     session.paused
                         ? Icons.play_arrow_rounded
                         : Icons.pause_rounded,
                     size: 60,
                   ),
-                  color: Colors.white,
-                  tooltip: session.paused ? tr('播放') : tr('暂停'),
-                ),
+              color: Colors.white,
+              tooltip: session.paused ? tr('播放') : tr('暂停'),
+            ),
+          ),
+        ),
+        _guardedSemantics(
+          enabled: session.hasNextOrSeason,
+          label: tr('下一集'),
+          child: IconButton(
+            focusNode: _node('next'),
+            onPressed: session.hasNextOrSeason
+                ? () => unawaited(session.next())
+                : () {},
+            icon: const Icon(Icons.skip_next_rounded, size: 40),
+            color: session.hasNextOrSeason ? Colors.white : Colors.white38,
+            disabledColor: Colors.white38,
+            tooltip: tr('下一集'),
+          ),
         ),
         IconButton(
-          onPressed: session.hasNextOrSeason
-              ? () => unawaited(session.next())
-              : null,
-          icon: const Icon(Icons.skip_next_rounded, size: 40),
-          color: Colors.white,
-          disabledColor: Colors.white38,
-          tooltip: tr('下一集'),
-        ),
-        IconButton(
+          focusNode: _node('episodes'),
           onPressed: hasSidebar
               ? () => setState(() => _showPlaylist = !_showPlaylist)
               : () => unawaited(_openEpisodes()),
@@ -1127,6 +1221,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       children: [
         Builder(
           builder: (anchor) => IconButton(
+            focusNode: _node('sleep'),
             onPressed: () =>
                 unawaited(_openSleep(anchor: wide ? anchor : null)),
             icon: Icon(
@@ -1138,6 +1233,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         ),
         if (_canDownload)
           IconButton(
+            focusNode: _node('download'),
             onPressed: _openDownloads,
             icon: const Icon(Icons.download_rounded),
             color: idle,
@@ -1145,6 +1241,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           ),
         if (castSupported)
           IconButton(
+            focusNode: _node('cast'),
             onPressed: () => unawaited(startCast(context, session)),
             icon: const Icon(Icons.cast_rounded),
             color: idle,
@@ -1152,6 +1249,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           ),
         Builder(
           builder: (anchor) => IconButton(
+            focusNode: _node('settings'),
             onPressed: () =>
                 unawaited(_openSettings(anchor: wide ? anchor : null)),
             icon: const Icon(Icons.more_horiz_rounded),

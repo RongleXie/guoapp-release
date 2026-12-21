@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../app_scope.dart';
@@ -19,6 +20,11 @@ class CategoryTabs<T> extends StatefulWidget {
     this.onShowAll,
     this.pager,
     this.v3 = false,
+    this.selectedFocusNode,
+    this.focusNodeOf,
+    this.onDown,
+    this.onUp,
+    this.onLeftEdge,
   });
   final List<ChoiceOption<T>> options;
   final T selected;
@@ -26,6 +32,15 @@ class CategoryTabs<T> extends StatefulWidget {
 
   /// 胶囊分类：选中白底黑字，未选玻璃底（与首页一致）。
   final bool v3;
+  final FocusNode? selectedFocusNode;
+
+  /// 每胶囊的焦点节点（TV/平板显式左右链）；不传走几何遍历。
+  final FocusNode Function(T value)? focusNodeOf;
+
+  /// 胶囊下键 / 上键 / 首胶囊左键出口（进网格 / 回顶栏 / 回侧栏）。
+  final VoidCallback? onDown;
+  final VoidCallback? onUp;
+  final VoidCallback? onLeftEdge;
   final ValueChanged<T> onSelected;
   final void Function(BuildContext anchor)? onShowAll;
 
@@ -38,6 +53,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   final _viewport = GlobalKey();
   final _keys = <T, GlobalKey>{};
   final _row = GlobalKey();
+  final _showAllFocus = FocusNode(debugLabel: 'category-show-all');
   bool _overflows = false;
   Rect? _indicator;
   bool _sliding = false;
@@ -62,7 +78,106 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   @override
   void dispose() {
     _scroll.dispose();
+    _showAllFocus.dispose();
     super.dispose();
+  }
+
+  /// 胶囊先滚再落焦：下一胶囊未构建时先滚本行再落焦，
+  /// 长按连发 immediate 不叠动画。
+  void _focusTabNode(
+    FocusNode node, {
+    required bool forward,
+    required bool repeat,
+  }) {
+    if (focusNodeAttached(node)) {
+      revealFocus(node);
+      return;
+    }
+    ensureFocus(
+      node,
+      scrollIntoView: () {
+        if (!_scroll.hasClients) return;
+        final position = _scroll.position;
+        final target = (position.pixels + (forward ? 180 : -180)).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        if (repeat) {
+          position.jumpTo(target);
+        } else {
+          position.animateTo(
+            target,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      },
+    );
+  }
+
+  /// TV/平板胶囊显式方向键：左右依次走相邻胶囊（右端续
+  /// 全部分类钮），下进内容、上回顶栏、首个左回侧栏；
+  /// 不靠几何遍历跳搜索框/侧栏/屏外页。
+  KeyEventResult _onTabKey(int index, KeyEvent event) {
+    if (event is KeyUpEvent || widget.focusNodeOf == null) {
+      return KeyEventResult.ignored;
+    }
+    final form = AppScope.formFactorOf(context);
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    if (form != FormFactor.pad && !AppScope.tvLayoutOf(context)) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowRight:
+        if (index + 1 < widget.options.length) {
+          _focusTabNode(
+            widget.focusNodeOf!(widget.options[index + 1].value),
+            forward: true,
+            repeat: event is KeyRepeatEvent,
+          );
+        } else if (focusNodeAttached(_showAllFocus)) {
+          revealFocus(_showAllFocus);
+        }
+      case LogicalKeyboardKey.arrowLeft:
+        if (index > 0) {
+          _focusTabNode(
+            widget.focusNodeOf!(widget.options[index - 1].value),
+            forward: false,
+            repeat: event is KeyRepeatEvent,
+          );
+        } else {
+          widget.onLeftEdge?.call();
+        }
+      case LogicalKeyboardKey.arrowDown:
+        widget.onDown?.call();
+      case LogicalKeyboardKey.arrowUp:
+        widget.onUp?.call();
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _onShowAllKey(KeyEvent event) {
+    if (event is KeyUpEvent || widget.focusNodeOf == null) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.arrowLeft:
+        if (widget.options.isNotEmpty) {
+          final node = widget.focusNodeOf!(widget.options.last.value);
+          if (focusNodeAttached(node)) revealFocus(node);
+        }
+      case LogicalKeyboardKey.arrowDown:
+        widget.onDown?.call();
+      case LogicalKeyboardKey.arrowUp:
+        widget.onUp?.call();
+      case LogicalKeyboardKey.arrowRight:
+        break;
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
   }
 
   /// 选中胶囊滚入：只滚本行（不连带外层竖向列表，如 TV 分类行在
@@ -124,7 +239,10 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   @override
   Widget build(BuildContext context) {
     if (widget.v3) return _v3Build(context);
-    final form = AppScope.formFactorOf(context);
+    // 版式认 tvLayout：PC A 方案走 TV 胶囊尺寸/行高。
+    final form = AppScope.tvLayoutOf(context)
+        ? FormFactor.television
+        : AppScope.formFactorOf(context);
     final colors = Theme.of(context).colorScheme;
     final (height, fontSize, padding, fade) = switch (form) {
       FormFactor.phone => (40.0, 14.0, 12.0, 32.0),
@@ -143,10 +261,16 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
       final onShowAll? when _overflows => Padding(
         padding: EdgeInsets.only(right: television ? 10 : 0),
         child: Builder(
-          builder: (anchor) => BarButton(
-            icon: Icons.grid_view_rounded,
-            tooltip: tr('全部分类'),
-            onPressed: () => onShowAll(anchor),
+          builder: (anchor) => Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: (_, event) => _onShowAllKey(event),
+            child: BarButton(
+              icon: Icons.grid_view_rounded,
+              tooltip: tr('全部分类'),
+              focusNode: _showAllFocus,
+              onPressed: () => onShowAll(anchor),
+            ),
           ),
         ),
       ),
@@ -178,18 +302,30 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            for (final option in widget.options)
+                            for (var i = 0; i < widget.options.length; i++)
                               KeyedSubtree(
                                 key: _keys.putIfAbsent(
-                                  option.value,
+                                  widget.options[i].value,
                                   GlobalKey.new,
                                 ),
-                                child: _Tab(
-                                  label: option.label,
-                                  selected: option.value == widget.selected,
-                                  fontSize: fontSize,
-                                  padding: padding,
-                                  onTap: () => widget.onSelected(option.value),
+                                child: Focus(
+                                  canRequestFocus: false,
+                                  skipTraversal: true,
+                                  onKeyEvent: (_, event) => _onTabKey(i, event),
+                                  child: _Tab(
+                                    label: widget.options[i].label,
+                                    selected:
+                                        widget.options[i].value ==
+                                        widget.selected,
+                                    fontSize: fontSize,
+                                    padding: padding,
+                                    focusNode: widget.focusNodeOf?.call(
+                                      widget.options[i].value,
+                                    ),
+                                    onTap: () => widget.onSelected(
+                                      widget.options[i].value,
+                                    ),
+                                  ),
                                 ),
                               ),
                           ],
@@ -271,7 +407,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
     _keys.removeWhere(
       (value, _) => !widget.options.any((option) => option.value == value),
     );
-    final television = AppScope.formFactorOf(context) == FormFactor.television;
+    final television = AppScope.tvLayoutOf(context);
     // 与首页分类行同高同距，胶囊间距走令牌。
     return SizedBox(
       height: television ? V3.chipRowHeightTv : V3.chipRowHeight,
@@ -288,20 +424,37 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    for (final option in widget.options)
+                    for (var i = 0; i < widget.options.length; i++)
                       Padding(
                         padding: EdgeInsets.only(
                           right: television ? V3.chipGapTv : V3.chipGap,
                         ),
                         child: KeyedSubtree(
-                          key: _keys.putIfAbsent(option.value, GlobalKey.new),
-                          child: FocusRing(
-                            radius: 999,
-                            child: GlassChip(
-                              label: option.label,
-                              television: television,
-                              selected: option.value == widget.selected,
-                              onTap: () => widget.onSelected(option.value),
+                          key: _keys.putIfAbsent(
+                            widget.options[i].value,
+                            GlobalKey.new,
+                          ),
+                          child: Focus(
+                            canRequestFocus: false,
+                            skipTraversal: true,
+                            onKeyEvent: (_, event) => _onTabKey(i, event),
+                            child: FocusRing(
+                              radius: 999,
+                              child: GlassChip(
+                                focusNode:
+                                    widget.focusNodeOf?.call(
+                                      widget.options[i].value,
+                                    ) ??
+                                    (widget.options[i].value == widget.selected
+                                        ? widget.selectedFocusNode
+                                        : null),
+                                label: widget.options[i].label,
+                                television: television,
+                                selected:
+                                    widget.options[i].value == widget.selected,
+                                onTap: () =>
+                                    widget.onSelected(widget.options[i].value),
+                              ),
                             ),
                           ),
                         ),
@@ -316,12 +469,18 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
           if (_overflows)
             if (widget.onShowAll case final onShowAll?)
               Builder(
-                builder: (anchor) => BarButton(
-                  icon: Icons.grid_view_rounded,
-                  tooltip: tr('全部分类'),
-                  // 分类行高 34/38，钮收进行高内不溢出。
-                  size: television ? 36 : 32,
-                  onPressed: () => onShowAll(anchor),
+                builder: (anchor) => Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: (_, event) => _onShowAllKey(event),
+                  child: BarButton(
+                    icon: Icons.grid_view_rounded,
+                    tooltip: tr('全部分类'),
+                    focusNode: _showAllFocus,
+                    // 分类行高 34/38，钮收进行高内不溢出。
+                    size: television ? 36 : 32,
+                    onPressed: () => onShowAll(anchor),
+                  ),
                 ),
               ),
         ],
@@ -337,12 +496,14 @@ class _Tab extends StatelessWidget {
     required this.fontSize,
     required this.padding,
     required this.onTap,
+    this.focusNode,
   });
   final String label;
   final bool selected;
   final double fontSize;
   final double padding;
   final VoidCallback onTap;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -353,6 +514,7 @@ class _Tab extends StatelessWidget {
         radius: 8,
         offset: 2,
         child: InkWell(
+          focusNode: focusNode,
           onTap: onTap,
           focusColor: Colors.transparent,
           borderRadius: BorderRadius.circular(8),

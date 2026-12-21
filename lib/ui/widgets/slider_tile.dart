@@ -84,6 +84,8 @@ class _SliderTileState extends State<SliderTile> {
               label,
             ],
           ),
+          // 焦点环外扩不压标题/说明文字（同虚化滑杆 P2）。
+          const SizedBox(height: 6),
           SizedBox(
             height: 40,
             child: SliderTheme(
@@ -93,31 +95,32 @@ class _SliderTileState extends State<SliderTile> {
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
               ),
               child: MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(navigationMode: NavigationMode.directional),
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(navigationMode: NavigationMode.directional),
                 // TV 焦点环：滑杆聚焦必须看得见停在哪一条。
                 child: FocusRing(
                   radius: 12,
                   scale: 1,
                   child: ContainedSlider(
-                  slider: Slider(
-                    value: value.clamp(widget.min, widget.max),
-                    min: widget.min,
-                    max: widget.max,
-                    divisions: widget.divisions,
-                    label: widget.label?.call(value),
-                    semanticFormatterCallback: widget.label,
-                    onChangeStart: (_) => _dragging = true,
-                    onChanged: (next) => setState(() => _draft = next),
-                    onChangeEnd: (next) {
-                      _dragging = false;
-                      if (next == widget.value) {
-                        setState(() => _draft = null);
-                      } else {
-                        widget.onChanged(next);
-                      }
-                    },
-                  ),
+                    slider: Slider(
+                      value: value.clamp(widget.min, widget.max),
+                      min: widget.min,
+                      max: widget.max,
+                      divisions: widget.divisions,
+                      label: widget.label?.call(value),
+                      semanticFormatterCallback: widget.label,
+                      onChangeStart: (_) => _dragging = true,
+                      onChanged: (next) => setState(() => _draft = next),
+                      onChangeEnd: (next) {
+                        _dragging = false;
+                        if (next == widget.value) {
+                          setState(() => _draft = null);
+                        } else {
+                          widget.onChanged(next);
+                        }
+                      },
+                    ),
                   ),
                 ),
               ),

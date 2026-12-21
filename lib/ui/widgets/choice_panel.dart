@@ -66,7 +66,11 @@ Future<T?> showChoicePanel<T>({
   bool showAllGroup = true,
   Widget? header,
 }) {
-  final form = AppScope.formFactorOf(context);
+  // 版式认 tvLayout：PC A 方案走 TV 右侧抽屉面板，
+  // 鼠标单击/滚轮/点遮罩关闭照常；面板内输入框仍真键盘。
+  final form = AppScope.tvLayoutOf(context)
+      ? FormFactor.television
+      : AppScope.formFactorOf(context);
   final twoLine = options.any((option) => option.translate != null);
   final columns = switch (form) {
     FormFactor.phone => grid.phone,
@@ -199,21 +203,60 @@ class _ChoicePanel<T> extends StatefulWidget {
 
 class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
   String? _group;
+  ScrollController? _gridScroll;
+  String? _scrollGroup;
+
+  double get _extent => switch ((widget.form, widget.twoLine)) {
+    (FormFactor.phone, false) => 36.0,
+    (FormFactor.phone, true) => 50.0,
+    (FormFactor.pad || FormFactor.window, false) => 34.0,
+    (FormFactor.pad || FormFactor.window, true) => 48.0,
+    (FormFactor.television, false) => 42.0,
+    (FormFactor.television, true) => 56.0,
+  };
+
+  /// 选中项预滚偏移（残留 P1 弹窗落点）：GridView.builder
+  /// 屏外项不构建，选中站源排在深处时 autofocus 永不触发、
+  /// 焦点停路由 scope 方向键全死。按选中行预滚到该行，
+  /// 选中格构建出来 autofocus 才落得上。无选中落首行。
+  double _initialOffset(List<ChoiceOption<T>> options) {
+    final at = options.indexWhere((o) => o.value == widget.selected);
+    if (at <= 0) return 0;
+    final spacing = widget.form == FormFactor.television
+        ? V3.chipGapTv
+        : V3.chipGap;
+    final row = at ~/ widget.columns;
+    return row * (_extent + spacing);
+  }
 
   @override
   void initState() {
     super.initState();
     if (!widget.showAllGroup) {
       // 无「全部」签时默认打开当前选中项所在分类，
-      // 找不到就落第一个分类，不显示全量列表。
+      // 找不到就落第一个有站源的分类（302 F：此前落
+      // 第一个固定签，空签打开无格子 autofocus、无首焦，
+      // 遥控不知焦点在哪）；全空才落第一个固定签，
+      // 空态落点见分类签 autofocus。
       for (final option in widget.options) {
         if (option.value == widget.selected && option.group != null) {
           _group = option.group;
           break;
         }
       }
+      _group ??= widget.fixedGroups
+          .where(
+            (group) => widget.options.any((option) => option.group == group),
+          )
+          .firstOrNull;
       _group ??= widget.fixedGroups.firstOrNull;
     }
+  }
+
+  @override
+  void dispose() {
+    _gridScroll?.dispose();
+    super.dispose();
   }
 
   @override
@@ -235,6 +278,16 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
             for (final option in widget.options)
               if (option.group == _group) option,
           ];
+    // 切分类后旧偏移对新组无意义：换 controller 按新组选中
+    // 项预滚，并靠 autofocus 重触发落到选中/首项（此前切组
+    // 后新组首项 autofocus 不重触发、焦点悬空）。
+    if (_scrollGroup != _group || _gridScroll == null) {
+      _scrollGroup = _group;
+      _gridScroll?.dispose();
+      _gridScroll = ScrollController(
+        initialScrollOffset: _initialOffset(options),
+      );
+    }
     final text = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     final television = form == FormFactor.television;
@@ -314,6 +367,14 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                               : PillStyle.secondary,
                           dense: true,
                           expand: true,
+                          // 空签无格子可落：遥控形态首焦落
+                          // 当前分类签，左右换签有出口；
+                          // 手机/PC 不抢焦。
+                          autofocus:
+                              options.isEmpty &&
+                              _group == group &&
+                              form != FormFactor.phone &&
+                              form != FormFactor.window,
                           onPressed: () => setState(() => _group = group),
                         ),
                       ),
@@ -339,13 +400,23 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                   rows * extent +
                   (rows > 0 ? (rows - 1) * spacing : 0) +
                   (television ? 24 : 12);
-              return full.clamp(0.0, television ? 560.0 : 420.0);
+              // TV 720p 弹窗全高：标题/输入行/分类签/动作行
+              // 约占 360，网格定高须按屏高收（此前固定 560
+              // 在 720p 溢出 162px，站源弹窗真机矮屏同病）。
+              final cap = television
+                  ? (MediaQuery.sizeOf(context).height -
+                            (widget.header != null ? 500 : 360))
+                        .clamp(120.0, 560.0)
+                  : 420.0;
+              return full.clamp(0.0, cap);
             }(),
             child: Padding(
               padding: EdgeInsets.only(
                 right: form == FormFactor.phone ? 12 : 0,
               ),
               child: GridView.builder(
+                key: ValueKey(_group),
+                controller: _gridScroll,
                 padding: EdgeInsets.all(television ? 12 : 6),
                 itemCount: options.length,
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -389,7 +460,10 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                 spacing: V3.chipGap,
                 runSpacing: V3.chipGap,
                 children: [
-                  for (final entry in [?action, ...widget.actions])
+                  for (final (index, entry) in [
+                    ?action,
+                    ...widget.actions,
+                  ].indexed)
                     FocusRing(
                       radius: 999,
                       child: PillButton(
@@ -397,6 +471,14 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                         icon: entry.icon,
                         style: PillStyle.secondary,
                         dense: true,
+                        // 全空且无分类签时首焦落第一个动作
+                        // （打开模块），不悬空。
+                        autofocus:
+                            options.isEmpty &&
+                            groups.isEmpty &&
+                            index == 0 &&
+                            form != FormFactor.phone &&
+                            form != FormFactor.window,
                         onPressed: () {
                           Navigator.pop(context);
                           entry.onPressed();
