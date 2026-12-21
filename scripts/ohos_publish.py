@@ -1,4 +1,4 @@
-"""Plan and archive verified HarmonyOS builds on the private repository."""
+"""Verify public snapshot provenance and archive unsigned HarmonyOS previews."""
 import argparse
 import hashlib
 import json
@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,7 +14,8 @@ import yaml
 
 from ohos_release import BUNDLE, HAP, ROOT, sha256
 
-REPO = 'RongleXie/guoapp'
+REPO = 'RongleXie/guoapp-release'
+UPSTREAM = 'jiaguoliang2022/guoapp'
 ASSETS = {HAP, 'inventory.json', 'SHA256SUMS', 'LICENSE', 'GO-LICENSE',
           'Flutter-NOTICES.txt', 'Emoji-LICENSE.txt'}
 VERSION = r'[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*'
@@ -32,56 +34,67 @@ def parse_version(text):
     return version
 
 
-def should_publish(event, before, current, upstream, manual):
-    if current != upstream:
-        return False
-    if event == 'workflow_dispatch':
-        return manual is True
-    return event == 'push' and bool(before) and version_code(current) > version_code(before)
-
-
 def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT, encoding='utf-8').strip()
 
 
+def upstream_version(commit):
+    # Use the workflow token for GitHub API rate limits. It is scoped to the
+    # public read needed here and is never forwarded to the source repository.
+    url = f'https://api.github.com/repos/{UPSTREAM}/contents/pubspec.yaml?ref={commit}'
+    headers = {'Accept': 'application/vnd.github.raw+json'}
+    token = os.environ.get('GH_TOKEN', '').strip()
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=45) as response:
+        return parse_version(response.read().decode('utf-8'))
+
+
+def snapshot(env):
+    commit = env['GITHUB_SHA']
+    if (env.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'push')
+            or env.get('GITHUB_REF') != 'refs/heads/main'
+            or env.get('GITHUB_REPOSITORY') != REPO or env.get('GH_REPO') != REPO
+            or not re.fullmatch('[a-f0-9]{40}', commit) or git('rev-parse', 'HEAD') != commit):
+        raise SystemExit('Expected a manual run on main at the workflow commit')
+    repo = api('')
+    if (repo.get('full_name') != REPO or repo.get('private') is not False
+            or repo.get('visibility') != 'public'):
+        raise SystemExit('Expected the public preview repository')
+    version = parse_version(git('show', 'HEAD:pubspec.yaml'))
+    manifest = json.loads(git('show', 'HEAD:PUBLIC_SOURCE.json'))
+    if (not isinstance(manifest, dict) or manifest.get('upstream') != UPSTREAM
+            or manifest.get('version') != version or not isinstance(manifest.get('commit'), str)
+            or not re.fullmatch('[a-f0-9]{40}', manifest['commit'])
+            or upstream_version(manifest['commit']) != version):
+        raise SystemExit('Snapshot and upstream versions do not agree')
+    return commit, version, manifest['commit']
+
+
 def plan():
-    commit = git('rev-parse', 'HEAD')
-    if commit != os.environ['GITHUB_SHA']:
-        raise SystemExit('Checkout differs from the build commit')
-    event = os.environ['GITHUB_EVENT_NAME']
-    upstream = git('merge-base', commit, 'refs/remotes/origin/main')
-    version = parse_version(git('show', f'{commit}:pubspec.yaml'))
-    base_version = parse_version(git('show', f'{upstream}:pubspec.yaml'))
-    before = None
-    previous = os.environ.get('BEFORE_SHA', '')
-    if event == 'push' and previous and previous != '0' * 40:
-        if not re.fullmatch('[a-f0-9]{40}', previous):
-            raise SystemExit('Invalid pre-push revision')
-        if git('merge-base', previous, commit) == previous:
-            before = parse_version(git('show', f'{previous}:pubspec.yaml'))
-    publish = should_publish(event, before, version, base_version,
-                             os.environ.get('PUBLISH_RELEASE') == 'true')
-    if not publish and (version != base_version or (before and before != version)):
-        print('::warning::Release skipped. Check the upstream version and build code.')
-    return {'publish': str(publish).lower(), 'version': version, 'upstream': upstream,
-            'tag': f'ohos-v{version}-{commit[:7]}', 'commit': commit}
+    commit, version, upstream = snapshot(os.environ)
+    return {'version': version, 'upstream': upstream,
+            'tag': f'ohos-pre-v{version}-{commit}', 'commit': commit}
 
 
-def is_latest(version, releases):
-    for release in releases:
-        if release.get('draft') or release.get('prerelease'):
-            continue
-        match = re.fullmatch(rf'ohos-v({VERSION})-[a-f0-9]{{7}}', release['tag_name'])
-        if match and version_code(match[1]) >= version_code(version):
-            return False
-    return True
+def require_confirmation(tag):
+    if os.environ.get('PUBLISH_RELEASE') != 'true' or os.environ.get('EXPECTED_TAG') != tag:
+        raise SystemExit('Missing manual confirmation or inconsistent preview tag')
+
+
+def publish_draft(release_id):
+    subprocess.run(['gh', 'api', '--silent', '-X', 'PATCH', f'repos/{REPO}/releases/{release_id}',
+                    '-F', 'draft=false', '-F', 'prerelease=true', '-f', 'make_latest=false'],
+                   check=True)
+    return api(f'releases/{release_id}')
 
 
 def check_existing(release, tag_sha, commit):
     if release is None and tag_sha is None:
         return False
     if (not release or tag_sha != commit or release.get('target_commitish') != commit
-            or release.get('draft') or release.get('prerelease')):
+            or release.get('draft') is not False or release.get('prerelease') is not True):
         raise SystemExit('Conflicting tag, draft or Release target. Inspect manually.')
     assets = release.get('assets', [])
     if (len(assets) != len(ASSETS) or {a['name'] for a in assets} != ASSETS
@@ -160,7 +173,7 @@ def verify_archive(assets, commit, version):
 
 def create_draft(tag, commit, title, notes, files):
     """Retry a temporary create failure only when GitHub recorded no state."""
-    command = ['gh', 'release', 'create', tag, '--draft', '--target', commit,
+    command = ['gh', 'release', 'create', tag, '--draft', '--prerelease', '--target', commit,
                '--title', title, '--notes', notes, *files]
     for attempt in range(3):
         result = subprocess.run(command, check=False, stderr=subprocess.PIPE, encoding='utf-8')
@@ -178,44 +191,7 @@ def create_draft(tag, commit, title, notes, files):
 
 
 def publish(info):
-    if info['publish'] != 'true' or os.environ.get('GH_REPO') != REPO or not api('')['private']:
-        raise SystemExit('Release not authorized for this event or repository')
-    tag, version, commit = info['tag'], info['version'], info['commit']
-    existing = next((r for r in releases() if r['tag_name'] == tag), None)
-    if check_existing(existing, tag_target(tag), commit):
-        assert existing is not None
-        verify_archive({a['name']: a for a in existing['assets']}, commit, version)
-        print(f'{tag} already archived and verified. Skipping publication.')
-        return
-
-    candidate = Path(os.environ['RUNNER_TEMP']) / 'guoapp-release-candidate'
-    files = [candidate / n for n in sorted(ASSETS)]
-    digests = {f.name: 'sha256:' + sha256(f) for f in files}
-    sums = (candidate / 'SHA256SUMS').read_text('utf-8').splitlines()
-    if sorted(sums) != sorted(f"{digests[n][7:]}  {n}" for n in ASSETS - {'SHA256SUMS'}):
-        raise SystemExit('Candidate checksum mismatch')
-    report = json.loads((candidate / 'inventory.json').read_text('utf-8'))
-    if (report['gitCommit'] != commit or report['sha256'] != digests[HAP][7:]
-            or report['identity'] != [BUNDLE, version.split('+')[0], version_code(version)]):
-        raise SystemExit('Candidate metadata differs from this build')
-    notes = release_notes(version, info['upstream'], commit, os.environ['GITHUB_RUN_ID'],
-                          datetime.now(timezone.utc).isoformat(timespec='seconds'), report['sha256'],
-                          changelog((ROOT / 'CHANGELOG.md').read_text('utf-8'), version),
-                          os.environ.get('RELEASE_NOTES', ''))
-    create_draft(tag, commit, f'HarmonyOS {version} ({commit[:7]})', notes, files)
-    history = releases()
-    draft = next(r for r in history if r['tag_name'] == tag)
-    if (not draft['draft'] or draft['target_commitish'] != commit or tag_target(tag) is not None
-            or len(draft['assets']) != len(ASSETS)
-            or any(a['state'] != 'uploaded' or a['size'] <= 0 for a in draft['assets'])
-            or {a['name']: a['digest'] for a in draft['assets']} != digests):
-        raise SystemExit('Draft target or uploaded assets differ. Inspect manually.')
-    latest = str(is_latest(version, history)).lower()
-    subprocess.run(['gh', 'release', 'edit', tag, '--draft=false', f'--latest={latest}'], check=True)
-    published = api(f"releases/{draft['id']}")
-    check_existing(published, tag_target(tag), commit)
-    print(f'::warning::{tag} archived. HAP is unsigned. Sign locally before installation.')
-
+    raise SystemExit('Public publication is disabled. Use private-release.yml.')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

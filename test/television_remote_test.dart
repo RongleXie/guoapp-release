@@ -335,6 +335,8 @@ void main() {
       expect(device.version, '1.2.2');
       expect(device.touchscreen, isTrue);
       expect(device.television, isFalse);
+    });
+
     test('模拟器横屏方向/回车/空格算遥控，竖屏不切', () {
       // 雷电等模拟器有虚拟触摸屏，无触摸判据永远不成立；
       // 横屏键盘模拟遥控必须能切电视形态，竖屏测手机版不切。

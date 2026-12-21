@@ -6,12 +6,12 @@
 
 Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 
-[![Release](https://img.shields.io/github/v/release/Xanerix/guoapp?style=flat-square&color=3d4656)](../../releases)
+[私有版本下载](https://github.com/RongleXie/guoapp/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0-3d4656?style=flat-square)](LICENSE)
 ![Flutter](https://img.shields.io/badge/Flutter-3.47.9-02569B?style=flat-square&logo=flutter&logoColor=white)
 ![Platforms](https://img.shields.io/badge/platform-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20macOS-8fa3bc?style=flat-square)
 
-[下载](#安装) · [功能](#功能) · [使用说明](#使用说明) · [隐私](#检查更新与使用统计) · [开发](#开发)
+[下载](#安装) · [功能](#功能) · [使用说明](#使用说明) · [隐私](#检查更新与隐私) · [开发](#开发)
 
 </div>
 
@@ -20,6 +20,9 @@ Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 本项目改编自 [fish2018](https://github.com/fish2018) 的源码。安装包内置红果站源，其余站源以模块形式在 **我的 › 模块** 安装，操作见 [使用说明](#使用说明)。
 
 > [!WARNING]
+
+> [!NOTE]
+ > 本仓库为独立公开构建库（RongleXie/guoapp-release），源码来自上游 jiaguoliang2022/guoapp 的审查快照，见 PUBLIC_SOURCE.json。新版本在公开库构建，全部客户端与鸿蒙包集中发布至私有库 RongleXie/guoapp。Android 使用临时测试签名，iOS 与鸿蒙包未签名，不会自动从上游渠道更新。新快照推送到 main 时自动执行构建验证，验证通过后手动运行发布流程，配置见 docs/private-release.md。公开构建的源码、日志和临时 Artifact 仍公开可见。
 > 项目处于开发阶段，不对用户数据做担保，数据可能在版本更新时丢失。
 
 ## 功能
@@ -68,7 +71,7 @@ Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 
 ## 安装
 
-在 [Releases](../../releases) 下载对应平台的包，文件名以 `guoapp-` 开头。
+有私有库权限的账号可在 [私有 Releases](https://github.com/RongleXie/guoapp/releases) 下载对应平台的包，文件名以 `guoapp-` 开头。公开库保留历史记录，后续版本统一归档至私有库。
 
 | 平台 | 安装包 |
 | --- | --- |
@@ -90,12 +93,7 @@ Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 
 ### iOS 侧载更新源
 
-AltStore / SideStore 在「Sources」里添加以下地址后，应用内会直接提示新版本：
-
-- 正式版：`https://github.com/Xanerix/guoapp/releases/latest/download/altstore.json`
-- 每夜测试版：`https://github.com/Xanerix/guoapp/releases/download/app-pre-release/altstore.json`
-
-源里提供的是未签名 IPA，由 AltStore / SideStore 用你自己的签名安装。只有在同一个工具里安装的版本才能直接覆盖升级；换用其他工具或签名会提示签名不匹配，需要先卸载再安装。每夜测试版的构建号高于同版本正式版，从每夜版切回正式版前也需要先卸载。
+私有 Release 随包提供 `altstore.json`，其中下载地址固定为同版本的私有仓库附件。IPA 未签名，需要自行签名侧载。访问需要私有库权限，AltStore 或 SideStore 还需支持私有附件认证，不能使用匿名公开更新源。
 
 ## 使用说明
 
@@ -153,14 +151,13 @@ AltStore / SideStore 在「Sources」里添加以下地址后，应用内会直�
 - **有声音没画面、卡顿**：**设置 › 播放 › 解码方式** 换成兼容方式；Android 仍无画面再打开同组的「兼容渲染模式」。
 - **反馈问题**：开 Issue 时写明应用版本（**设置 › 关于**）、平台、站源和操作步骤；播放问题附上 **设置 › 诊断 › 播放调试日记** 里复制的日志。
 
-## 检查更新与使用统计
+## 检查更新与隐私
 
 | 请求 | 发送内容 |
 | --- | --- |
 | 检查更新 | 不发送任何数据，只读取最新版本号。启动时检查一次，有新版时每次启动都会提示，可选择忽略此版本或不再提醒 |
-| 匿名使用统计 | 只发送：首次统计时生成的随机编号（与设备、账号无关）、应用版本号、平台（Android / iOS / Windows / macOS）、构建标识（固定为 `guoapp`） |
 
-不发送观看记录、追剧、搜索、站源设置或其他任何个人数据，接收端代码见 [`worker/`](worker)。两项都可以在 **设置 › 关于** 分别关闭，关闭后应用不会再发出对应的请求。
+公开预发布默认不启用崩溃上报、远程停用开关、模块云更新和匿名使用统计。应用不会发送观看记录、追剧、搜索、站源设置或其他个人数据。
 
 ## 免责声明
 
@@ -192,3 +189,4 @@ AltStore / SideStore 在「Sources」里添加以下地址后，应用内会直�
 ## 开发
 
 构建、测试、架构和发布流程见 [DEVELOPMENT.md](DEVELOPMENT.md)，参与开发和编写社区站源见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+

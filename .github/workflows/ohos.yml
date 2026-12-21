@@ -1,24 +1,31 @@
-name: Legacy private HarmonyOS validation (opt-in)
+name: Build verified HarmonyOS package
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  group: ohos-release-${{ github.sha }}
+  group: ohos-preview-${{ github.sha }}
   cancel-in-progress: false
+
+env:
+  GH_REPO: RongleXie/guoapp-release
+  PROJECT_URL: https://github.com/RongleXie/guoapp-release
 
 jobs:
   build:
     if: >-
-      vars.ENABLE_PRIVATE_BUILDS == 'true' && github.event_name == 'workflow_dispatch' &&
-      github.repository == 'RongleXie/guoapp' && github.event.repository.private &&
-      github.ref == 'refs/heads/feat/ohos-poc'
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+      github.repository == 'RongleXie/guoapp-release' &&
+      github.event.repository.visibility == 'public' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - name: Free space for the HarmonyOS SDK on the hosted VM
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
@@ -28,8 +35,15 @@ jobs:
           df -h /
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - name: Prepare archive checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/archive"
+          "$RUNNER_TEMP/archive/bin/python" -m pip install --no-cache-dir PyYAML==6.0.2
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/archive/bin/python" -B scripts/ohos_publish.py plan'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.3'
@@ -38,13 +52,12 @@ jobs:
         run: |
           source scripts/ci_ohos.sh
           printf '%s\n' "$work/venv/bin" >> "$GITHUB_PATH"
-      - name: Upload HAP and SHA-256
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Verify all seven unsigned preview assets
+        run: python3 -B scripts/ohos_release.py --output "$RUNNER_TEMP/guoapp-release-candidate"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: guoapp-ohos-arm64-${{ github.sha }}
-          path: |
-            build/ohos/guoapp-release-unsigned.hap
-            build/ohos/SHA256SUMS
+          path: ${{ runner.temp }}/guoapp-release-candidate/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
