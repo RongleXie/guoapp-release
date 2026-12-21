@@ -54,3 +54,5 @@ class PublishTest(unittest.TestCase):
         self.assertTrue(publish.check_existing(rel,COMMIT,COMMIT))
         with self.assertRaises(SystemExit): publish.check_existing(dict(rel,draft=True),COMMIT,COMMIT)
 if __name__=='__main__': unittest.main()
+
+
