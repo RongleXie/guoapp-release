@@ -17,8 +17,8 @@ import 'crash_evidence.dart';
 /// 是否上报由远端配置（docs/crash.json 随下载页发布）与设置页开关共同决定，
 /// 任一关闭都不发；GitHub 凭据只保存在中转服务里，客户端只 POST 摘要。
 abstract final class CrashReporter {
-  // Independent previews have no remote crash configuration service.
-  static const _configUrl = '';
+  static const _configUrl =
+      'https://jiaguoliang2022.github.io/guoapp/crash.json';
   // 与 Android CrashEvidence 落盘上限同口径：一次崩溃可能同时产生
   // 未捕获异常 + 退出记录两份证据，5 条会把未上报的旧证据挤掉。
   static const _maxPending = 10;

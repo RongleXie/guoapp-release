@@ -19,6 +19,47 @@ import 'remote_protocol.dart';
 /// 「我的 → 手机遥控」；手机配对后可控制当前播放（播放/暂停/
 /// 选集/进度/音量/倍速），也可把一部剧推到电视上直接播。
 /// 非电视设备也可在遥控页手动开启接收（手机遥控平板/电脑）。
+
+/// 一次性扫码输入会话（303）：TV 弹窗打开时创建、关闭即
+/// 失效；令牌默认 5 分钟过期，成功提交即作废，失败在
+/// 过期前可改了重试。地址内容只交回调处理，不记录。
+class ScanInputSession {
+  ScanInputSession._({
+    required this.title,
+    required this.hint,
+    required this.placeholder,
+    required this.onSubmit,
+    required this.validate,
+    required this.invalidMessage,
+  });
+
+  final String title;
+  final String hint;
+  final String placeholder;
+
+  /// 收到手机提交后执行（载入/填入），返回给手机与 TV
+  /// 显示的结果；抛错即失败，消息显示给两边可重试。
+  final Future<String> Function(String text) onSubmit;
+  final bool Function(String text)? validate;
+  final String invalidMessage;
+
+  String _token = '';
+  DateTime _expiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+  var _done = false;
+  var _submitting = false;
+  String _status = '';
+  String? _result;
+
+  DateTime get expiresAt => _expiresAt;
+  bool get done => _done;
+  bool get submitting => _submitting;
+  String get status => _status;
+
+  /// 成功结果（非空即已成功，弹窗据此自动关闭）。
+  String? get result => _result;
+  bool get expired => DateTime.now().isAfter(_expiresAt);
+}
+
 class RemoteReceiver extends ChangeNotifier {
   RemoteReceiver._();
 
@@ -45,6 +86,7 @@ class RemoteReceiver extends ChangeNotifier {
   // 扫码推送专用令牌（与遥控令牌分开）：二维码只给填配置
   // 页用，推送成功即轮换，拍下旧码不能反复改电视配置。
   String _configToken = '';
+  DateTime _configTokenExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
   // /config 与 /sync 共用忙锁：同一时刻只跑一个载入/同步，
   // 占位必须在读请求体前同步完成（见 _claimBusy）。
   var _configBusy = false;
@@ -81,9 +123,85 @@ class RemoteReceiver extends ChangeNotifier {
         'http://$host:$port/config?t=$_configToken',
   ];
 
+  DateTime get configTokenExpiresAt => _configTokenExpiresAt;
+  bool get configTokenExpired =>
+      _configToken.isEmpty || DateTime.now().isAfter(_configTokenExpiresAt);
+
+  /// 遥控页二维码过期刷新：旧码失效、新码重新计时。
+  void refreshConfigToken() {
+    if (!running) return;
+    _configToken = _newToken(Random.secure());
+    _configTokenExpiresAt = DateTime.now().add(scanInputTtl);
+    notifyListeners();
+  }
+
   /// 最近一次扫码推送结果（电视遥控页显示，傻瓜式不用猜）。
   String get configStatus => _configStatus;
   bool get configBusy => _configBusy;
+
+  static const scanInputTtl = Duration(minutes: 5);
+  final _scanSessions = <String, ScanInputSession>{};
+
+  /// 开扫码输入会话：服务没开/无局域网地址返回 null，
+  /// 调用方提示改用遥控键盘，不摆假二维码。
+  ScanInputSession? beginScanInput({
+    required String title,
+    required String hint,
+    required String placeholder,
+    required Future<String> Function(String text) onSubmit,
+    bool Function(String text)? validate,
+    String invalidMessage = '',
+  }) {
+    if (!running || _addresses.isEmpty) return null;
+    final session = ScanInputSession._(
+      title: title,
+      hint: hint,
+      placeholder: placeholder,
+      onSubmit: onSubmit,
+      validate: validate,
+      invalidMessage: invalidMessage,
+    );
+    _armScanSession(session);
+    return session;
+  }
+
+  void _armScanSession(ScanInputSession session) {
+    if (session._token.isNotEmpty) _scanSessions.remove(session._token);
+    session._token = _newToken(Random.secure());
+    session._expiresAt = DateTime.now().add(scanInputTtl);
+    session._status = '';
+    _scanSessions[session._token] = session;
+    notifyListeners();
+  }
+
+  /// 过期/拍错码时刷新：旧令牌立即失效，新码重新计时。
+  void refreshScanInput(ScanInputSession session) {
+    if (session._done) return;
+    _armScanSession(session);
+  }
+
+  /// 弹窗关闭即失效：旧二维码再扫只会得到已失效提示。
+  void endScanInput(ScanInputSession session) {
+    _scanSessions.remove(session._token);
+    session._done = true;
+    notifyListeners();
+  }
+
+  var _scanCancelRequested = false;
+
+  /// 扫码载入取消请求（弹窗「停止载入」）：长任务回调
+  /// 以此为 shouldCancel 检查点，取消不换接口。
+  bool get scanCancelRequested => _scanCancelRequested;
+  void requestScanCancel() {
+    _scanCancelRequested = true;
+    notifyListeners();
+  }
+
+  List<String> scanInputUrls(ScanInputSession session) => [
+    for (final host in _addresses)
+      if (port != null && session._token.isNotEmpty && !session._done)
+        'http://$host:$port/input?t=${session._token}',
+  ];
 
   /// 是否应该开启：手动设置优先，否则电视模式自动开。
   static bool shouldRun(LocalStore store, {required bool television}) =>
@@ -160,6 +278,7 @@ class RemoteReceiver extends ChangeNotifier {
         await prefs?.setString(deviceIdKey, _deviceId);
       }
       _configToken = _newToken(random);
+      _configTokenExpiresAt = DateTime.now().add(scanInputTtl);
       _configStatus = '';
       _pairedHost = null;
       _pairFailures.clear();
@@ -198,6 +317,10 @@ class RemoteReceiver extends ChangeNotifier {
     _token = '';
     _configToken = '';
     _configStatus = '';
+    for (final session in _scanSessions.values) {
+      session._done = true;
+    }
+    _scanSessions.clear();
     _pairFailures.clear();
     _pairLockedUntil.clear();
     await server?.close(force: true);
@@ -214,6 +337,7 @@ class RemoteReceiver extends ChangeNotifier {
     await _store?.preferences.setString(pairTokenKey, _token);
     if (running) {
       _configToken = _newToken(random);
+      _configTokenExpiresAt = DateTime.now().add(scanInputTtl);
       _pin = List.generate(6, (_) => random.nextInt(10)).join();
     }
     _pairedHost = null;
@@ -313,9 +437,11 @@ class RemoteReceiver extends ChangeNotifier {
           await _respond(request, HttpStatus.ok, _snapshot().toJson());
         case ('GET', '/config'):
           if (!_configAuthorized(request)) {
-            await _respond(request, HttpStatus.unauthorized, {
-              'error': 'bad token',
-            });
+            request.response
+              ..statusCode = HttpStatus.gone
+              ..headers.contentType = ContentType.html
+              ..write(scanExpiredPageHtml);
+            await request.response.close();
             return;
           }
           request.response
@@ -325,6 +451,29 @@ class RemoteReceiver extends ChangeNotifier {
           await request.response.close();
         case ('POST', '/config'):
           await _pushConfig(request);
+        case ('GET', '/input'):
+          final session = _scanSessionFor(request);
+          if (session == null) {
+            request.response
+              ..statusCode = HttpStatus.gone
+              ..headers.contentType = ContentType.html
+              ..write(scanExpiredPageHtml);
+            await request.response.close();
+            return;
+          }
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.html
+            ..write(
+              scanInputPageHtml(
+                title: session.title,
+                hint: session.hint,
+                placeholder: session.placeholder,
+              ),
+            );
+          await request.response.close();
+        case ('POST', '/input'):
+          await _pushScanInput(request);
         case ('POST', '/sync'):
           if (!_authorized(request)) {
             await _respond(request, HttpStatus.unauthorized, {
@@ -399,7 +548,7 @@ class RemoteReceiver extends ChangeNotifier {
       lanTokenMatches(request.headers.value('x-remote-token') ?? '', _token);
 
   bool _configAuthorized(HttpRequest request) =>
-      _configToken.isNotEmpty &&
+      !configTokenExpired &&
       lanTokenMatches(
         request.uri.queryParameters['t'] ??
             request.headers.value('x-config-token') ??
@@ -476,6 +625,7 @@ class RemoteReceiver extends ChangeNotifier {
       // 不再覆盖成新令牌让旧二维码复活。
       if (!_staleGeneration(generation)) {
         _configToken = _newToken(Random.secure());
+        _configTokenExpiresAt = DateTime.now().add(scanInputTtl);
       }
       _configStatus = message;
       notifyListeners();
@@ -487,6 +637,98 @@ class RemoteReceiver extends ChangeNotifier {
         'message': _configStatus,
       });
     } finally {
+      _releaseBusy();
+    }
+  }
+
+  ScanInputSession? _scanSessionFor(HttpRequest request) {
+    final token =
+        request.uri.queryParameters['t'] ??
+        request.headers.value('x-config-token') ??
+        '';
+    for (final entry in _scanSessions.entries) {
+      if (lanTokenMatches(token, entry.key)) {
+        final session = entry.value;
+        return session._done || session.expired ? null : session;
+      }
+    }
+    return null;
+  }
+
+  /// 手机扫码提交长地址：校验后交弹窗回调载入/填入，
+  /// 成功令牌即作废，失败保留会话过期前可重试；结果
+  /// 同时回手机页与 TV 弹窗状态。
+  Future<void> _pushScanInput(HttpRequest request) async {
+    final session = _scanSessionFor(request);
+    if (session == null) {
+      await _respond(request, HttpStatus.gone, {
+        'message': tr('二维码已过期，请在电视上刷新后重新扫码'),
+      });
+      return;
+    }
+    if (!_claimBusy()) {
+      await _respond(request, HttpStatus.conflict, {
+        'message': tr('电视正在处理上一个请求，请稍等'),
+      });
+      return;
+    }
+    final generation = _generation;
+    _scanCancelRequested = false;
+    session._submitting = true;
+    session._status = tr('手机已发送，电视处理中…');
+    notifyListeners();
+    try {
+      final body = await _readJson(request);
+      final rawText = body?['text'];
+      // 手机粘贴缺协议自动补（与 TV 手输同口径）：局域网
+      // 地址补 http，其余补 https，不让用户改了再发。
+      final text = rawText is String
+          ? normalizeScanInputUrl(rawText)
+          : rawText;
+      if (text is! String ||
+          text.trim().isEmpty ||
+          text.length > 4096 ||
+          (session.validate != null && !session.validate!(text.trim()))) {
+        session._status = session.invalidMessage.isEmpty
+            ? tr('地址不对，请检查后重试')
+            : session.invalidMessage;
+        notifyListeners();
+        await _respond(request, HttpStatus.badRequest, {
+          'message': session._status,
+        });
+        return;
+      }
+      if (_staleGeneration(generation) || _scanSessionFor(request) != session) {
+        await _respond(request, HttpStatus.conflict, {
+          'message': tr('电视状态已变化，本次发送已取消，请重新扫码'),
+        });
+        return;
+      }
+      final store = _store;
+      if (store == null || store.locked || !store.profile.admin) {
+        session._status = tr('电视当前不能接收（需管理员未锁定）');
+        notifyListeners();
+        await _respond(request, HttpStatus.forbidden, {
+          'message': session._status,
+        });
+        return;
+      }
+      final message = await session.onSubmit(text.trim());
+      // 成功即作废令牌：拍下旧码不能再改电视。
+      _scanSessions.remove(session._token);
+      session._done = true;
+      session._result = message;
+      session._status = message;
+      notifyListeners();
+      await _respond(request, HttpStatus.ok, {'message': message});
+    } catch (failure) {
+      session._status = tr('处理失败：{0}，可改了重试', [failure]);
+      notifyListeners();
+      await _respond(request, HttpStatus.badRequest, {
+        'message': session._status,
+      });
+    } finally {
+      session._submitting = false;
       _releaseBusy();
     }
   }
@@ -612,9 +854,7 @@ class RemoteReceiver extends ChangeNotifier {
     // 读体期间解除配对/关接收已轮换或清空令牌：旧令牌
     // 指令不执行（入口授权检查只覆盖读体前）。
     if (!_authorized(request)) {
-      await _respond(request, HttpStatus.unauthorized, {
-        'error': 'pair first',
-      });
+      await _respond(request, HttpStatus.unauthorized, {'error': 'pair first'});
       return;
     }
     final command = body == null ? null : RemoteRequest.fromJson(body);

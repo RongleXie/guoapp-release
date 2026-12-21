@@ -108,13 +108,9 @@ void main() {
 
     test('双源一停用一放行且无 revision：恢复优先防旧 CDN 误杀', () async {
       final verdict = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: await prefs(),
-        fetcher: (url) async => url.host.contains('switch-test.example')
+        fetcher: (url) async => url.host.contains('github.io')
             ? '{"enabled":true}'
             : '{"enabled":false,"message":"停"}',
       );
@@ -123,13 +119,9 @@ void main() {
 
     test('双源都带 revision：以最新为准', () async {
       final restored = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: await prefs(),
-        fetcher: (url) async => url.host.contains('switch-test.example')
+        fetcher: (url) async => url.host.contains('github.io')
             ? '{"enabled":true,"revision":200}'
             : '{"enabled":false,"revision":100,"message":"旧停用"}',
       );
@@ -137,13 +129,9 @@ void main() {
       expect(restored.revision, 200);
 
       final stopped = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: await prefs(),
-        fetcher: (url) async => url.host.contains('switch-test.example')
+        fetcher: (url) async => url.host.contains('github.io')
             ? '{"enabled":true,"revision":100}'
             : '{"enabled":false,"revision":200,"message":"新停用"}',
       );
@@ -154,13 +142,9 @@ void main() {
 
     test('一源缺 revision 时不拿另一源旧 revision 误杀恢复', () async {
       final verdict = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: await prefs(),
-        fetcher: (url) async => url.host.contains('switch-test.example')
+        fetcher: (url) async => url.host.contains('github.io')
             ? '{"enabled":true}'
             : '{"enabled":false,"revision":999,"message":"旧停用"}',
       );
@@ -171,10 +155,6 @@ void main() {
       final store = await prefs();
       final t0 = DateTime(2026, 12, 16, 8);
       final blocked = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0,
@@ -182,23 +162,15 @@ void main() {
       );
       expect(blocked.blocked, isTrue);
       final restored = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0.add(const Duration(minutes: 5)),
-        fetcher: (url) async => url.host.contains('switch-test.example')
+        fetcher: (url) async => url.host.contains('github.io')
             ? '{"enabled":true}'
             : '{"enabled":false,"message":"旧缓存停用"}',
       );
       expect(restored.blocked, isFalse);
       final offline = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0.add(const Duration(minutes: 10)),
@@ -210,10 +182,6 @@ void main() {
     test('离线/格式错/空响应一律放行', () async {
       for (final body in [null, '', '不是JSON', '{"foo":1}', '[]']) {
         final verdict = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
           currentVersion: '2.5.62',
           preferences: await prefs(),
           fetcher: (_) async => body,
@@ -221,10 +189,6 @@ void main() {
         expect(verdict.blocked, isFalse, reason: '$body');
       }
       final thrown = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: await prefs(),
         fetcher: (_) async => throw const Socketish(),
@@ -236,10 +200,6 @@ void main() {
       final store = await prefs();
       final t0 = DateTime(2026, 12, 16, 8);
       final blocked = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0,
@@ -248,10 +208,6 @@ void main() {
       expect(blocked.blocked, isTrue);
       // 断网重启：缓存未过期，仍停用，防断网绕过。
       final offline = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0.add(const Duration(hours: 1)),
@@ -262,10 +218,6 @@ void main() {
       expect(offline.message, '维护');
       // 开关恢复后在线重启：明确放行并清缓存。
       final restored = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0.add(const Duration(hours: 2)),
@@ -274,10 +226,6 @@ void main() {
       expect(restored.blocked, isFalse);
       // 缓存已清：再离线也不停用。
       final after = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0.add(const Duration(hours: 3)),
@@ -290,20 +238,12 @@ void main() {
       final store = await prefs();
       final t0 = DateTime(2026, 12, 16, 8);
       await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0,
         fetcher: (_) async => '{"enabled":false}',
       );
       final verdict = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0.add(RemoteSwitch.cacheTtl + const Duration(minutes: 1)),
@@ -316,10 +256,6 @@ void main() {
       final store = await prefs();
       final t0 = DateTime(2026, 12, 16, 8);
       final blocked = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.5.62',
         preferences: store,
         now: t0,
@@ -327,10 +263,6 @@ void main() {
       );
       expect(blocked.blocked, isTrue);
       final upgraded = await RemoteSwitch.check(
-        sources: const [
-          'https://switch-test.example/pages/config.json',
-          'https://raw.example/config.json',
-        ],
         currentVersion: '2.6.0',
         preferences: store,
         now: t0.add(const Duration(hours: 1)),

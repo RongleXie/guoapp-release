@@ -50,8 +50,16 @@ type managedModuleUpdateResult struct {
 	Sources []nativeSourceInfo `json:"sources,omitempty"`
 }
 
-// Independent previews have no default managed-module source.
-var defaultModuleUpdateServers []string
+// 未配置更新服务器时默认从本仓库 docs 拉取内置模块清单：
+// raw 直连优先、Pages 次之，gh-proxy 镜像只作包传输加速。
+// 无公钥时清单（含 sha256）只能来自直连官方源，包可经镜像
+// 传输并以清单 sha256 校验——镜像篡改清单+包同源伪造
+// 因此不成立；镜像本身永不作信任源。
+var defaultModuleUpdateServers = []string{
+	"https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs",
+	"https://jiaguoliang2022.github.io/guoapp",
+	"https://gh-proxy.org/https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs",
+}
 
 // moduleUpdateServerTrusted 精确匹配官方直连源：scheme/host/
 // path 全等，无 userinfo/非标端口/query。子串包含判断会被

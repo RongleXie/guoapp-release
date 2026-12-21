@@ -189,4 +189,3 @@ Flutter 多端独立影视应用，手机、平板、电脑和电视分别适配
 ## 开发
 
 构建、测试、架构和发布流程见 [DEVELOPMENT.md](DEVELOPMENT.md)，参与开发和编写社区站源见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本更新记录见 [CHANGELOG.md](CHANGELOG.md)。
-

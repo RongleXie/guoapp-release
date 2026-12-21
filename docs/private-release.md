@@ -12,7 +12,7 @@
 
 ## 日常使用
 
-将完成审查的新版本快照推送到公开库 main 后，`Build all clients and publish privately` 自动执行验证构建。推送事件不会直接创建正式 Release。验证通过后，手动运行同一工作流并打开 `publish_release`，才会发布到私有库。预检会检查同版本私有归档，完整时跳过构建。客户端与鸿蒙构建、全平台分析、Go 测试、Flutter 测试和 Android 启动冒烟全部通过后才允许发布。
+将完成审查的新版本快照推送到公开库 main，并更新 PUBLIC_SOURCE.json 或 pubspec.yaml 后，`Build all clients and publish privately` 自动执行。预检先检查同版本私有归档，完整时跳过构建。新版本会并行运行客户端与鸿蒙构建，全平台、分析、Go 测试、Flutter 测试和 Android 启动冒烟全部通过后，生成统一候选并发布。
 
 手动选择该工作流时，默认关闭 `publish_release`。此模式不需要跨库凭据，会构建和汇总全部平台，仅上传一天有效的 `private-candidate-<提交SHA>` Artifact。勾选 `publish_release` 才会发布到私有库，`private_source_sha` 可在本次运行覆盖仓库变量。
 
@@ -20,11 +20,12 @@
 
 ## 校验与故障处理
 
-汇总时客户端元数据与鸿蒙清单都必须指向同一公开提交。鸿蒙清单验证包名、版本、Release 模式、未签名状态和 HAP 摘要。`ohos-inventory.json` 的 `clientBuild` 同时保留客户端提交、版本、上游来源和 Android 证书指纹。所有附件复算摘要，AltStore 的下载地址固定为私有目标版本。
+汇总时客户端元数据与鸿蒙清单都必须指向同一公开提交。IPA 内的版本名、构建号和 iOS 应用 ID 必须匹配当前版本及 `com.guoapp.app`。鸿蒙清单验证包名、版本、Release 模式、未签名状态和 HAP 摘要。`ohos-inventory.json` 的 `clientBuild` 同时保留客户端提交、版本、上游来源和 Android 证书指纹。所有附件复算摘要，AltStore 的下载地址固定为私有目标版本。
 
 先创建草稿并核对远端附件摘要，再发布正式版。任一构建或验证失败都停止发行。若网络错误留下草稿、孤立标签或不完整附件，后续运行会停止并报告冲突，维护者应核实远端状态后决定如何处理。脚本不删除历史或覆盖冲突。
+
+同一版本的工作流维护可以手动执行仅验证模式。若要检查已有 `v2.5.67-261` 的跨库读取与跳过行为，必须将该次运行的 `private_source_sha` 显式设为原正式版目标 `9f6deedf1d6ae44eb3a851c692bd7ad2d58c37bd`。后续维护提交与既有标签目标不同，不能用同版本重跑改写归档。
 
 Android 使用每次构建的临时测试证书，不能直接覆盖其他证书签名的安装包。iOS IPA 与鸿蒙 HAP 未签名。正式 Release 状态不代表完成商店签名或鸿蒙真机验收。私有附件需要有权限的账号，AltStore 或 SideStore 还需支持私有附件认证，不能承诺匿名订阅更新。
 
 运行 `python -B -m unittest discover -s scripts -p test_private_release.py -v` 验证发行逻辑。公开库另运行原有 app_archive 和 ohos_publish 测试，并用 actionlint 检查三个工作流。
-如果某次 `publish_release=false` 已经完整通过，可以在不重新构建的情况下复用候选。手动运行时填写 `publish_release=true`、`private_source_sha`、`verified_run_id`、`verified_public_sha` 和 `verified_artifact`。复用作业会在公开 Actions 内下载并重新校验候选，再发布到私有库。

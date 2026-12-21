@@ -1064,6 +1064,28 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final mini = _pip.available && (!Platform.isIOS || !_audio)
         ? () => unawaited(_enterMini())
         : null;
+    // PC A 方案：window+pcTvLayout 播放走 TV 版式骨架+PC 双模
+    // 输入（含音频/听剧，同 TV 不落音频页）；旧 PC 形态
+    // （pcLegacyLayout 时 pcTvLayout=false）与手机/Pad/TV 不变。
+    final pcTv = form == FormFactor.window && AppScope.pcTvLayoutOf(context);
+    if (pcTv) {
+      return TelevisionPlayerPage(
+        handle: widget.handle,
+        onMiniWindow: mini,
+        pcMode: true,
+        pcFullscreen: _windowFullscreen || _padFullscreen.value,
+        onPcFullscreenChanged: (value) {
+          _windowFullscreen = value;
+          // 同步入页全屏标记（缩放切形态时不丢全屏语义）；
+          // postFrame 避免子页 dispose/按键期 setState 撞帧。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _padFullscreen.value != value) {
+              _padFullscreen.value = value;
+            }
+          });
+        },
+      );
+    }
     if (_audio && form != FormFactor.television) {
       return AudioPlayerPage(
         store: widget.store,
@@ -1110,7 +1132,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
           onMiniWindow: mini,
           videoVisible: videoVisible,
         ),
-        FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
+        FormFactor.television => TelevisionPlayerPage(
+          handle: widget.handle,
+          onMiniWindow: mini,
+        ),
       };
     }
     final portraitStyle = widget.store.playbackPreferences.portraitStyleForWide;
@@ -1142,7 +1167,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
         onMiniWindow: mini,
         videoVisible: videoVisible,
       ),
-      FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
+      FormFactor.television => TelevisionPlayerPage(
+        handle: widget.handle,
+        onMiniWindow: mini,
+      ),
     };
   }
 

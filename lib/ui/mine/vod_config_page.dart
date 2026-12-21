@@ -22,6 +22,17 @@ import '../settings/settings_rows.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
+import '../../remote/remote_server.dart' show RemoteReceiver;
+import 'vod_config_loader.dart';
+
+/// TV/pad 遥控形态：弹窗首焦只给遥控，手机不自动弹键盘、
+/// PC 不抢鼠标焦点（autofocus 门控同口径）。
+bool _remoteForm(BuildContext context) {
+  final form = AppScope.formFactorOf(context);
+  return form == FormFactor.television || form == FormFactor.pad;
+}
 
 /// 影视配置（参考 FongMi 设置里的点播接口）：只有一个当前接口。
 /// 输入 FongMi 影视接口地址（或粘贴配置 JSON）载入，接口里的站点
@@ -67,13 +78,31 @@ class _VodConfigPageState extends State<VodConfigPage> {
   var _busy = false;
   var _installing = false;
   var _cancelRequested = false;
+  // 当前 busy 是否可停（302 F）：载入接口/本地扫描可停，
+  // 清除等短操作不可停，停止钮只在可停时出现不做假按钮。
+  var _cancellableBusy = false;
   var _done = 0;
   var _total = 0;
   var _current = '';
 
   LocalStore get _store => widget.store;
   AppRepository get _repository => AppScope.of(context).repository;
-  bool get _canManage => _store.profile.admin && !_store.locked && !_busy;
+  // busy 与真禁用分开（296 P1）：_canManage 只管权限，
+  // busy 时控件保焦拦动作，不禁用正聚焦控件掉焦。
+  bool get _canManage => _store.profile.admin && !_store.locked;
+
+  VoidCallback? _guard(VoidCallback action) =>
+      !_canManage ? null : _busy ? () {} : action;
+
+  // 删项还焦落点：本地爬虫/历史接口落相邻行，无存活落
+  // 添加/载入钮；清除接口后清除钮消失、输入框已空载入钮
+  // 禁用（302 F：落禁用钮焦点悬空），改落常启用的
+  // 「本地资源」钮。
+  final _localFocus = RemovalFocus();
+  final _historyFocus = RemovalFocus();
+  final _applyFocus = FocusNode(debugLabel: 'vod-apply');
+  final _localResourcesFocus = FocusNode(debugLabel: 'vod-local-resources');
+  final _addPythonFocus = FocusNode(debugLabel: 'vod-add-python');
 
   /// 历史接口不列本地资源默认地址：它由「本地资源」按钮载入，
   /// 配置输入框保持空白、不显示这个地址。
@@ -121,6 +150,11 @@ class _VodConfigPageState extends State<VodConfigPage> {
   void dispose() {
     _controller.removeListener(_onInputChanged);
     _controller.dispose();
+    _localFocus.dispose();
+    _historyFocus.dispose();
+    _applyFocus.dispose();
+    _localResourcesFocus.dispose();
+    _addPythonFocus.dispose();
     super.dispose();
   }
 
@@ -184,20 +218,37 @@ class _VodConfigPageState extends State<VodConfigPage> {
     if (onIndex != null && local == null && _isIndexAddress(input)) {
       setState(() {
         _busy = true;
+        _cancellableBusy = true;
+        _cancelRequested = false;
         _error = '';
       });
       try {
         await onIndex(input);
-        _show(tr('在线仓库已切换'));
+        if (_cancelRequested) {
+          if (mounted) {
+            setState(
+              () => _error = tr('已停止等待：在线仓库列表以当前显示为准'),
+            );
+          }
+        } else {
+          _show(tr('在线仓库已切换'));
+        }
       } catch (failure) {
         if (mounted) setState(() => _error = '$failure');
       } finally {
-        if (mounted) setState(() => _busy = false);
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _cancellableBusy = false;
+          });
+        }
       }
       return;
     }
     setState(() {
       _busy = true;
+      _cancellableBusy = true;
+      _cancelRequested = false;
       _error = '';
     });
     try {
@@ -233,6 +284,12 @@ class _VodConfigPageState extends State<VodConfigPage> {
         text: isUrl || isLocalFile ? '' : input,
       );
       if (!mounted) return;
+      // 拉站点阶段点「停止载入」：请求回来即停，不进安装，
+      // 当前接口原样保留（302 F busy 全程有停止入口）。
+      if (_cancelRequested) {
+        setState(() => _error = tr('已取消载入，当前接口未切换'));
+        return;
+      }
       if (sites.isEmpty) {
         setState(() => _error = tr('这个接口没有站点，已保留当前接口'));
         return;
@@ -292,9 +349,12 @@ class _VodConfigPageState extends State<VodConfigPage> {
       }
       final installedBefore = await _repository.modules();
       if (!mounted) return;
+      if (_cancelRequested) {
+        setState(() => _error = tr('已取消载入，当前接口未切换'));
+        return;
+      }
       setState(() {
         _installing = true;
-        _cancelRequested = false;
         _done = 0;
         _total = selected.length;
         _current = '';
@@ -429,6 +489,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
       if (mounted) {
         setState(() {
           _busy = false;
+          _cancellableBusy = false;
           _installing = false;
           _current = '';
         });
@@ -452,11 +513,13 @@ class _VodConfigPageState extends State<VodConfigPage> {
   }
 
   Future<void> _loadLocalResources() async {
-    if (!_canManage) return;
+    if (!_canManage || _busy) return;
     // 默认地址只用于载入，不填进配置输入框，输入框保持空白。
     _controller.clear();
     setState(() {
       _busy = true;
+      _cancellableBusy = true;
+      _cancelRequested = false;
       _error = '';
     });
     LocalResourceScan scan;
@@ -466,6 +529,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
       if (mounted) {
         setState(() {
           _busy = false;
+          _cancellableBusy = false;
           _error = tr('本地资源服务启动失败：{0}', [failure]);
         });
       }
@@ -474,8 +538,13 @@ class _VodConfigPageState extends State<VodConfigPage> {
     if (!mounted) return;
     setState(() {
       _busy = false;
+      _cancellableBusy = false;
       _localScan = scan;
     });
+    if (_cancelRequested) {
+      _show(tr('已取消载入本地资源，当前接口未切换'));
+      return;
+    }
     if (scan.sites.isEmpty) {
       if (!scan.readable || scan.scanError) {
         // 扫不到不等于删空：没权限/部分目录不可读时保留
@@ -501,7 +570,11 @@ class _VodConfigPageState extends State<VodConfigPage> {
   /// 本地资源列表管理：删掉爬虫文件后重新扫描；当前接口是
   /// 本地资源时同步站点（删掉的站消失），删空则标记对应站点失效。
   Future<void> _deleteLocalSite(SmartLoadSite site) async {
-    if (!_canManage) return;
+    if (!_canManage || _busy) return;
+    final idsBefore = [
+      for (final item in _localScan?.sites ?? const <SmartLoadSite>[])
+        item.key,
+    ];
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -528,13 +601,20 @@ class _VodConfigPageState extends State<VodConfigPage> {
       return;
     }
     await _reloadLocalScan();
+    void refocus() => _localFocus.refocusAfterRemoval(
+      idsBefore: idsBefore,
+      removedId: site.key,
+      fallback: _addPythonFocus,
+    );
     if (!isLocalConfigUrl(_store.vodConfigAddress)) {
       _show(tr('已删除 {0}', [site.name]));
+      refocus();
       return;
     }
     final scan = _localScan;
     if (scan != null && scan.sites.isNotEmpty) {
       await _loadLocalResources();
+      refocus();
       return;
     }
     // 删空走与启动/点本地资源相同的标记失效口径（不删
@@ -561,6 +641,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
         [scan?.rootPath ?? ''],
       ),
     );
+    refocus();
   }
 
   /// APP 内管理 py/js：选文件导入到 Candy/py 或 Candy/js，
@@ -570,7 +651,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
   /// 同名先确认覆盖；导入后自动载入本地资源（新爬虫立即
   /// 成为站点，不再停在「未载入」等手动点）。
   Future<void> _addLocalFiles({required bool isPython}) async {
-    if (!_canManage) return;
+    if (!_canManage || _busy) return;
     final extension = isPython ? 'py' : 'js';
     // 安卓优先用应用内文件浏览器：系统选择器会停在上次子目录、
     // 按 MIME 藏文件，整夹五十多个只显示几个；应用内浏览直接
@@ -580,7 +661,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
     if (Platform.isAndroid) {
       final browsed = await showDialog<List<File>>(
         context: context,
-        builder: (_) => _LocalFileBrowser(extension: extension),
+        builder: (_) => LocalFileBrowser(extension: extension),
       );
       if (!mounted) return;
       if (browsed != null) {
@@ -704,6 +785,11 @@ class _VodConfigPageState extends State<VodConfigPage> {
     }
     final enabled = _store.sourceEnabled(siteId);
     return SettingsTile(
+      key: ValueKey('local-site-${site.key}'),
+      focusNode: _localFocus.nodeFor(site.key),
+      // 行可聚焦作删项还焦落点，点按无动作。
+      onTap: () {},
+      busy: _busy,
       icon: site.isPython ? Icons.terminal_rounded : Icons.javascript_rounded,
       iconColor: site.isPython
           ? const Color(0xFF0A84FF)
@@ -727,12 +813,15 @@ class _VodConfigPageState extends State<VodConfigPage> {
               visualDensity: VisualDensity.compact,
               tooltip: tr('删除'),
               icon: const Icon(Icons.delete_outline_rounded, size: 18),
-              onPressed: _canManage ? () => _deleteLocalSite(site) : null,
+              onPressed: _guard(() => _deleteLocalSite(site)),
             ),
           ),
           Switch(
             value: enabled,
-            onChanged: _canManage && SourceSite.isAvailable(siteId)
+            // busy 拦切换保焦，不禁用正聚焦开关。
+            onChanged: _busy && _canManage && SourceSite.isAvailable(siteId)
+                ? (_) {}
+                : _canManage && SourceSite.isAvailable(siteId)
                 ? (value) => _toggle(siteId, value)
                 : null,
           ),
@@ -764,7 +853,10 @@ class _VodConfigPageState extends State<VodConfigPage> {
       ),
     );
     if (accepted != true || !mounted) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _cancellableBusy = false;
+    });
     try {
       var failures = 0;
       for (final site in sites) {
@@ -790,6 +882,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
       setState(() => _unsupported = const []);
       await _reload();
       _show(tr('影视配置已清除'));
+      // 清除钮随地址清空消失、载入钮因输入框空而禁用：
+      // 焦点落常启用的本地资源钮，不落禁用钮悬空。
+      refocusIfLost(_localResourcesFocus);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -813,6 +908,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
     // 整行可点/可聚焦（TV 遥控与触控都一样），不只开关一小块；
     // 校验失败的站点更要能禁止，不能把开关灰掉。
     return SwitchTile(
+      key: ValueKey('vod-site-${site.id}'),
+      busy: _busy,
       icon: icon,
       iconColor: color,
       title: site.name,
@@ -864,9 +961,17 @@ class _VodConfigPageState extends State<VodConfigPage> {
       canPop: !_busy,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
+          // BACK 被拦时把焦点送到停止钮（302 F）：六键
+          // 用户不用在整页找停止入口，OK 即停；不可停的
+          // 短 busy 落载入钮说明状态。
+          if (_applyFocus.context?.mounted ?? false) {
+            _applyFocus.requestFocus();
+          }
           _show(
             _installing
-                ? tr('正在载入 {0}/{1}{2}', [_done, _total, ''])
+                ? tr('正在载入 {0}/{1}，点「停止载入」可取消', [_done, _total])
+                : _cancellableBusy
+                ? tr('正在载入，点「停止载入」可取消')
                 : tr('读取中…'),
           );
         }
@@ -883,7 +988,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       IconButton(
                         tooltip: tr('刷新接口'),
                         icon: const Icon(Icons.refresh_rounded),
-                        onPressed: _canManage ? _refreshInterface : null,
+                        onPressed: _guard(_refreshInterface),
                       ),
                     const SizedBox(width: 8),
                   ],
@@ -911,6 +1016,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                   FormTextField(
                     controller: _controller,
                     multiline: true,
+                    // TV 走内置键盘并自动补 https（相对路径/JSON
+                    // 原样保留）；手机多行键盘口径不变。
+                    url: true,
                     decoration: InputDecoration(
                       labelText: widget.onIndexAddress == null
                           ? tr('点播接口')
@@ -930,47 +1038,112 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: FilledButton.icon(
-                          onPressed: _installing
-                              ? () => setState(() => _cancelRequested = true)
-                              : _canManage && _controller.text.trim().isNotEmpty
-                              ? _apply
-                              : null,
+                          focusNode: _applyFocus,
+                          // busy 全程保焦可聚焦：可停时是停止钮，
+                          // 不可停时 noop 说明状态，不因输入框
+                          // 空被禁用掉焦（BACK 还焦也落得上）。
+                          onPressed: _busy
+                              ? _cancellableBusy
+                                    ? () => setState(
+                                        () => _cancelRequested = true,
+                                      )
+                                    : () {}
+                              : !_canManage || _controller.text.trim().isEmpty
+                              ? null
+                              : _apply,
                           icon: Icon(
-                            _installing
+                            _busy && _cancellableBusy
                                 ? Icons.stop_rounded
                                 : Icons.download_rounded,
                             size: 18,
                           ),
                           label: Text(
-                            _installing
-                                ? tr('停止载入')
+                            _busy && _cancellableBusy
+                                ? _cancelRequested
+                                      ? tr('正在停止…')
+                                      : tr('停止载入')
                                 : _busy
                                 ? tr('读取中…')
                                 : tr('载入接口'),
                           ),
                         ),
                       ),
-                      FocusRing(
-                        radius: 20,
-                        child: OutlinedButton.icon(
-                          onPressed: _canManage
-                              ? () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => RemotePage(
-                                      store: _store,
-                                      configPush: true,
+                      // 扫码首选（303）：TV 原地弹窗扫码自动载入，
+                      // 不再跳遥控页；手机/PC 保留原推送页。
+                      if (AppScope.of(context).television)
+                        ScanInputButton(
+                          store: _store,
+                          filled: true,
+                          enabled: _canManage && !_busy,
+                          title: tr('推送影视配置到糖果'),
+                          hint: tr('粘贴影视 json 接口地址，点发送后电视自动载入。仅载入信任的接口，换接口后旧接口站点消失。'),
+                          placeholder: 'https://…/config.json',
+                          validate: isValidConfigPushUrl,
+                          invalidMessage: tr('接口地址不对，填 http 或 https 开头的 json 接口地址'),
+                          onSubmit: (url) async {
+                            _controller.text = url;
+                            if (mounted) {
+                              setState(() {
+                                _busy = true;
+                                _cancellableBusy = true;
+                                _cancelRequested = false;
+                              });
+                            }
+                            try {
+                            final onIndex = widget.onIndexAddress;
+                            if (onIndex != null && _isIndexAddress(url)) {
+                              await onIndex(url);
+                              return tr('在线仓库已切换');
+                            }
+                            final message = await loadVodConfigUrl(
+                              _repository,
+                              _store,
+                              url,
+                              shouldCancel: () =>
+                                  RemoteReceiver
+                                      .instance
+                                      .scanCancelRequested ||
+                                  _cancelRequested,
+                            );
+                            await _reload();
+                            return message;
+                            } finally {
+                              if (mounted) {
+                                setState(() {
+                                  _busy = false;
+                                  _cancellableBusy = false;
+                                });
+                              }
+                            }
+                          },
+                          onResult: _show,
+                        )
+                      else
+                        FocusRing(
+                          radius: 20,
+                          child: OutlinedButton.icon(
+                            onPressed: _guard(
+                              () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => RemotePage(
+                                        store: _store,
+                                        configPush: true,
+                                      ),
                                     ),
                                   ),
-                                )
-                              : null,
-                          icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                          label: Text(tr('扫码推送')),
+                            ),
+                            icon: const Icon(
+                              Icons.qr_code_2_rounded,
+                              size: 18,
+                            ),
+                            label: Text(tr('扫码推送')),
+                          ),
                         ),
-                      ),
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage ? _loadLocalResources : null,
+                          focusNode: _localResourcesFocus,
+                          onPressed: _guard(_loadLocalResources),
                           icon: const Icon(Icons.folder_open_rounded, size: 18),
                           label: Text(tr('本地资源')),
                         ),
@@ -979,7 +1152,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         FocusRing(
                           radius: 20,
                           child: OutlinedButton.icon(
-                            onPressed: _canManage ? _refreshInterface : null,
+                            onPressed: _guard(_refreshInterface),
                             icon: const Icon(Icons.refresh_rounded, size: 18),
                             label: Text(tr('刷新接口')),
                           ),
@@ -989,7 +1162,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         FocusRing(
                           radius: 20,
                           child: OutlinedButton.icon(
-                            onPressed: _canManage ? _clear : null,
+                            onPressed: _guard(_clear),
                             icon: const Icon(
                               Icons.delete_outline_rounded,
                               size: 18,
@@ -1011,6 +1184,13 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         _total,
                         _current.isEmpty ? '' : ' · $_current',
                       ]),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                  ],
+                  if (_busy && _cancelRequested && !_installing) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      tr('正在停止，当前请求结束后取消，当前接口保留…'),
                       style: theme.textTheme.labelLarge,
                     ),
                   ],
@@ -1043,9 +1223,10 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage
-                              ? () => _addLocalFiles(isPython: true)
-                              : null,
+                          focusNode: _addPythonFocus,
+                          onPressed: _guard(
+                            () => _addLocalFiles(isPython: true),
+                          ),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: Text(tr('添加 Python 爬虫')),
                         ),
@@ -1053,9 +1234,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       FocusRing(
                         radius: 20,
                         child: OutlinedButton.icon(
-                          onPressed: _canManage
-                              ? () => _addLocalFiles(isPython: false)
-                              : null,
+                          onPressed: _guard(
+                            () => _addLocalFiles(isPython: false),
+                          ),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: Text(tr('添加 JS 爬虫')),
                         ),
@@ -1090,6 +1271,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       children: [
                         for (final config in _localScan!.configs)
                           SettingsTile(
+                            key: ValueKey('vod-config-${config.relativePath}'),
+                            busy: _busy,
                             icon: Icons.description_outlined,
                             title: config.relativePath,
                             subtitle: switch (config.kind) {
@@ -1118,9 +1301,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                                 config.siteCount,
                               ]),
                             },
-                            onTap: _busy
-                                ? null
-                                : () {
+                            onTap: () {
                                     _controller.value = TextEditingValue(
                                       text: config.relativePath,
                                       selection: TextSelection.collapsed(
@@ -1140,6 +1321,9 @@ class _VodConfigPageState extends State<VodConfigPage> {
                       children: [
                         for (final address in _history)
                           SettingsTile(
+                            key: ValueKey('vod-history-$address'),
+                            focusNode: _historyFocus.nodeFor(address),
+                            busy: _busy,
                             icon: Icons.history_rounded,
                             title: address,
                             trailing: Row(
@@ -1150,27 +1334,30 @@ class _VodConfigPageState extends State<VodConfigPage> {
                                 IconButton(
                                   tooltip: tr('删除'),
                                   icon: const Icon(Icons.delete_outline),
-                                  onPressed: !_canManage
-                                      ? null
-                                      : () async {
-                                          await _store
-                                              .removeCatvodImportHistory(
-                                                address,
-                                              );
-                                          if (mounted) {
-                                            setState(
-                                              () => _history = _visibleHistory,
-                                            );
-                                          }
-                                        },
+                                  onPressed: _guard(() async {
+                                    final idsBefore = [..._history];
+                                    await _store.removeCatvodImportHistory(
+                                      address,
+                                    );
+                                    if (mounted) {
+                                      setState(
+                                        () => _history = _visibleHistory,
+                                      );
+                                    }
+                                    // 落相邻历史行（不是其删除钮），
+                                    // 无存活落载入钮。
+                                    _historyFocus.refocusAfterRemoval(
+                                      idsBefore: idsBefore,
+                                      removedId: address,
+                                      fallback: _applyFocus,
+                                    );
+                                  }),
                                 ),
                               ],
                             ),
                             // 点选只填入输入框，确认后点「载入接口」才换接口，
                             // 避免误触直接把当前站点全换掉。
-                            onTap: _busy
-                                ? null
-                                : () {
+                            onTap: () {
                                     _controller.value = TextEditingValue(
                                       text: address,
                                       selection: TextSelection.collapsed(
@@ -1226,19 +1413,29 @@ class _VodConfigPageState extends State<VodConfigPage> {
 
 /// 应用内文件浏览器（安卓）：直接列目录，全部 .py/.js 都显示、
 /// 可多选、可全选本夹，不受系统选择器子目录记忆与 MIME
-/// 过滤影响。返回选中文件；取消返回空表；读不了存储或点
-/// 「系统选择器」返回 null，调用方回退系统选择器。
-class _LocalFileBrowser extends StatefulWidget {
-  const _LocalFileBrowser({required this.extension});
+/// 过滤影响。返回选中文件；取消/BACK 返回空表（302 F：
+/// 此前 BACK 返回 null 被调用方当「系统选择器」回退，
+/// 按返回反而弹出系统选择器）；只有点「系统选择器」
+/// 返回 null，调用方才回退。[rootPath] 供用例注入临时目录。
+class LocalFileBrowser extends StatefulWidget {
+  const LocalFileBrowser({
+    super.key,
+    required this.extension,
+    this.rootPath = '/storage/emulated/0',
+  });
   final String extension;
+  final String rootPath;
 
   @override
-  State<_LocalFileBrowser> createState() => _LocalFileBrowserState();
+  State<LocalFileBrowser> createState() => _LocalFileBrowserState();
 }
 
-class _LocalFileBrowserState extends State<_LocalFileBrowser> {
-  static const _root = '/storage/emulated/0';
-  String _path = _root;
+class _LocalFileBrowserState extends State<LocalFileBrowser> {
+  String get _root => widget.rootPath;
+  late String _path = _root;
+  // 空目录/读不了时的落点与首项落点（302 F 空目录无落点）。
+  final _cancelFocus = FocusNode(debugLabel: 'file-browser-cancel');
+  final _firstEntryFocus = FocusNode(debugLabel: 'file-browser-first');
   List<Directory> _dirs = const [];
   List<File> _files = const [];
   final _selected = <String>{};
@@ -1249,6 +1446,13 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
   void initState() {
     super.initState();
     _load(_path);
+  }
+
+  @override
+  void dispose() {
+    _cancelFocus.dispose();
+    _firstEntryFocus.dispose();
+    super.dispose();
   }
 
   Future<void> _load(String path) async {
@@ -1282,19 +1486,33 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
         _error = '';
         _loading = false;
       });
+      // 进空目录正聚焦行被拆、焦点悬空：落取消钮；
+      // 非空且焦点丢了落首项。有真实焦点不抢。
+      if (_remoteForm(context)) {
+        refocusIfLost(
+          dirs.isEmpty && files.isEmpty ? _cancelFocus : _firstEntryFocus,
+        );
+      }
     } catch (failure) {
       if (!mounted) return;
       setState(() {
         _error = '$failure';
         _loading = false;
       });
+      if (_remoteForm(context)) refocusIfLost(_cancelFocus);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AlertDialog(
+    // BACK/点外 = 取消（空表），不返回 null 误触系统选择器。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, <File>[]);
+      },
+      child: AlertDialog(
       title: Text(
         tr(
           widget.extension == 'py' ? '选择 Python 爬虫文件（可多选）' : '选择 JS 爬虫文件（可多选）',
@@ -1348,15 +1566,21 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
                     )
                   : ListView(
                       children: [
-                        for (final dir in _dirs)
+                        for (final (index, dir) in _dirs.indexed)
                           ListTile(
+                            focusNode: index == 0 ? _firstEntryFocus : null,
+                            autofocus: _remoteForm(context) && index == 0,
                             leading: const Icon(Icons.folder_rounded),
                             title: Text(dir.path.split('/').last),
                             trailing: const Icon(Icons.chevron_right_rounded),
                             onTap: () => _load(dir.path),
                           ),
-                        for (final file in _files)
+                        for (final (index, file) in _files.indexed)
                           CheckboxListTile(
+                            focusNode: _dirs.isEmpty && index == 0
+                                ? _firstEntryFocus
+                                : null,
+                            autofocus: _remoteForm(context) && _dirs.isEmpty && index == 0,
                             value: _selected.contains(file.path),
                             title: Text(file.path.split('/').last),
                             secondary: Icon(
@@ -1384,6 +1608,7 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
           child: Text(tr('系统选择器')),
         ),
         TextButton(
+          focusNode: _cancelFocus,
           onPressed: () => Navigator.pop(context, <File>[]),
           child: Text(tr('取消')),
         ),
@@ -1396,6 +1621,7 @@ class _LocalFileBrowserState extends State<_LocalFileBrowser> {
           child: Text(tr('添加 {0} 个', [_selected.length])),
         ),
       ],
+      ),
     );
   }
 }
@@ -1460,6 +1686,9 @@ class _SubscriptionPickerDialogState extends State<_SubscriptionPickerDialog> {
             const SizedBox(height: 8),
             FormTextField(
               controller: _search,
+              // 手机打开订阅选择不自动弹键盘遮列表；TV/pad
+              // 落搜索框可直接方向键/字母输入。
+              autofocus: _remoteForm(context),
               decoration: InputDecoration(
                 hintText: tr('搜索名称'),
                 prefixIcon: const Icon(Icons.search_rounded),

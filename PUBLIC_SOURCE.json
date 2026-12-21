@@ -1,11 +1,11 @@
 {
-  "commit": "972eea6d138c6f7490986d48347c7770c0fc0c83",
+  "commit": "8f68cafeea39d66e7911ebeac0104d455969e0a5",
   "upstream": "jiaguoliang2022/guoapp",
   "private": {
-    "branch": "fix/ohos-disable-preopen",
-    "commit": "13cc05c7d03f015f2a716a1b8f49b8c9fc72b47e",
-    "patch": "scripts/ohos_patches/media-kit-video-ohos-resize-handshake.patch",
+    "branch": "feat/ohos-poc",
+    "commit": "306c388cf80bf42a8e99039816b24bb422edf361",
+    "patch": null,
     "repository": "RongleXie/guoapp"
   },
-  "version": "2.5.84+278"
+  "version": "2.6.10+304"
 }

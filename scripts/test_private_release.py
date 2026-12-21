@@ -259,12 +259,6 @@ class PrivateReleaseTest(unittest.TestCase):
         data = yaml.load(workflow.read_text('utf-8'), Loader=yaml.BaseLoader)
         self.assertEqual(set(data['jobs']['assemble']['needs']), {'plan', 'clients', 'harmonyos'})
         self.assertIn('success()', data['jobs']['publish']['if'])
-        self.assertIn("inputs.publish_release == true", data['jobs']['publish']['if'])
-        self.assertIn('reuse_publish', data['jobs'])
-        reuse = data['jobs']['reuse_publish']
-        self.assertIn('actions/download-artifact@v4', json.dumps(reuse))
-        self.assertIn('run-id', json.dumps(reuse))
-        self.assertEqual(data['permissions']['actions'], 'read')
         self.assertEqual(set(data['jobs']['publish']['needs']), {'plan', 'clients', 'harmonyos', 'assemble'})
         for job in ('clients', 'harmonyos', 'assemble'):
             self.assertNotIn('PRIVATE_RELEASE_TOKEN', json.dumps(data['jobs'][job]))

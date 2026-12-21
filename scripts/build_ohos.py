@@ -190,37 +190,6 @@ def stage_app(project):
         strings.write_text(json.dumps(data, indent=2, ensure_ascii=False), 'utf-8')
 
 
-def apply_media_kit_patch(project):
-    """Apply the pinned OHOS resize handshake before packaging and testing."""
-    package = json.loads((project / '.dart_tool/package_config.json').read_text('utf-8'))
-    root = Path(url2pathname(urlparse(
-        next(item['rootUri'] for item in package['packages'] if item['name'] == 'media_kit_video')
-    ).path))
-    target = root / 'ohos/src/main/ets/com/alexmercerind/media_kit_video/VideoOutput.ets'
-    source = target.read_text('utf-8')
-    patch = (ROOT / 'scripts/ohos_patches/media-kit-video-ohos-resize-handshake.patch').read_text('utf-8')
-    old = '''      this.w = width;
-      this.h = height;
-      this.textureRegistry.setTextureBufferSize(this.id, width, height);'''
-    new = '''      if (!force && this.w !== width) {
-        this.textureRegistry.notifyTextureResizing(this.id, width, height);
-      }
-
-      this.w = width;
-      this.h = height;
-      this.textureRegistry.setTextureBufferSize(this.id, width, height);'''
-    if new in source:
-        return target
-    if old not in source:
-        raise SystemExit(f'Media Kit OHOS source does not match pinned patch: {target}')
-    if new in patch or old in patch:
-        raise SystemExit('OHOS patch file must describe the pinned diff, not inline source')
-    if 'notifyTextureResizing' not in patch:
-        raise SystemExit('OHOS patch manifest is missing resize handshake')
-    target.write_text(source.replace(old, new), encoding='utf-8', newline='\n')
-    return target
-
-
 def check_plugins(project):
     config = json.loads((project / '.dart_tool/package_config.json').read_text('utf-8'))
     packages = {p['name']: p['rootUri'] for p in config['packages']}
@@ -352,7 +321,6 @@ def build_app(project, args):
     stage_app(project)
     flutter(project, 'pub', 'get', '--enforce-lockfile', *(['--offline'] if args.offline else []))
     check_plugins(project)
-    apply_media_kit_patch(project)
     if args.check:
         flutter(project, 'analyze', '--no-pub', '--no-fatal-infos', 'lib', 'test', 'file_picker', 'ffmpeg')
         flutter(project, 'test', '--no-pub')

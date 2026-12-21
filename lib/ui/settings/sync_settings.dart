@@ -13,6 +13,8 @@ import '../modules/module_install.dart' show offerRestoredModules;
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
 import 'settings_rows.dart';
 
 typedef SyncOpenSubpage = void Function(String title, WidgetBuilder body);
@@ -74,10 +76,18 @@ Future<bool> _confirm(
 /// 设置「备份」分组里的云同步与换机迁移卡片。
 /// 手机触摸 / PC 鼠标 / TV 遥控共用 SettingsTile 焦点体系。
 class SyncSettingsCard extends StatefulWidget {
-  const SyncSettingsCard({super.key, required this.store, required this.open});
+  const SyncSettingsCard({
+    super.key,
+    required this.store,
+    required this.open,
+    this.service,
+  });
 
   final LocalStore store;
   final SyncOpenSubpage open;
+
+  /// 测试注入；生产不传走单例。
+  final SyncService? service;
 
   @override
   State<SyncSettingsCard> createState() => _SyncSettingsCardState();
@@ -100,16 +110,20 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
   Widget build(BuildContext context) {
     final store = widget.store;
     final open = widget.open;
-    final service = SyncService.instance;
+    final service = widget.service ?? SyncService.instance;
     final admin = store.profile.admin && !store.locked;
     return ListenableBuilder(
       // store 一并监听：待补装清单变化时补装入口即时显隐。
       listenable: Listenable.merge([service, store]),
       builder: (context, _) {
         final lastSync = service.lastSyncAt;
+        // 全卡稳定 ValueKey：remoteCorrupt/冲突/补装入口异步
+        // 插入时，其后 tile 的元素与焦点节点按 key 对位，
+        // 不按位置复用变身成新入口（TV 焦点停在原项上）。
         return SettingsCard(
           children: [
             SettingsTile(
+              key: const ValueKey('sync-webdav'),
               title: tr('WebDAV 云同步'),
               subtitle: !admin
                   ? tr('需要管理员')
@@ -123,12 +137,14 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
               icon: Icons.cloud_sync_rounded,
               // 同步进行中不进配置页改地址/清配置，免得在途
               // 同步的基准回写到新配置上。
-              enabled: admin && !service.busy,
+              enabled: admin,
+              busy: service.busy,
               onTap: () =>
                   open(tr('WebDAV 云同步'), (_) => WebDavConfigView(store: store)),
             ),
             if (service.configured) ...[
               SwitchTile(
+                key: const ValueKey('sync-auto'),
                 title: tr('自动同步'),
                 subtitle: tr('启动时拉取云端，退出或切后台时上传；失败不阻塞使用'),
                 icon: Icons.sync_rounded,
@@ -138,10 +154,12 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                     : null,
               ),
               SettingsTile(
+                key: const ValueKey('sync-now'),
                 title: tr('立即同步'),
                 subtitle: service.busy ? tr('同步中') : service.status,
                 icon: Icons.cloud_upload_rounded,
-                enabled: admin && !service.busy,
+                enabled: admin,
+                busy: service.busy,
                 onTap: () async {
                   final outcome = await service.syncNow();
                   if (!context.mounted) return;
@@ -152,10 +170,12 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                 },
               ),
               SettingsTile(
+                key: const ValueKey('sync-force-upload'),
                 title: tr('强制上传覆盖云端'),
                 subtitle: tr('以本机记录为准覆盖云端，云端较新的记录会被替换'),
                 icon: Icons.upload_rounded,
-                enabled: admin && !service.busy,
+                enabled: admin,
+                busy: service.busy,
                 onTap: () async {
                   final accepted = await _confirm(
                     context,
@@ -168,32 +188,38 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                   if (context.mounted) _snack(context, service.status);
                 },
               ),
+              // 与上方「强制上传覆盖云端」同为 forceUpload：
+              // 平时只留一个，云端真损坏时才露出这个带损坏
+              // 说明的入口，消除重复控件。
+              if (service.remoteCorrupt)
+                SettingsTile(
+                  key: const ValueKey('sync-remote-corrupt'),
+                  title: tr('云端文件损坏时覆盖上传'),
+                  subtitle: tr('云端同步文件已损坏：用本机记录覆盖它，不读取云端文件'),
+                  icon: Icons.cloud_off_rounded,
+                  enabled: admin,
+                  busy: service.busy,
+                  onTap: () async {
+                    final accepted = await _confirm(
+                      context,
+                      title: tr('覆盖云端损坏文件？'),
+                      message: tr(
+                        '不读取云端文件，直接用本机记录覆盖。云端原文件（哪怕还能在其他设备恢复）会被替换，请确认本机记录是你要保留的。',
+                      ),
+                      action: tr('覆盖上传'),
+                    );
+                    if (!accepted || !context.mounted) return;
+                    await service.forceUpload();
+                    if (context.mounted) _snack(context, service.status);
+                  },
+                ),
               SettingsTile(
-                title: tr('云端文件损坏时覆盖上传'),
-                subtitle: service.remoteCorrupt
-                    ? tr('云端同步文件已损坏：用本机记录覆盖它，不读取云端文件')
-                    : tr('同步提示云端文件损坏时用：以本机记录覆盖云端，不读取云端文件'),
-                icon: Icons.cloud_off_rounded,
-                enabled: admin && !service.busy,
-                onTap: () async {
-                  final accepted = await _confirm(
-                    context,
-                    title: tr('覆盖云端损坏文件？'),
-                    message: tr(
-                      '不读取云端文件，直接用本机记录覆盖。云端原文件（哪怕还能在其他设备恢复）会被替换，请确认本机记录是你要保留的。',
-                    ),
-                    action: tr('覆盖上传'),
-                  );
-                  if (!accepted || !context.mounted) return;
-                  await service.forceUpload();
-                  if (context.mounted) _snack(context, service.status);
-                },
-              ),
-              SettingsTile(
+                key: const ValueKey('sync-force-download'),
                 title: tr('强制下载覆盖本机'),
                 subtitle: tr('以云端记录为准替换本机，失败自动回滚到本机原记录'),
                 icon: Icons.download_rounded,
-                enabled: admin && !service.busy,
+                enabled: admin,
+                busy: service.busy,
                 onTap: () async {
                   final accepted = await _confirm(
                     context,
@@ -215,12 +241,14 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
               ),
               if (service.hasPendingConflict) ...[
                 SettingsTile(
+                  key: const ValueKey('sync-conflict'),
                   title: tr('处理同步冲突'),
                   subtitle: tr('本机与云端（{0}）都改过，已保留本机记录', [
                     service.pendingConflict?.deviceName ?? '',
                   ]),
                   icon: Icons.warning_amber_rounded,
-                  enabled: admin && !service.busy,
+                  enabled: admin,
+                  busy: service.busy,
                   onTap: () async {
                     final useRemote = await showDialog<bool>(
                       context: context,
@@ -273,6 +301,7 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
             ],
             if (store.hasRestoredModules)
               SettingsTile(
+                key: const ValueKey('sync-restored-modules'),
                 title: tr('补装备份里的模块'),
                 subtitle: tr('还有 {0} 个模块未安装（取消/失败/不在仓库的都在这里）', [
                   store.restoredModules.length,
@@ -282,6 +311,7 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                 onTap: () => unawaited(offerRestoredModules(context, store)),
               ),
             SettingsTile(
+              key: const ValueKey('sync-migration'),
               title: tr('换机迁移'),
               subtitle: tr('同 Wi-Fi 下 6 位配对码把记录传到新设备'),
               icon: Icons.swap_horiz_rounded,
@@ -289,6 +319,7 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
               onTap: () => open(tr('换机迁移'), (_) => MigrationView(store: store)),
             ),
             Padding(
+              key: const ValueKey('sync-scope-note'),
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
               child: Text(
                 _syncScopeNote(),
@@ -312,12 +343,24 @@ class WebDavConfigView extends StatefulWidget {
   State<WebDavConfigView> createState() => _WebDavConfigViewState();
 }
 
-class _WebDavConfigViewState extends State<WebDavConfigView> {
+class _WebDavConfigViewState extends State<WebDavConfigView>
+    with SettingsUnsavedGuardMixin<WebDavConfigView> {
+  // 未保存判据按已保存配置比对：切组/关子页前设置页据此
+  // 拦截确认，保存成功后自动变干净不再误拦。
+  @override
+  bool get hasUnsavedText =>
+      _url.text.trim() != SyncService.instance.url ||
+      _username.text.trim() != SyncService.instance.username ||
+      _password.text.isNotEmpty;
+
   final _url = TextEditingController(text: SyncService.instance.url);
   final _username = TextEditingController(text: SyncService.instance.username);
   final _password = TextEditingController();
   var _busy = false;
   String? _error;
+  // 清除配置后清除钮消失（configured 变假），焦点落保存钮
+  // 不掉 scope（296 P1 删项还焦）。
+  final _saveFocus = FocusNode(debugLabel: 'webdav-save');
 
   @override
   void initState() {
@@ -339,6 +382,7 @@ class _WebDavConfigViewState extends State<WebDavConfigView> {
   @override
   void dispose() {
     SyncService.instance.removeListener(_onServiceChanged);
+    _saveFocus.dispose();
     _url.dispose();
     _username.dispose();
     _password.dispose();
@@ -380,6 +424,25 @@ class _WebDavConfigViewState extends State<WebDavConfigView> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (AppScope.of(context).television) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ScanInputButton(
+              store: widget.store,
+              filled: true,
+              title: tr('发送 WebDAV 地址到糖果'),
+              hint: tr('粘贴 WebDAV 地址，点发送后填入电视，再填账号密码保存。'),
+              placeholder: 'https://dav.jianguoyun.com/dav/',
+              validate: isValidConfigPushUrl,
+              invalidMessage: tr('地址不对，填 http 或 https 开头的地址'),
+              onSubmit: (text) async {
+                _url.text = text;
+                return tr('已填入电视，请填账号密码后保存');
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         FormTextField(
           controller: _url,
           url: true,
@@ -393,6 +456,7 @@ class _WebDavConfigViewState extends State<WebDavConfigView> {
         const SizedBox(height: 16),
         FormTextField(
           controller: _username,
+          ascii: true,
           decoration: InputDecoration(labelText: tr('账号')),
         ),
         const SizedBox(height: 16),
@@ -428,35 +492,32 @@ class _WebDavConfigViewState extends State<WebDavConfigView> {
           spacing: 12,
           runSpacing: 12,
           children: [
-            FocusRing(
-              radius: 20,
-              child: FilledButton(
-                onPressed: _busy || service.busy ? null : _save,
-                child: Text(_busy ? tr('测试连接中') : tr('保存并测试连接')),
-              ),
+            BusyButton(
+              focusNode: _saveFocus,
+              busy: _busy || service.busy,
+              onPressed: _save,
+              child: Text(_busy ? tr('测试连接中') : tr('保存并测试连接')),
             ),
             if (service.configured)
-              FocusRing(
-                radius: 20,
-                child: TextButton(
-                  onPressed: _busy || service.busy
-                      ? null
-                      : () async {
-                          final accepted = await _confirm(
-                            context,
-                            title: tr('清除 WebDAV 配置？'),
-                            message: tr('只清本机保存的地址、账号和密码，云端同步文件保留。'),
-                            action: tr('清除'),
-                          );
-                          if (!accepted || !mounted) return;
-                          await service.clearConfig();
-                          _url.clear();
-                          _username.clear();
-                          _password.clear();
-                          if (mounted) setState(() {});
-                        },
-                  child: Text(tr('清除配置')),
-                ),
+              BusyButton(
+                filled: false,
+                busy: _busy || service.busy,
+                onPressed: () async {
+                  final accepted = await _confirm(
+                    context,
+                    title: tr('清除 WebDAV 配置？'),
+                    message: tr('只清本机保存的地址、账号和密码，云端同步文件保留。'),
+                    action: tr('清除'),
+                  );
+                  if (!accepted || !mounted) return;
+                  await service.clearConfig();
+                  _url.clear();
+                  _username.clear();
+                  _password.clear();
+                  if (mounted) setState(() {});
+                  refocusIfLost(_saveFocus);
+                },
+                child: Text(tr('清除配置')),
               ),
           ],
         ),
@@ -477,7 +538,14 @@ class MigrationView extends StatefulWidget {
   State<MigrationView> createState() => _MigrationViewState();
 }
 
-class _MigrationViewState extends State<MigrationView> {
+class _MigrationViewState extends State<MigrationView>
+    with SettingsUnsavedGuardMixin<MigrationView> {
+  // 配对码/手动地址填了一半切走就没了，同样拦截确认；
+  // 接收成功后清空（见 _receive），不再误拦。
+  @override
+  bool get hasUnsavedText =>
+      _pin.text.isNotEmpty || _manualAddress.text.isNotEmpty;
+
   MigrationSender? _sender;
   List<MigrationDevice> _devices = const [];
   MigrationDevice? _selected;
@@ -485,10 +553,13 @@ class _MigrationViewState extends State<MigrationView> {
   final _manualAddress = TextEditingController();
   var _busy = false;
   String? _message;
+  // 停止发送后停止钮消失，焦点落发送行不掉 scope。
+  final _sendFocus = FocusNode(debugLabel: 'migration-send');
 
   @override
   void dispose() {
     _sender?.dispose();
+    _sendFocus.dispose();
     _pin.dispose();
     _manualAddress.dispose();
     super.dispose();
@@ -604,6 +675,8 @@ class _MigrationViewState extends State<MigrationView> {
         preserveDisplayMode: true,
       );
       if (!mounted) return;
+      _pin.clear();
+      _manualAddress.clear();
       _message = tr('迁移完成，记录已恢复');
       unawaited(offerRestoredModules(context, widget.store));
     } catch (failure) {
@@ -628,6 +701,7 @@ class _MigrationViewState extends State<MigrationView> {
         SettingsCard(
           children: [
             SettingsTile(
+              focusNode: _sendFocus,
               title: tr('发送到新设备'),
               subtitle: sender == null || !sender.running
                   ? sender?.sent == true
@@ -639,10 +713,14 @@ class _MigrationViewState extends State<MigrationView> {
                   ? tr('对方已取消接收，已生成新配对码，等待重新接收')
                   : tr('等待新设备输入配对码，10 分钟内有效'),
               icon: Icons.upload_rounded,
-              enabled: !_busy,
-              onTap: sender != null && sender.running
-                  ? null
-                  : () => unawaited(_startSending()),
+              busy: _busy,
+              // 发送中 onTap 不变 null：正聚焦 tile 被禁用会
+              // 掉焦；运行中点按无动作，停止走下方按钮。
+              onTap: () {
+                if (!(sender != null && sender.running)) {
+                  unawaited(_startSending());
+                }
+              },
             ),
             if (sender != null)
               ListenableBuilder(
@@ -663,25 +741,25 @@ class _MigrationViewState extends State<MigrationView> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            tr(
-                              '在新设备「换机迁移 → 接收」里选这台设备并输入配对码。地址：{0}',
-                              [sender.endpoints.join('、')],
-                            ),
+                            tr('在新设备「换机迁移 → 接收」里选这台设备并输入配对码。地址：{0}', [
+                              sender.endpoints.join('、'),
+                            ]),
                           ),
                         ],
                         const SizedBox(height: 12),
                         FocusRing(
                           radius: 20,
                           child: TextButton(
-                            onPressed: () => unawaited(sender.stop()),
+                            onPressed: () async {
+                              await sender.stop();
+                              if (mounted) refocusIfLost(_sendFocus);
+                            },
                             child: Text(tr('停止发送')),
                           ),
                         ),
                       ] else
                         Text(
-                          sender.sent
-                              ? tr('已发送到新设备，对方恢复后即完成')
-                              : tr('发送已停止'),
+                          sender.sent ? tr('已发送到新设备，对方恢复后即完成') : tr('发送已停止'),
                         ),
                     ],
                   ),
@@ -696,11 +774,12 @@ class _MigrationViewState extends State<MigrationView> {
               title: tr('从旧设备接收'),
               subtitle: tr('发现同 Wi-Fi 的旧设备，输入配对码拉取'),
               icon: Icons.download_rounded,
-              enabled: !_busy,
+              busy: _busy,
               onTap: () => unawaited(_discover()),
             ),
             for (final device in _devices)
               SettingsTile(
+                key: ValueKey('migration-device-${device.address}'),
                 title: device.name,
                 subtitle: device.address,
                 icon: Icons.devices_rounded,
@@ -715,6 +794,8 @@ class _MigrationViewState extends State<MigrationView> {
         FormTextField(
           controller: _manualAddress,
           url: true,
+          // IP:端口原样解析，补 https:// 反而连不上。
+          autoScheme: false,
           decoration: InputDecoration(
             labelText: tr('手动地址（发现不到时填）'),
             hintText: '192.168.1.8:48768',
@@ -723,16 +804,15 @@ class _MigrationViewState extends State<MigrationView> {
         const SizedBox(height: 16),
         FormTextField(
           controller: _pin,
+          ascii: true,
           maxLength: 6,
           decoration: InputDecoration(labelText: tr('6 位配对码')),
         ),
         const SizedBox(height: 20),
-        FocusRing(
-          radius: 20,
-          child: FilledButton(
-            onPressed: _busy ? null : () => unawaited(_receive()),
-            child: Text(_busy ? tr('处理中') : tr('接收并恢复')),
-          ),
+        BusyButton(
+          busy: _busy,
+          onPressed: () => unawaited(_receive()),
+          child: Text(_busy ? tr('处理中') : tr('接收并恢复')),
         ),
         if (_message != null) ...[const SizedBox(height: 16), Text(_message!)],
         const SizedBox(height: 20),

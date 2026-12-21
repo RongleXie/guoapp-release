@@ -245,7 +245,7 @@ func TestUnsignedOfficialModuleUpdate(t *testing.T) {
 	if err := verifyManagedModulePackage([]byte("tampered"), parsed, nil); err == nil {
 		t.Fatal("tampered package accepted without signature")
 	}
-	if !moduleUpdateServersTrusted([]string{"https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs", "https://jiaguoliang2022.github.io/guoapp"}) {
+	if !moduleUpdateServersTrusted(defaultModuleUpdateServers) {
 		t.Fatal("default servers must be trusted for unsigned updates")
 	}
 	if moduleUpdateServersTrusted([]string{"https://example.com"}) {
@@ -254,10 +254,8 @@ func TestUnsignedOfficialModuleUpdate(t *testing.T) {
 	previousServer, previousUpdate := nativeModuleUpdateServer, nativeUpdateServer
 	nativeModuleUpdateServer, nativeUpdateServer = "", ""
 	defer func() { nativeModuleUpdateServer, nativeUpdateServer = previousServer, previousUpdate }()
-	defaultModuleUpdateServers = []string{"https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs"}
-	defer func() { defaultModuleUpdateServers = nil }()
 	if servers := nativeModuleUpdateServers(); len(servers) == 0 {
-		t.Fatal("fallback must return the configured default module servers")
+		t.Fatal("default module update servers empty")
 	}
 }
 
@@ -330,7 +328,7 @@ func TestModuleUpdateServerTrustedExact(t *testing.T) {
 			t.Fatalf("bypass server trusted: %s", server)
 		}
 	}
-	manifest := trustedManifestServers([]string{"https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs", "https://jiaguoliang2022.github.io/guoapp", "https://gh-proxy.org/https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs"})
+	manifest := trustedManifestServers(defaultModuleUpdateServers)
 	if len(manifest) != 2 || !strings.Contains(manifest[0], "raw.githubusercontent.com") {
 		t.Fatalf("manifest servers not raw-first direct only: %v", manifest)
 	}

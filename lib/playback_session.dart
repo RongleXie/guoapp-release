@@ -74,6 +74,17 @@ const qualityEnhanceResetMpvProperties = <String, String>{
   'sharpen': '0',
 };
 
+/// 自动换源超时（Jordan 2026-12-20 要求加长）：找候选站
+/// 总窗口、单站搜索、候选详情各一段。慢站源（py/js 冷启动）
+/// 15 秒窗口常常还没搜到候选就放弃，30 秒给足冷启动时间；
+/// 凑够 3 个候选仍立即先用，不白等。
+@visibleForTesting
+const autoSwitchCandidateWindow = Duration(seconds: 30);
+@visibleForTesting
+const autoSwitchPerSourceTimeout = Duration(seconds: 20);
+@visibleForTesting
+const autoSwitchDetailTimeout = Duration(seconds: 30);
+
 final _mpvHardwareLog = RegExp(
   r'hwdec|videotoolbox|hardware decod|software decoding|CVOpenGLESTexture',
   caseSensitive: false,
@@ -2144,7 +2155,7 @@ class PlaybackSession extends ChangeNotifier {
         try {
           next = await repository
               .detail(candidate)
-              .timeout(const Duration(seconds: 20));
+              .timeout(autoSwitchDetailTimeout);
         } catch (_) {
           continue;
         }
@@ -2215,16 +2226,20 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   /// 聚搜候选：站点可能上百个，不等全部搜完——凑够 3 个未试
-  /// 候选、已搜 40 站或 15 秒到点就先用手里的。
+  /// 候选、已搜 80 站或 30 秒窗口到点就先用手里的。
   Future<List<Drama>> _sourceCandidates(String title) async {
-    final aggregate = AggregateSearch(repository, store);
+    final aggregate = AggregateSearch(
+      repository,
+      store,
+      perSourceTimeout: autoSwitchPerSourceTimeout,
+    );
     var latest = const <Drama>[];
     final done = Completer<List<Drama>>();
     void finish() {
       if (!done.isCompleted) done.complete(latest);
     }
 
-    final timer = Timer(const Duration(seconds: 15), finish);
+    final timer = Timer(autoSwitchCandidateWindow, finish);
     final subscription = aggregate
         .search(title, excludeSource: detail.drama.source, exactTitle: title)
         .listen(
@@ -2233,7 +2248,7 @@ class PlaybackSession extends ChangeNotifier {
                 progress.groups.firstOrNull?.variants ?? const <Drama>[];
             latest = untriedSourceCandidates(variants, _triedSources);
             if (latest.length >= 3 ||
-                progress.done >= 40 ||
+                progress.done >= 80 ||
                 progress.finished) {
               finish();
             }

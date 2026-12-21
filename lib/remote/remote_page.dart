@@ -7,6 +7,7 @@ import '../app_language.dart';
 import '../local_store.dart';
 import '../models.dart';
 import '../ui/app_scope.dart';
+import '../ui/settings/settings_rows.dart';
 import '../ui/widgets/focus_ring.dart';
 import '../ui/widgets/group_card.dart';
 import '../ui/widgets/page_header.dart';
@@ -38,6 +39,7 @@ class _RemotePageState extends State<RemotePage> {
   RemoteClient? _client;
   RemoteState? _state;
   Timer? _poll;
+  Timer? _qrTicker;
   double? _seeking;
   String? _error;
   bool _syncing = false;
@@ -46,13 +48,51 @@ class _RemotePageState extends State<RemotePage> {
   final _pushUrl = TextEditingController();
   String? _syncResult;
 
+  /// 接收开关焦点节点：非管理员/锁定空态切回管理员/解锁
+  /// 后还焦用（见 _receiverCard）。autofocus 只在开关首挂
+  /// 时生效，空态说明文字被拆后焦点掉回 scope、开关早已
+  /// 挂在树上不会再自动落焦，必须显式还焦。
+  final _receiverSwitchFocus = FocusNode(debugLabel: 'remote-receiver-switch');
+
+  /// 忘记这台电视后控制面板整块消失、焦点钮被拆：落回
+  /// 设备列表的「重新寻找」钮不掉 scope（296 P1）。
+  final _discoverFocus = FocusNode(debugLabel: 'remote-discover');
+  final _syncFocus = FocusNode(debugLabel: 'remote-sync');
+
+  /// 上一帧接收卡的 canManage：null 为尚未构建。只认
+  /// false→true 跃迁还焦，进页即管理员靠 autofocus，
+  /// 不重复抢。
+  bool? _canManage;
+
   bool get _television =>
       AppScope.formFactorOf(context) == FormFactor.television;
+
+  bool get _canManageNow =>
+      !_television || (widget.store.profile.admin && !widget.store.locked);
+
+  /// 切回管理员/解锁都走 store 通知，但本页此前不听 store：
+  /// 祖先不重建时接收卡的 canManage 永远是旧值，空态不
+  /// 消失、开关一直禁用。只在 canManage 真变化时重建，
+  /// 不跟观看进度等高频通知重绘二维码。
+  void _onStoreChanged() {
+    if (!mounted) return;
+    if (_canManageNow != _canManage) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
+    widget.store.addListener(_onStoreChanged);
+    // 二维码过期文案每秒刷新，进页已过期自动换新码，
+    // 不让用户对着死码扫（303 审计 P2）。
+    _qrTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (RemoteReceiver.instance.running &&
+          RemoteReceiver.instance.configTokenExpired) {
+        RemoteReceiver.instance.refreshConfigToken();
+      }
       if (!mounted) return;
       if (widget.configPush &&
           widget.store.profile.admin &&
@@ -73,8 +113,22 @@ class _RemotePageState extends State<RemotePage> {
   }
 
   @override
+  void didUpdateWidget(covariant RemotePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) {
+      oldWidget.store.removeListener(_onStoreChanged);
+      widget.store.addListener(_onStoreChanged);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    _receiverSwitchFocus.dispose();
+    _discoverFocus.dispose();
+    _syncFocus.dispose();
     _poll?.cancel();
+    _qrTicker?.cancel();
     _client?.close();
     _pushUrl.dispose();
     super.dispose();
@@ -192,12 +246,16 @@ class _RemotePageState extends State<RemotePage> {
 
   void _attach(RemoteClient client, RemoteState state) {
     _poll?.cancel();
+    _qrTicker?.cancel();
     _client?.close();
     setState(() {
       _client = client;
       _state = state;
       _error = null;
     });
+    // 配对成功设备行被控制面板替换，正聚焦行被拆时落
+    // 同步钮；自动连接时焦点在真实节点上不抢。
+    refocusIfLost(_syncFocus);
     var polling = false;
     var failures = 0;
     _poll = Timer.periodic(const Duration(seconds: 1), (_) async {
@@ -227,6 +285,7 @@ class _RemotePageState extends State<RemotePage> {
           });
           unawaited(_forgetMemoryOnly());
           unawaited(_discover(autoConnect: false, clearError: false));
+          refocusIfLost(_discoverFocus);
         } else if (failures >= 5 && _error == null) {
           setState(() => _error = tr('与电视的连接已中断，确认电视已开机且同一 Wi-Fi'));
         }
@@ -266,6 +325,7 @@ class _RemotePageState extends State<RemotePage> {
   Future<void> _forget() async {
     await _forgetMemoryOnly();
     _poll?.cancel();
+    _qrTicker?.cancel();
     _client?.close();
     if (mounted) {
       setState(() {
@@ -273,6 +333,7 @@ class _RemotePageState extends State<RemotePage> {
         _state = null;
       });
       unawaited(_discover());
+      refocusIfLost(_discoverFocus);
     }
   }
 
@@ -460,7 +521,23 @@ class _RemotePageState extends State<RemotePage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    // TV 形态接页键逐格走（只在本页子树内，接收开关首焦
+    // 已有 autofocus，下键可达地址胶囊/解除配对）；手机/PC
+    // 不接——手机端遥控面板/同步卡触摸原样，扫码推送入口
+    // 在 PC 也不变。本页恒为独立路由（我的页/扫码推送均
+    // push 新页），不在设置 scope 内，不重复包。
+    final television = _television;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) =>
+          television ? remotePageKey(context, event) : KeyEventResult.ignored,
+      child: _page(context),
+    );
+  }
+
+  Widget _page(BuildContext context) => Scaffold(
     body: SafeArea(
       bottom: false,
       child: ListView(
@@ -500,8 +577,20 @@ class _RemotePageState extends State<RemotePage> {
     // 的凭证，不能展示给当前用户看；接收开关与解除配对也
     // 禁用并说明，切回管理员未锁定才能管理。手机本机接收
     // 不受此限（自有设备开关照常）。
-    final canManage =
-        !_television || (widget.store.profile.admin && !widget.store.locked);
+    final canManage = _canManageNow;
+    if (_television && canManage && _canManage == false) {
+      // 非管理员空态切回管理员/解锁：空态说明文字本帧被拆、
+      // 其焦点掉回 scope，下一帧还焦接收开关，六键不断。
+      // 焦点已在真实节点上（用户已移到侧栏等）就不抢。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final primary = FocusManager.instance.primaryFocus;
+        if (primary != null && primary is! FocusScopeNode) return;
+        _receiverSwitchFocus.requestFocus();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+    _canManage = canManage;
     return ListenableBuilder(
       listenable: receiver,
       builder: (context, _) {
@@ -528,6 +617,7 @@ class _RemotePageState extends State<RemotePage> {
                 FocusRing(
                   radius: 999,
                   child: Switch(
+                    focusNode: _receiverSwitchFocus,
                     // TV 进页焦点先落接收开关，遥控上下可达解除配对。
                     autofocus: _television && canManage,
                     value: receiver.running,
@@ -546,12 +636,38 @@ class _RemotePageState extends State<RemotePage> {
             ),
             const SizedBox(height: 8),
             if (!canManage) ...[
-              Text(
-                widget.store.locked
-                    ? tr('电视已锁定，配对码与二维码不显示；解锁管理员后可管理手机遥控。')
-                    : tr('当前用户不是管理员，配对码与二维码不显示；切到管理员后可管理手机遥控。'),
-                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-              ),
+              // TV 无权限空态落点：开关/解除配对都禁用时焦点
+              // 停说明文字，不掉 scope 让六键全死。
+              if (_television)
+                FocusRing(
+                  radius: 12,
+                  scale: 1,
+                  child: Focus(
+                    autofocus: true,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Text(
+                        widget.store.locked
+                            ? tr('电视已锁定，配对码与二维码不显示；解锁管理员后可管理手机遥控。')
+                            : tr('当前用户不是管理员，配对码与二维码不显示；切到管理员后可管理手机遥控。'),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Text(
+                  widget.store.locked
+                      ? tr('电视已锁定，配对码与二维码不显示；解锁管理员后可管理手机遥控。')
+                      : tr('当前用户不是管理员，配对码与二维码不显示；切到管理员后可管理手机遥控。'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
               if (receiver.running)
                 Center(
                   child: TextButton(
@@ -644,6 +760,30 @@ class _RemotePageState extends State<RemotePage> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 8),
+                Text(
+                  receiver.configTokenExpired
+                      ? tr('二维码已过期，点刷新二维码重新生成')
+                      : tr('二维码 5 分钟内有效，成功推送后立即失效'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: receiver.configTokenExpired
+                        ? colors.error
+                        : colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Center(
+                  child: FocusRing(
+                    radius: 20,
+                    child: OutlinedButton.icon(
+                      onPressed: receiver.refreshConfigToken,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: Text(tr('刷新二维码')),
+                    ),
+                  ),
+                ),
                 if (receiver.configStatus.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -732,8 +872,10 @@ class _RemotePageState extends State<RemotePage> {
                     ),
                   ),
                 ),
+                // busy 保焦：寻找中禁用正聚焦钮会掉焦。
                 TextButton.icon(
-                  onPressed: _discovering ? null : () => unawaited(_discover()),
+                  focusNode: _discoverFocus,
+                  onPressed: _discovering ? () {} : () => unawaited(_discover()),
                   icon: _discovering
                       ? const SizedBox(
                           width: 16,
@@ -1041,36 +1183,48 @@ class _RemotePageState extends State<RemotePage> {
           style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
         ),
         const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _syncing || !admin
-              ? null
-              : () => unawaited(_syncToTv(vod: true, backup: true)),
-          icon: _syncing
-              ? const SizedBox(
+        // busy 保焦（296 P1）：同步中禁用正聚焦钮会掉焦；
+        // 非管理员是真禁用走 enabled。
+        BusyButton(
+          focusNode: _syncFocus,
+          busy: _syncing,
+          enabled: admin,
+          onPressed: () => unawaited(_syncToTv(vod: true, backup: true)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              if (_syncing)
+                const SizedBox(
                   width: 16,
                   height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.sync_rounded),
-          label: Text(_syncing ? tr('同步中，电视载入接口可能要一会…') : tr('一键同步到电视')),
+              else
+                const Icon(Icons.sync_rounded),
+              Text(_syncing ? tr('同步中，电视载入接口可能要一会…') : tr('一键同步到电视')),
+            ],
+          ),
         ),
         const SizedBox(height: 8),
         Row(
           spacing: 8,
           children: [
             Expanded(
-              child: OutlinedButton(
-                onPressed: _syncing || !hasVod
-                    ? null
-                    : () => unawaited(_syncToTv(vod: true, backup: false)),
+              child: BusyButton(
+                outlined: true,
+                busy: _syncing,
+                enabled: hasVod,
+                onPressed: () => unawaited(_syncToTv(vod: true, backup: false)),
                 child: Text(tr('只同步接口')),
               ),
             ),
             Expanded(
-              child: OutlinedButton(
-                onPressed: _syncing || !admin
-                    ? null
-                    : () => unawaited(_syncToTv(vod: false, backup: true)),
+              child: BusyButton(
+                outlined: true,
+                busy: _syncing,
+                enabled: admin,
+                onPressed: () => unawaited(_syncToTv(vod: false, backup: true)),
                 child: Text(tr('只同步记录设置')),
               ),
             ),
@@ -1098,10 +1252,9 @@ class _RemotePageState extends State<RemotePage> {
                 ),
               ),
             ),
-            FilledButton(
-              onPressed: _syncing
-                  ? null
-                  : () async {
+            BusyButton(
+              busy: _syncing,
+              onPressed: () async {
                       final url = _pushUrl.text.trim();
                       if (!isValidConfigPushUrl(url)) {
                         setState(

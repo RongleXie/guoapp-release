@@ -19,15 +19,26 @@ import (
 	"time"
 )
 
-// Independent previews have no application update service or usage collector.
+// 构建时由 -ldflags -X 注入（CI 的 vars.UPDATE_SERVER_URL /
+// vars.PROJECT_URL，见 scripts/app_build.py）。vars 未配置时注入
+// 为空，历史上 checkUpdate 直接报「没有配置更新服务器」、新版
+// 校验报「没有配置项目地址」，整条在线更新链路断裂；而发版
+// 流水线本就把清单生成到仓库 docs/ 并经 GitHub Pages 发布
+// （scripts/build_pages.py），所以未配置时兜底到官方清单与
+// 官方仓库，与 module_cloud_update.go 的默认模块源同一口径。
 var nativeUpdateServer = ""
 
 var nativeProjectURL = ""
 
-const defaultNativeProjectURL = "https://github.com/RongleXie/guoapp-release"
+const defaultNativeProjectURL = "https://github.com/jiaguoliang2022/guoapp"
 
-// Never suggest an upstream package signed by a different publisher.
-var defaultNativeUpdateManifestServers []string
+// 未配置更新服务器时的清单兜底：Pages 优先，仓库 docs 原始
+// 文件次之。只作 checkUpdate 的清单来源。
+// 镜像不作清单信任源，理由同 defaultModuleUpdateServers。
+var defaultNativeUpdateManifestServers = []string{
+	"https://jiaguoliang2022.github.io/guoapp",
+	"https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/docs",
+}
 
 // 单个清单源的请求上限：兜底多源串行尝试时不让某个挂死的
 // 源把手动检查更新拖到客户端 45 秒超时才轮到下一个。
@@ -76,7 +87,9 @@ func nativeConfiguredUpdateServers() []string {
 	return servers
 }
 
-// Use explicit update servers only. Tests supply local fallback fixtures.
+// nativeUpdateManifestServers 是 checkUpdate 的清单来源：配置了
+// 就只用配置的（不混入官方兜底，避免掩盖配置错误或串到别家
+// 清单），未配置才兜底官方 Pages / 仓库 docs。
 func nativeUpdateManifestServers() []string {
 	if AppPlatform == "ohos" {
 		return nil
@@ -87,7 +100,8 @@ func nativeUpdateManifestServers() []string {
 	return append([]string{}, defaultNativeUpdateManifestServers...)
 }
 
-// Release URLs must refer to the independent project.
+// nativeEffectiveProjectURL 未配置 PROJECT_URL 时兜底官方仓库，
+// 保证发布页归属校验与下载链接生成不断裂。
 func nativeEffectiveProjectURL() string {
 	if project := strings.TrimRight(strings.TrimSpace(nativeProjectURL), "/"); project != "" {
 		return project

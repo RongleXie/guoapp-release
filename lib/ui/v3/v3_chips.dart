@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import 'squircle.dart';
 import 'v3_tokens.dart';
@@ -48,6 +49,7 @@ class V3Chip extends StatefulWidget {
 
 class _V3ChipState extends State<V3Chip> {
   var _focused = false;
+  var _hovered = false;
 
   @override
   void initState() {
@@ -86,6 +88,9 @@ class _V3ChipState extends State<V3Chip> {
     // 焦点环只在遥控/键盘高亮模式下画：手机点按、PC 鼠标
     // 不冒描边，与 FocusRing 的口径一致。
     final focused = widget.focused || focusVisible(_focused);
+    // PC 全套照 TV：版式尺寸认 tvLayout；hover 只提亮底色，
+    // 不抢键盘焦点（双模）。
+    final television = widget.television || AppScope.tvLayoutOf(context);
     final chip = AnimatedScale(
       scale: focused ? 1.05 : 1,
       duration: V3.short,
@@ -93,21 +98,26 @@ class _V3ChipState extends State<V3Chip> {
       child: AnimatedContainer(
         duration: V3.short,
         curve: V3.ease,
-        height: widget.television ? V3.chipHeightTv : V3.chipHeight,
+        height: television ? V3.chipHeightTv : V3.chipHeight,
         alignment: Alignment.center,
         padding: EdgeInsets.symmetric(
-          horizontal: widget.television ? V3.chipPaddingHTv : V3.chipPaddingH,
+          horizontal: television ? V3.chipPaddingHTv : V3.chipPaddingH,
         ),
         decoration: ShapeDecoration(
           color: widget.selected
               ? V3.pillWhite
               : focused
               ? Colors.white.withValues(alpha: 0.30)
+              : _hovered
+              ? Colors.white.withValues(alpha: 0.22)
               : Colors.white.withValues(alpha: V3.opacityChipIdle),
           shape: SquircleBorder(
             radius: V3.radiusChip,
             side: focused
-                ? BorderSide(color: widget.selected ? Colors.black : Colors.white, width: 2)
+                ? BorderSide(
+                    color: widget.selected ? Colors.black : Colors.white,
+                    width: 2,
+                  )
                 : BorderSide(
                     color: widget.selected
                         ? Colors.transparent
@@ -121,7 +131,7 @@ class _V3ChipState extends State<V3Chip> {
             if (widget.selected && widget.showCheck) ...[
               Icon(
                 Icons.check_rounded,
-                size: widget.television ? 15 : 13,
+                size: television ? 15 : 13,
                 color: V3.onPillWhite,
               ),
               const SizedBox(width: 4),
@@ -129,7 +139,7 @@ class _V3ChipState extends State<V3Chip> {
             Text(
               widget.label,
               style: TextStyle(
-                fontSize: widget.television ? V3.fontChipTv : V3.fontChip,
+                fontSize: television ? V3.fontChipTv : V3.fontChip,
                 fontWeight: FontWeight.w600,
                 color: widget.selected
                     ? V3.onPillWhite
@@ -156,7 +166,12 @@ class _V3ChipState extends State<V3Chip> {
                 if (_focused != focused) setState(() => _focused = focused);
               },
               onKeyEvent: _onKeyEvent,
-              child: GestureDetector(onTap: onTap, child: chip),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _hovered = true),
+                onExit: (_) => setState(() => _hovered = false),
+                child: GestureDetector(onTap: onTap, child: chip),
+              ),
             ),
     );
   }

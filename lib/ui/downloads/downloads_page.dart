@@ -18,9 +18,11 @@ import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/status_view.dart';
+import '../widgets/tv_focus_sections.dart';
 import 'download_actions.dart';
 import 'downloaded_drama_page.dart';
 import 'merge_actions.dart';
+import 'tv_downloads_page.dart';
 
 typedef _View = ({
   List<DownloadJob> pending,
@@ -58,6 +60,87 @@ class _DownloadsPageState extends State<DownloadsPage>
   String _downloadedQuery = '';
   final _enteredJobs = <Object>{};
   final _gridColumns = GridColumnsRef();
+  // 显式分区节点：页签/返回/搜索/站源胶囊固定节点，内容行
+  // 按 id 节点池（下载行异步消失时落相邻行，见守卫）。
+  final _tabFocus = [
+    for (var i = 0; i < 3; i++) FocusNode(debugLabel: 'downloads-tab-$i'),
+  ];
+  final _backFocus = FocusNode(debugLabel: 'downloads-back');
+  final _closeFocus = FocusNode(debugLabel: 'downloads-close');
+  final _searchFocus = FocusNode(debugLabel: 'downloads-search');
+  final _searchClearFocus = FocusNode(debugLabel: 'downloads-search-clear');
+  final _headerNodes = <String, FocusNode>{};
+  final _chipNodes = <String, FocusNode>{};
+  final _jobNodes = <String, FocusNode>{};
+  final _jobRowNodes = <String, FocusNode>{};
+  final _posterNodes = <String, FocusNode>{};
+  final _mergeNodes = <String, FocusNode>{};
+  (String, String, int)? _lastContent;
+  var _guardScheduled = false;
+
+  FocusNode _nodeIn(Map<String, FocusNode> pool, String id) =>
+      pool.putIfAbsent(id, () => FocusNode(debugLabel: 'downloads-$id'));
+
+  void _recordContent(String kind, String id, int index) =>
+      _lastContent = (kind, id, index);
+
+  /// 下载行异步消失守卫（296 P2）：任务完成/取消、合并
+  /// 结束、已下载被删时正聚焦行被拆、焦点掉 scope。记住
+  /// 最后聚焦内容行，列表变化后该行不在了且焦点悬空时
+  /// 落原位置相邻行，无存活行落当前页签；用户已自行落到
+  /// 真实节点/弹层盖住时不抢。
+  void _scheduleDisappearanceGuard(_View view) {
+    final last = _lastContent;
+    if (last == null || _guardScheduled) return;
+    final ids = switch (last.$1) {
+      'job' => [for (final job in view.pending) job.id],
+      'poster' => [for (final item in view.downloaded) item.drama.id],
+      _ => [for (final task in _visibleMerges.reversed) 'merge-${task.id}'],
+    };
+    final at = ids.indexOf(last.$2);
+    if (at >= 0) {
+      _lastContent = (last.$1, last.$2, at);
+      return;
+    }
+    _guardScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _guardScheduled = false;
+      if (!mounted || pageRouteCovered(context)) return;
+      final form = AppScope.formFactorOf(context);
+      if (form != FormFactor.television && form != FormFactor.pad) return;
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null && primary is! FocusScopeNode) return;
+      final current = _viewFor(_tabs.index);
+      final nowIds = switch (last.$1) {
+        'job' => [for (final job in current.pending) job.id],
+        'poster' => [for (final item in current.downloaded) item.drama.id],
+        _ => [for (final task in _visibleMerges.reversed) 'merge-${task.id}'],
+      };
+      FocusNode? target;
+      if (nowIds.isNotEmpty) {
+        final neighbor = nowIds[last.$3.clamp(0, nowIds.length - 1)];
+        target = switch (last.$1) {
+          'job' =>
+            current.selection != null
+              ? _jobRowNodes[neighbor]
+              : _jobNodes[neighbor],
+          'poster' => _posterNodes[neighbor],
+          _ => _mergeNodes[neighbor],
+        };
+        if (target != null &&
+            focusNodeAttached(target) &&
+            target.canRequestFocus) {
+          _lastContent = (last.$1, neighbor, nowIds.indexOf(neighbor));
+          revealFocus(target);
+          return;
+        }
+      }
+      _lastContent = null;
+      final tab = _tabFocus[_tabs.index];
+      if (focusNodeAttached(tab)) revealFocus(tab);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   bool get _pendingTab => _tabs.index == 0;
   bool get _downloadedTab => _tabs.index == 1;
@@ -83,6 +166,25 @@ class _DownloadsPageState extends State<DownloadsPage>
     widget.downloads.unwatch();
     _searchController.dispose();
     _tabs.dispose();
+    for (final node in _tabFocus) {
+      node.dispose();
+    }
+    _backFocus.dispose();
+    _closeFocus.dispose();
+    _searchFocus.dispose();
+    _searchClearFocus.dispose();
+    for (final pool in [
+      _headerNodes,
+      _chipNodes,
+      _jobNodes,
+      _jobRowNodes,
+      _posterNodes,
+      _mergeNodes,
+    ]) {
+      for (final node in pool.values) {
+        node.dispose();
+      }
+    }
     super.dispose();
   }
 
@@ -204,7 +306,19 @@ class _DownloadsPageState extends State<DownloadsPage>
   };
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) {
+    // TV 形态走糖葫芦对齐版（301）：合集列表/筛选弹窗/
+    // 批量底栏/更多菜单；PC A 方案照 TV 同走本版（双模
+    // 鼠标/键盘在页内适配）；手机/pad/旧 PC 保持原版式。
+    if (AppScope.tvLayoutOf(context)) {
+      return TvDownloadsPage(
+        store: widget.store,
+        downloads: widget.downloads,
+        converter: widget.converter,
+        merges: widget.merges,
+      );
+    }
+    return ListenableBuilder(
     listenable: Listenable.merge([
       widget.store,
       widget.downloads,
@@ -221,7 +335,11 @@ class _DownloadsPageState extends State<DownloadsPage>
               icon: Icons.lock_outline_rounded,
             )
           : _page(context, index, view);
-      final touch = switch (AppScope.formFactorOf(context)) {
+      final form = AppScope.formFactorOf(context);
+      if (form == FormFactor.television || form == FormFactor.pad) {
+        _scheduleDisappearanceGuard(view);
+      }
+      final touch = switch (form) {
         FormFactor.phone || FormFactor.pad => true,
         FormFactor.window || FormFactor.television => false,
       };
@@ -233,7 +351,25 @@ class _DownloadsPageState extends State<DownloadsPage>
                   : const NeverScrollableScrollPhysics(),
               children: [
                 for (var page = 0; page < _tabs.length; page++)
-                  _page(context, page, page == index ? view : _viewFor(page)),
+                  // pad 遥控：相邻 tab 页会被 TabBarView 预构建，
+                  // 不排除的话方向键候选（放宽视口一截）会串到
+                  // 屏外相邻页。结构恒定只翻 excluding，不重挂
+                  // 子树丢滚动/搜索焦点；手机不加这一层。
+                  if (form == FormFactor.pad)
+                    ExcludeFocus(
+                      excluding: page != index,
+                      child: _page(
+                        context,
+                        page,
+                        page == index ? view : _viewFor(page),
+                      ),
+                    )
+                  else
+                      _page(
+                        context,
+                        page,
+                        page == index ? view : _viewFor(page),
+                      ),
               ],
             )
           : body;
@@ -247,14 +383,24 @@ class _DownloadsPageState extends State<DownloadsPage>
             : _wide(context, view, swiped),
       );
     },
-  );
+    );
+  }
 
-  Widget _textButton(String label, VoidCallback? onPressed, {IconData? icon}) =>
-      FocusRing(
+  Widget _textButton(
+    String label,
+    VoidCallback? onPressed, {
+    IconData? icon,
+    FocusNode? focusNode,
+  }) => FocusRing(
         radius: 20,
         child: icon == null
-            ? TextButton(onPressed: onPressed, child: Text(label))
+            ? TextButton(
+                focusNode: focusNode,
+                onPressed: onPressed,
+                child: Text(label),
+              )
             : TextButton.icon(
+                focusNode: focusNode,
                 onPressed: onPressed,
                 icon: Icon(icon, size: 18),
                 label: Text(label),
@@ -268,8 +414,14 @@ class _DownloadsPageState extends State<DownloadsPage>
     ];
     return _textButton(
       tr('全部暂停'),
-      active.isEmpty || _busy ? null : () => _controlAll('pause', active),
+      // busy 保焦拦动作，不禁用正聚焦钮（296 P2 同类）。
+      active.isEmpty
+          ? null
+          : _busy
+          ? () {}
+          : () => _controlAll('pause', active),
       icon: icon ? Icons.pause_rounded : null,
+      focusNode: _nodeIn(_headerNodes, 'pause-all'),
     );
   }
 
@@ -280,8 +432,13 @@ class _DownloadsPageState extends State<DownloadsPage>
     ];
     return _textButton(
       tr('全部继续'),
-      paused.isEmpty || _busy ? null : () => _controlAll('resume', paused),
+      paused.isEmpty
+          ? null
+          : _busy
+          ? () {}
+          : () => _controlAll('resume', paused),
       icon: icon ? Icons.play_arrow_rounded : null,
+      focusNode: _nodeIn(_headerNodes, 'resume-all'),
     );
   }
 
@@ -293,6 +450,7 @@ class _DownloadsPageState extends State<DownloadsPage>
     tr('编辑'),
     _editable(view) ? () => setState(() => _selection = {}) : null,
     icon: icon ? Icons.check_box_outlined : null,
+    focusNode: _nodeIn(_headerNodes, 'edit'),
   );
 
   String _selectedTitle(Set<String> selection) => _downloadedTab
@@ -305,6 +463,7 @@ class _DownloadsPageState extends State<DownloadsPage>
         ? widget.merges.clearFinished
         : null,
     icon: icon ? Icons.clear_all_rounded : null,
+    focusNode: _nodeIn(_headerNodes, 'clear-merges'),
   );
 
   Future<void> _mergeSelected(_View view) async {
@@ -358,8 +517,11 @@ class _DownloadsPageState extends State<DownloadsPage>
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
         ),
-        onPressed: selection.isEmpty || _busy
+        focusNode: _nodeIn(_headerNodes, 'remove-selected'),
+        onPressed: selection.isEmpty
             ? null
+            : _busy
+            ? () {}
             : () => _removeSelected(view),
         icon: const Icon(Icons.delete_outline_rounded, size: 18),
         label: Text(tr('删除')),
@@ -372,8 +534,11 @@ class _DownloadsPageState extends State<DownloadsPage>
     return FocusRing(
       radius: 20,
       child: FilledButton.icon(
-        onPressed: selection.isEmpty || _busy
+        focusNode: _nodeIn(_headerNodes, 'merge-selected'),
+        onPressed: selection.isEmpty
             ? null
+            : _busy
+            ? () {}
             : () => _mergeSelected(view),
         icon: const Icon(Icons.merge_rounded, size: 18),
         label: Text(
@@ -391,6 +556,7 @@ class _DownloadsPageState extends State<DownloadsPage>
     return _textButton(
       everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
+      focusNode: _nodeIn(_headerNodes, 'select-all'),
     );
   }
 
@@ -404,42 +570,56 @@ class _DownloadsPageState extends State<DownloadsPage>
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
         ),
-        onPressed: selection.isEmpty || _busy ? null : () => _cancel(selection),
+        focusNode: _nodeIn(_headerNodes, 'cancel-selected'),
+        onPressed: selection.isEmpty
+            ? null
+            : _busy
+            ? () {}
+            : () => _cancel(selection),
         icon: const Icon(Icons.close_rounded, size: 18),
         label: Text(tr('取消下载')),
       ),
     );
   }
 
-  Widget _tabBar(double inset) {
+  List<String> get _tabLabels {
     final jobs = _visibleJobs;
     final pending = pendingDownloads(jobs).length;
     final downloaded = downloadedDramas(jobs).length;
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: inset),
-      child: TabBar(
-        controller: _tabs,
-        isScrollable: true,
-        tabAlignment: TabAlignment.start,
-        labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-        unselectedLabelStyle: const TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w500,
-        ),
-        tabs: [
-          Tab(text: pending == 0 ? tr('下载中') : tr('下载中 {0}', [pending])),
-          Tab(text: downloaded == 0 ? tr('已下载') : tr('已下载 {0}', [downloaded])),
-          Tab(
-            text: _visibleMerges.where((task) => !task.finished).isEmpty
-                ? tr('合并')
-                : tr('合并 {0}', [
-                    _visibleMerges.where((task) => !task.finished).length,
-                  ]),
-          ),
-        ],
-      ),
-    );
+    final merging = _visibleMerges.where((task) => !task.finished).length;
+    return [
+      pending == 0 ? tr('下载中') : tr('下载中 {0}', [pending]),
+      downloaded == 0 ? tr('已下载') : tr('已下载 {0}', [downloaded]),
+      merging == 0 ? tr('合并') : tr('合并 {0}', [merging]),
+    ];
   }
+
+  Widget _tabBar(double inset) => Padding(
+    padding: EdgeInsets.symmetric(horizontal: inset),
+    child: TabBar(
+      controller: _tabs,
+      isScrollable: true,
+      tabAlignment: TabAlignment.start,
+      labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+      unselectedLabelStyle: const TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w500,
+      ),
+      tabs: [for (final label in _tabLabels) Tab(text: label)],
+    ),
+  );
+
+  /// 遥控页签行：焦点落哪签切哪签（TabBar 无节点暴露，
+  /// 落上去切不了签）；手机/PC 仍 TabBar 不动。
+  Widget _remoteTabBar() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 24),
+    child: TvTabRow(
+      labels: _tabLabels,
+      index: _tabs.index,
+      focusNodes: _tabFocus,
+      onSelect: (index) => _tabs.index = index,
+    ),
+  );
 
   Widget _phone(BuildContext context, _View view, Widget body) {
     final selection = view.selection;
@@ -523,7 +703,41 @@ class _DownloadsPageState extends State<DownloadsPage>
     );
   }
 
-  Widget _wide(BuildContext context, _View view, Widget body) => Scaffold(
+  /// TV 全接、pad 遥控形态接（与追剧/历史 _wide 同口径），
+  /// PC 窗口方向键不动：只在本页子树内逐格走，不串侧栏；
+  /// 左边缘 ignored 交外层/全局，返回靠返回键。网格行内
+  /// wrapGridRow 是内层 Focus，先接键：handled 的不到这里，
+  /// ignored 的（非行首尾左右、上下）才落到 remotePageKey，
+  /// 不双重处理。pageContext 用 build 的 builder context，
+  /// 是本页全部焦点节点的祖先元素。
+  Widget _wide(BuildContext context, _View view, Widget body) {
+    final form = AppScope.formFactorOf(context);
+    final remote = form == FormFactor.television || form == FormFactor.pad;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (!remote) return KeyEventResult.ignored;
+        // 显式分区：头行 → 页签行 → 站源胶囊行 → 内容逐行
+        // （任务行/海报网格/合并行）；网格行尾右绕下一行
+        // 首格（内层 wrapGridRow 先接），左边缘交外层。
+        return tvSectionPageKey(
+          context,
+          event,
+          leftEdgeIgnored: true,
+          wrapRightFromRow: 2,
+        );
+      },
+      child: _wideScaffold(context, view, body, remote: remote),
+    );
+  }
+
+  Widget _wideScaffold(
+    BuildContext context,
+    _View view,
+    Widget body, {
+    required bool remote,
+  }) => Scaffold(
     body: SafeArea(
       bottom: false,
       child: Column(
@@ -538,9 +752,28 @@ class _DownloadsPageState extends State<DownloadsPage>
                 children: [
                   ToggleIconSwitcher(
                     child: view.selection == null
-                        ? const BackButton(key: ValueKey('back'))
+                        // 遥控进页落点：返回钮恒在（空态/无权限也
+                        // 在），是首个可达项；BackButton 不暴露
+                        // autofocus，遥控形态换等价 IconButton
+                        // （同图标/提示/maybePop），PC 保持原样。
+                        ? remote
+                              ? IconButton(
+                                  key: const ValueKey('back'),
+                                  focusNode: _backFocus,
+                                  autofocus: true,
+                                  tooltip: MaterialLocalizations.of(
+                                    context,
+                                  ).backButtonTooltip,
+                                  onPressed: () => Navigator.maybePop(context),
+                                  icon: Icon(Icons.adaptive.arrow_back),
+                                )
+                              : const BackButton(key: ValueKey('back'))
                         : IconButton(
                             key: const ValueKey('close'),
+                            focusNode: _closeFocus,
+                            // 进编辑时头部控件换位，遥控落点给 ×，
+                            // 不让焦点掉回 scope 首键被自救吞。
+                            autofocus: remote,
                             tooltip: tr('退出编辑'),
                             onPressed: () => setState(() => _selection = null),
                             icon: const Icon(Icons.close_rounded),
@@ -609,7 +842,7 @@ class _DownloadsPageState extends State<DownloadsPage>
               ),
             ),
           ),
-          _tabBar(24),
+          if (remote) _remoteTabBar() else _tabBar(24),
           const SizedBox(height: 8),
           _chipsSlot(context, _sourceChips(view, inset: 24)),
           Expanded(child: body),
@@ -635,6 +868,7 @@ class _DownloadsPageState extends State<DownloadsPage>
       radius: 999,
       child: ChoiceChip(
         key: ValueKey('download-source-$id'),
+        focusNode: _nodeIn(_chipNodes, 'chip-$id'),
         label: Text(label),
         showCheckmark: false,
         selected: view.source == id,
@@ -710,18 +944,38 @@ class _DownloadsPageState extends State<DownloadsPage>
               id: view.pending[index - 1].id,
               played: _enteredJobs,
               index: index - 1,
-              child: _JobRow(
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (focused) {
+                  if (focused) {
+                    _recordContent(
+                      'job',
+                      view.pending[index - 1].id,
+                      index - 1,
+                    );
+                  }
+                },
+                child: _JobRow(
                 key: ValueKey(view.pending[index - 1].id),
+                focusNode: _nodeIn(_jobNodes, view.pending[index - 1].id),
+                rowFocusNode: _nodeIn(
+                  _jobRowNodes,
+                  view.pending[index - 1].id,
+                ),
                 job: view.pending[index - 1],
                 conversion: widget.converter.progressOf(
                   view.pending[index - 1].id,
                 ),
-                selected: view.selection?.contains(view.pending[index - 1].id),
+                  selected: view.selection?.contains(
+                    view.pending[index - 1].id,
+                  ),
                 busy: _busy,
                 onToggle: () => _toggle(view.pending[index - 1].id),
                 onSelect: () =>
                     setState(() => _selection = {view.pending[index - 1].id}),
                 onControl: () => _control(view.pending[index - 1]),
+                ),
               ),
             ),
     );
@@ -757,10 +1011,20 @@ class _DownloadsPageState extends State<DownloadsPage>
       padding: EdgeInsets.fromLTRB(inset, 12, inset, 32),
       itemCount: tasks.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) => _MergeRow(
-        key: ValueKey(tasks[index].id),
-        task: tasks[index],
-        onCancel: () => widget.merges.cancel(tasks[index]),
+      itemBuilder: (context, index) => Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          if (focused) {
+            _recordContent('merge', 'merge-${tasks[index].id}', index);
+          }
+        },
+        child: _MergeRow(
+          key: ValueKey(tasks[index].id),
+          focusNode: _nodeIn(_mergeNodes, 'merge-${tasks[index].id}'),
+          task: tasks[index],
+          onCancel: () => widget.merges.cancel(tasks[index]),
+        ),
       ),
     );
   }
@@ -815,12 +1079,14 @@ class _DownloadsPageState extends State<DownloadsPage>
             radius: 14,
             child: FormTextField(
               controller: _searchController,
+                focusNode: _searchFocus,
               onChanged: (value) => setState(() => _downloadedQuery = value),
               decoration: InputDecoration(
                 hintText: tr('搜索已下载的剧名'),
                 prefixIcon: const Icon(Icons.search_rounded, size: 20),
                 suffixIcon: searching
                     ? IconButton(
+                        focusNode: _searchClearFocus,
                         tooltip: tr('清除搜索'),
                         icon: const Icon(Icons.clear_rounded, size: 18),
                         onPressed: () {
@@ -874,6 +1140,9 @@ class _DownloadsPageState extends State<DownloadsPage>
           key: ValueKey(item.drama.id),
           canRequestFocus: false,
           skipTraversal: true,
+          onFocusChange: (focused) {
+            if (focused) _recordContent('poster', item.drama.id, index);
+          },
           onKeyEvent: (_, event) => wrapGridRow(
             index,
             _gridColumns.value,
@@ -882,6 +1151,7 @@ class _DownloadsPageState extends State<DownloadsPage>
           ),
           child: ProgressPoster(
             drama: item.drama,
+            focusNode: _nodeIn(_posterNodes, item.drama.id),
             progress: null,
             caption: tr('{0} 集 · {1}', [
               item.episodes.length,
@@ -915,6 +1185,8 @@ class _DownloadsPageState extends State<DownloadsPage>
 class _JobRow extends StatelessWidget {
   const _JobRow({
     super.key,
+    this.focusNode,
+    this.rowFocusNode,
     required this.job,
     required this.conversion,
     required this.selected,
@@ -923,6 +1195,8 @@ class _JobRow extends StatelessWidget {
     required this.onSelect,
     required this.onControl,
   });
+  final FocusNode? focusNode;
+  final FocusNode? rowFocusNode;
   final DownloadJob job;
   final double? conversion;
   final bool? selected;
@@ -967,6 +1241,7 @@ class _JobRow extends StatelessWidget {
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
+            focusNode: rowFocusNode,
             onTap: selected == null ? null : onToggle,
             onLongPress: selected == null ? onSelect : null,
             child: Padding(
@@ -975,7 +1250,12 @@ class _JobRow extends StatelessWidget {
                 spacing: 16,
                 children: [
                   if (selected case final selected?)
-                    ExcludeFocus(child: Checkbox(value: selected, onChanged: (_) => onToggle())),
+                    ExcludeFocus(
+                      child: Checkbox(
+                        value: selected,
+                        onChanged: (_) => onToggle(),
+                      ),
+                    ),
                   SizedBox(
                     width: 48,
                     height: 72,
@@ -1055,12 +1335,14 @@ class _JobRow extends StatelessWidget {
                     FocusRing(
                       radius: 20,
                       child: IconButton.filledTonal(
+                        focusNode: focusNode,
                         tooltip: failed
                             ? tr('重试')
                             : job.active
                             ? tr('暂停')
                             : tr('继续'),
-                        onPressed: busy ? null : onControl,
+                        // busy 保焦拦动作，不禁用正聚焦控制钮。
+                        onPressed: busy ? () {} : onControl,
                         icon: ToggleIconSwitcher(
                           child: Icon(
                             key: ValueKey((failed, job.active)),
@@ -1092,7 +1374,13 @@ String _remainingLabel(Duration remaining) {
 }
 
 class _MergeRow extends StatelessWidget {
-  const _MergeRow({super.key, required this.task, required this.onCancel});
+  const _MergeRow({
+    super.key,
+    this.focusNode,
+    required this.task,
+    required this.onCancel,
+  });
+  final FocusNode? focusNode;
   final MergeTask task;
   final VoidCallback onCancel;
 
@@ -1197,6 +1485,7 @@ class _MergeRow extends StatelessWidget {
                 FocusRing(
                   radius: 20,
                   child: IconButton.filledTonal(
+                    focusNode: focusNode,
                     tooltip: tr('取消合并'),
                     onPressed: onCancel,
                     icon: const Icon(Icons.close_rounded),

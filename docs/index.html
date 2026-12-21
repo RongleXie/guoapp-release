@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>糖果 Candy · 全端短剧，手机电视电脑一个就够</title>
+<meta name="description" content="糖果是全端短剧应用：安卓手机、电视盒子、Windows、macOS、Linux、iOS 一套全端。内置红果开箱即看，无缝连播不转圈；进阶可导入 FongMi/TVBox 影视接口与 Python/JS 站源，全端一致。弹幕、听剧、投屏、离线下载、追剧备份都在。">
+<meta name="theme-color" content="#0e1014">
+<meta property="og:type" content="website">
+<meta property="og:title" content="糖果 Candy · 全端短剧应用">
+<meta property="og:description" content="手机、电视、电脑同一个糖果：红果开箱即看，无缝连播，进阶站源自由扩展。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%238b5cf6'/%3E%3Cstop offset='1' stop-color='%233b82f6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='32' cy='32' r='17' fill='url(%23g)'/%3E%3Cpath d='M17 24 L3 14 L8 32 L3 50 L17 40 Z M47 24 L61 14 L56 32 L61 50 L47 40 Z' fill='url(%23g)' opacity='.75'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0e1014; --bg2: #14171f; --card: rgba(28,31,38,.72);
+  --line: rgba(255,255,255,.09); --text: #f4f5f7;
+  --muted: rgba(244,245,247,.62); --muted2: rgba(244,245,247,.38);
+  --grad: linear-gradient(120deg, #8b5cf6, #3b82f6);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background:
+    radial-gradient(90% 480px at 15% -80px, rgba(139,92,246,.28), transparent 60%),
+    radial-gradient(80% 420px at 90% 0, rgba(59,130,246,.22), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px 72px; }
+nav { position: sticky; top: 0; z-index: 9; backdrop-filter: blur(18px);
+  background: rgba(14,16,20,.72); border-bottom: 1px solid var(--line); }
+.nav-in { max-width: 1080px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 22px; }
+.logo { font-size: 20px; font-weight: 800; letter-spacing: .5px; text-decoration: none;
+  background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.logo small { font-size: 10px; letter-spacing: 2px; color: var(--muted2); -webkit-text-fill-color: var(--muted2); margin-left: 6px; }
+.nav-links { margin-left: auto; display: flex; gap: 18px; align-items: center; }
+.nav-links a { color: var(--muted); text-decoration: none; font-size: 13.5px; }
+.nav-links a:hover { color: var(--text); }
+.nav-dl { background: var(--grad); color: #fff !important; padding: 7px 16px; border-radius: 999px; font-weight: 600; }
+.hero { padding: 72px 0 30px; }
+.eyebrow { color: var(--muted); font-size: 13px; letter-spacing: 2px; margin: 0 0 14px; }
+h1 { margin: 0; font-size: clamp(44px, 8vw, 76px); line-height: 1.08; letter-spacing: -1px; font-weight: 800; }
+h1 em { font-style: normal; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lead { max-width: 640px; color: var(--muted); font-size: 16.5px; margin: 22px 0 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: 26px; color: var(--muted); font-size: 13.5px; }
+.meta strong { color: var(--text); }
+.cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+.btn { display: inline-flex; flex-direction: column; padding: 13px 26px; border-radius: 999px;
+  text-decoration: none; font-weight: 700; font-size: 15px; line-height: 1.3; }
+.btn span { font-size: 11.5px; font-weight: 500; opacity: .75; }
+.btn.primary { background: var(--grad); color: #fff; box-shadow: 0 10px 32px rgba(99,102,241,.35); }
+.btn.ghost { border: 1px solid var(--line); color: var(--text); justify-content: center; background: var(--card); }
+.section { padding: 56px 0 6px; }
+.kicker { color: #a78bfa; font-size: 12.5px; letter-spacing: 2.5px; font-weight: 700; margin: 0 0 8px; }
+h2 { margin: 0; font-size: clamp(26px, 4.5vw, 36px); letter-spacing: -.5px; line-height: 1.2; }
+.sub { color: var(--muted); max-width: 680px; margin: 12px 0 0; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 28px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
+.card .ic { width: 38px; height: 38px; border-radius: 12px; background: var(--grad);
+  display: grid; place-items: center; font-size: 17px; color: #fff; margin-bottom: 14px; }
+.card h3 { margin: 0 0 6px; font-size: 16px; }
+.card p { margin: 0; color: var(--muted); font-size: 13.5px; }
+.points { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 28px; margin-top: 26px; }
+.point { border-left: 2px solid rgba(139,92,246,.55); padding-left: 16px; }
+.point strong { display: block; margin-bottom: 2px; }
+.point span { color: var(--muted); font-size: 13.5px; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 28px; }
+.step-col { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
+.step-col h3 { margin: 0 0 16px; font-size: 16px; }
+.step { display: flex; gap: 12px; margin-bottom: 16px; }
+.step:last-child { margin-bottom: 0; }
+.step b { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--grad);
+  color: #fff; font-size: 12.5px; display: grid; place-items: center; margin-top: 2px; }
+.step strong { display: block; font-size: 14px; }
+.step span { color: var(--muted); font-size: 13px; }
+.faq { margin-top: 26px; display: grid; gap: 10px; }
+.faq details { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 20px; }
+.faq summary { cursor: pointer; font-weight: 600; font-size: 14.5px; }
+.faq p { color: var(--muted); font-size: 13.5px; margin: 10px 0 0; }
+.notes-box { margin-top: 24px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px 22px; }
+.notes-box h3 { margin: 0 0 10px; font-size: 15px; }
+.notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 7px; }
+.notes li { position: relative; padding-left: 15px; color: var(--muted); font-size: 13.5px; }
+.notes li::before { content: ""; position: absolute; left: 0; top: 9px; width: 5px; height: 5px; border-radius: 50%; background: #8b5cf6; }
+.group { margin-top: 26px; }
+.group-title { font-size: 13px; letter-spacing: 1px; color: var(--muted2); margin: 26px 0 12px; }
+.mirrors { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.mirror { display: flex; flex-direction: column; gap: 1px; padding: 15px 20px; border-radius: 16px;
+  background: var(--card); border: 1px solid var(--line); text-decoration: none; }
+.mirror:first-child { background: var(--grad); border: none; color: #fff; }
+.mirror-title { font-weight: 700; font-size: 14.5px; }
+.mirror-note { font-size: 12px; opacity: .65; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 8px; padding: 10px 15px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--line); text-decoration: none; font-size: 13px; }
+.chip em { font-style: normal; color: var(--muted2); font-size: 11px; margin-left: 8px; }
+.chip-main { color: var(--text); text-decoration: none; font-weight: 600; }
+.chip-alt { display: inline-flex; gap: 8px; border-left: 1px solid var(--line); padding-left: 10px; }
+.chip-alt a { color: var(--muted2); text-decoration: none; font-size: 11px; }
+.chip-alt a:hover { color: #a78bfa; }
+.digest { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 12px; }
+.digest summary { cursor: pointer; color: var(--muted2); font-size: 12px; }
+.digest code { display: block; margin-top: 8px; word-break: break-all; color: var(--muted); font-size: 12px; }
+.table-wrap { margin-top: 24px; overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 640px; }
+th { text-align: left; color: var(--muted2); font-size: 12px; letter-spacing: 1px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+td { padding: 13px 16px; border-bottom: 1px solid var(--line); color: var(--muted); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+td.v { color: var(--text); font-weight: 700; white-space: nowrap; }
+td.d { white-space: nowrap; font-size: 12px; }
+td.a { white-space: nowrap; }
+td.a a { color: #a78bfa; text-decoration: none; margin-right: 12px; font-weight: 600; }
+td.a .alt a { color: var(--muted2); font-weight: 400; font-size: 11.5px; margin-right: 8px; }
+.foot { margin-top: 56px; padding-top: 22px; border-top: 1px solid var(--line);
+  color: var(--muted2); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.foot a { color: var(--muted); text-decoration: none; }
+.trust { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.trust span { padding: 6px 13px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--muted); font-size: 12.5px; }
+.trust b { color: #c4b5fd; font-weight: 700; }
+.why { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 28px; }
+.why-col { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px; }
+.why-col.hot { border-color: rgba(139,92,246,.55); background: linear-gradient(160deg, rgba(139,92,246,.16), rgba(59,130,246,.08)); }
+.why-col h3 { margin: 0 0 14px; font-size: 15px; color: var(--muted); }
+.why-col.hot h3 { color: var(--text); }
+.why-col ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.why-col li { color: var(--muted); font-size: 13.5px; padding-left: 20px; position: relative; }
+.why-col li::before { content: "—"; position: absolute; left: 0; color: var(--muted2); }
+.why-col.hot li { color: var(--text); }
+.why-col.hot li::before { content: "✓"; color: #a78bfa; font-weight: 800; }
+.card { transition: border-color .2s, transform .2s; }
+.card:hover { border-color: rgba(167,139,250,.5); transform: translateY(-2px); }
+a:focus-visible, summary:focus-visible { outline: 2px solid #a78bfa; outline-offset: 3px; border-radius: 6px; }
+.sticky-dl { display: none; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .card { transition: none; } }
+@media (max-width: 820px) { .why { grid-template-columns: 1fr; } }
+@media (max-width: 820px) { .grid, .steps { grid-template-columns: 1fr 1fr; } .points { grid-template-columns: 1fr; } }
+@media (max-width: 560px) {
+  .grid, .steps, .mirrors { grid-template-columns: 1fr; }
+  .nav-links a:not(.nav-dl) { display: none; }
+  .hero { padding-top: 48px; }
+  .wrap { padding-bottom: 110px; }
+  .sticky-dl { display: flex; position: fixed; left: 14px; right: 14px; z-index: 10;
+    bottom: calc(12px + env(safe-area-inset-bottom)); padding: 15px; border-radius: 999px;
+    background: var(--grad); color: #fff; font-weight: 800; font-size: 15px;
+    align-items: center; justify-content: center; text-decoration: none;
+    box-shadow: 0 12px 36px rgba(99,102,241,.45); }
+}
+</style>
+</head>
+<body>
+<nav><div class="nav-in">
+  <a class="logo" href="#">糖果<small>CANDY</small></a>
+  <div class="nav-links">
+    <a href="#why">为什么选糖果</a><a href="#features">功能</a><a href="#player">播放</a><a href="#start">上手</a>
+    <a href="#faq">常见问题</a><a href="#history">版本记录</a>
+    <a class="nav-dl" href="#download">下载</a>
+  </div>
+</div></nav>
+<main class="wrap">
+
+<section class="hero">
+  <p class="eyebrow">手机 · 电视 · 电脑 · 同一个糖果</p>
+  <h1>让生活<br>多一点<em>甜</em></h1>
+  <p class="lead">糖果是全端短剧应用：安卓手机、电视盒子、Windows、macOS、Linux、iOS，一套全端。
+  内置红果开箱即看，无缝连播不转圈；进阶还能导入 FongMi / TVBox 影视接口与 Python、JS 站源，
+  内容自己说了算。界面干净，打开就是剧。</p>
+  <div class="trust">
+    <span><b>全端</b> 6 个平台</span><span><b>红果</b> 开箱即看</span>
+    <span><b>无缝</b> 连播预载</span><span><b>站源</b> 自由扩展</span>
+    <span><b>开源</b> GPL-3.0</span>
+  </div>
+  <div class="meta">
+    <span>版本 <strong>糖果 2.6.10</strong></span>
+    <span>安卓包 <strong>60.8 MB</strong></span>
+    <span>支持 <strong>Android 7.0 及以上 · 电视 · 桌面</strong></span>
+  </div>
+  <div class="cta"><a class="btn primary" id="primaryDl" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk" data-win="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64-setup.exe" data-mac="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-macos-universal.dmg" data-linux="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-linux-x86_64.AppImage" data-ios="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-ios-unsigned.ipa" data-tv="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-arm64-v8a.apk">下载安卓版<span>gh-proxy 加速 · 60.8 MB</span></a><a class="btn ghost" href="#download">全部平台下载</a></div>
+</section>
+
+
+<section class="section" id="why">
+  <p class="kicker">为什么选糖果</p>
+  <h2>普通短剧 App 只管一台手机，糖果管你所有屏幕。</h2>
+  <p class="sub">糖果的定位很简单：打开就能看短剧，换个设备还是同一个糖果；想玩进阶的，站源自己说了算。</p>
+  <div class="why">
+    <div class="why-col"><h3>普通短剧应用</h3><ul>
+      <li>只有手机版，电视、电脑看不了</li>
+      <li>内容锁死在一家，剧荒只能换 App</li>
+      <li>广告、会员、商城入口堆满首页</li>
+      <li>一集一加载，连播总在转圈</li>
+      <li>换机之后追剧和进度全丢</li>
+    </ul></div>
+    <div class="why-col hot"><h3>糖果 Candy</h3><ul>
+      <li>手机、电视盒子、Windows、macOS、Linux、iOS 全端都有</li>
+      <li>内置红果开箱即看，进阶可导入影视接口与站源自己扩展</li>
+      <li>界面干净，没有营销入口，打开就是剧</li>
+      <li>下一集提前预载，无缝连播不断档</li>
+      <li>追剧、历史可导出备份，换机带走</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="section" id="features">
+  <p class="kicker">功能一览</p>
+  <h2>找剧、追剧、看剧，一处搞定。</h2>
+  <div class="grid">
+    <div class="card"><div class="ic">▦</div><h3>刷一刷 · 榜单 · 分类</h3>
+      <p>首页推荐、刷一刷、热门榜单、题材分类一路往下翻，点海报进详情，选集、追剧、下载都在一页，不跳戏。</p></div>
+    <div class="card"><div class="ic">◈</div><h3>红果开箱即看</h3>
+      <p>内置红果站源，装完打开就能看，不用先学配置；红果模块自动跟随更新，不用手动维护。</p></div>
+    <div class="card"><div class="ic">⬢</div><h3>进阶站源，自由扩展</h3>
+      <p>兼容 FongMi / TVBox 影视接口，Python、JS、type4 站源内置引擎直接跑，本地文件也能导入；同一份配置全端一致。</p></div>
+    <div class="card"><div class="ic">▶</div><h3>无缝连播</h3>
+      <p>播放进度到 5% 就提前预载下一集，短剧整集缓存到本地，自动连播不转圈，回看直接命中缓存。</p></div>
+    <div class="card"><div class="ic">⏭</div><h3>按剧跳过片头片尾</h3>
+      <p>每部剧单独记跳过区间，一键设为当前进度，长按微调，进度条上有刻度；换剧不串设置。</p></div>
+    <div class="card"><div class="ic">≡</div><h3>弹幕 · 听剧 · 投屏</h3>
+      <p>弹幕开关、位置、行数、字号播放页里直接调；听剧模式放下手机也能追，投屏到电视大屏看。</p></div>
+    <div class="card"><div class="ic">↓</div><h3>离线下载与后台播放</h3>
+      <p>整集下载到本地没网也能看；切后台、息屏继续播，进度按秒保存，下次接着看。</p></div>
+    <div class="card"><div class="ic">◎</div><h3>追剧 · 历史 · 备份</h3>
+      <p>追剧与观看历史本机管理，可导出备份文件，换机时在新设备恢复，站源模块也能一起带走。</p></div>
+    <div class="card"><div class="ic">✦</div><h3>各端各有样子</h3>
+      <p>双主题与皮肤色板，手机竖屏、电视横屏遥控、电脑鼠标键盘分别适配，空间都留给剧本身。</p></div>
+  </div>
+</section>
+
+<section class="section" id="player">
+  <p class="kicker">播放页</p>
+  <h2>控制条会自己让开，下一集提前备好。</h2>
+  <div class="points">
+    <div class="point"><strong>下一集不用等。</strong>
+      <span>进度到 5% 就开始预载，拖进度条到中后段也立即触发；短剧整集缓存，自动连播无缝衔接。</span></div>
+    <div class="point"><strong>片头片尾按剧跳。</strong>
+      <span>这部剧的片头多长就记多长，下一部不误伤；倍速也能自定义，慢看快刷都顺手。</span></div>
+    <div class="point"><strong>弹幕归你管。</strong>
+      <span>播放页内开关弹幕，位置、行数、字号随手调，竖屏也不会挡住画面。</span></div>
+    <div class="point"><strong>放下手机也不停。</strong>
+      <span>后台、息屏、听剧三种续播，回来点开就是刚才那一秒；想看大屏一键投屏。</span></div>
+    <div class="point"><strong>电视上用遥控器选。</strong>
+      <span>电视版单独适配横屏与遥控焦点，方向键选剧、确定开播，不用学新操作。</span></div>
+    <div class="point"><strong>更新不用到处找包。</strong>
+      <span>应用内更新多条加速线路自动切换，断点续传，下载完校验完整性，坏包不会装进手机。</span></div>
+  </div>
+</section>
+
+<section class="section" id="start">
+  <p class="kicker">三分钟上手</p>
+  <h2>装完就会用，不用看说明书。</h2>
+  <div class="steps">
+    <div class="step-col"><h3>● 安卓手机 / 平板</h3>
+      <div class="step"><b>1</b><div><strong>下载对应架构的包</strong>
+        <span>新机型选 arm64，旧机型选 armeabi；系统提示「未知来源」时允许本次安装。</span></div></div>
+      <div class="step"><b>2</b><div><strong>打开就能看</strong>
+        <span>内置红果站源，无需配置；在发现页点一张海报进详情开播。</span></div></div>
+      <div class="step"><b>3</b><div><strong>想换站源再装模块</strong>
+        <span>到模块管理里在线安装或导入本地模块包，站源随装随换。</span></div></div>
+    </div>
+    <div class="step-col"><h3>● 电视 / 盒子</h3>
+      <div class="step"><b>1</b><div><strong>下电视版安装包</strong>
+        <span>电视与手机是分开的包（带 tv 字样），新盒子选 arm64，老盒子选 armeabi。</span></div></div>
+      <div class="step"><b>2</b><div><strong>U 盘或电视助手安装</strong>
+        <span>把 APK 拷到 U 盘插电视，或用电视助手推送安装。</span></div></div>
+      <div class="step"><b>3</b><div><strong>遥控器选剧</strong>
+        <span>方向键移动焦点，确定键开播；追剧与历史各设备本机记录，可导出备份带走。</span></div></div>
+    </div>
+    <div class="step-col"><h3>● 电脑与 iOS</h3>
+      <div class="step"><b>1</b><div><strong>Windows / macOS / Linux</strong>
+        <span>Windows 有安装包与便携版，macOS 用通用 DMG，Linux 用 AppImage。</span></div></div>
+      <div class="step"><b>2</b><div><strong>iOS 是未签名 IPA</strong>
+        <span>需要用自己的证书或侧载工具签名后安装，不能直接点开装。</span></div></div>
+      <div class="step"><b>3</b><div><strong>换机靠备份文件</strong>
+        <span>旧设备在设置里导出备份，新设备恢复即可带走追剧与历史。</span></div></div>
+    </div>
+  </div>
+</section>
+
+
+<section class="section" id="download">
+  <p class="kicker">下载糖果</p>
+  <h2>选你的设备，直接装。</h2>
+  <p class="sub">当前版本 糖果 2.6.10（2026-12-20 发布）。
+  安卓手机与电视是分开的安装包，别装错；覆盖安装可保留追剧与观看记录。
+  所有平台链接默认走 GitHub 加速线路，点不动时用旁边小字的直连或备用线路。</p>
+  <div class="notes-box"><h3>本次更新</h3><ul class="notes"><li>PC 全套照 TV 版式（A 方案）：窄侧栏五入口（发现/推荐/我的/下载/设置）+顶功能区，发现/详情/播放/下载/排行榜/日历/追剧/历史/音乐/设置整套 TV 同族版式；鼠标悬停点击右键菜单滚轮与键盘方向键段表双模，焦点白边键盘时显鼠标时隐，Ctrl+B 侧栏展开收起、Ctrl+K/F 搜索、Ctrl+1~5 切入口、Esc 逐层返回；播放鼠标显隐播控、单击只显隐不暂停、双击全屏、空格暂停、左右键播控显示移焦隐藏快进快退；窗口缩放栅格列数断点、窄窗强制窄栏。旧 PC 形态保留一版保险开关（设置外观，立即生效）。</li><li>PC 特色与路径：窗口记忆/老板键/迷你贴边/置顶/Ctrl 快捷键保留；配置 json/py/js 文件拖入窗口即导入；下载默认目录改为系统下载文件夹下 Candy（完整磁盘路径显示，可选任意磁盘文件夹，旧目录有任务自动保留不丢），备份/视频导出/模块本地目录按 PC 磁盘路径闭环，不出现 TV 根目录说法。数据层不碰、老用户数据无损、手机不动、TV 不回归。本次全端发布。</li></ul></div>
+  <h3 class="group-title">安卓手机 / 平板 · 加速线路</h3>
+  <div class="mirrors"><a class="mirror" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk"><span class="mirror-title">gh-proxy 加速</span><span class="mirror-note">推荐，速度较快</span></a><a class="mirror" href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk"><span class="mirror-title">GitHub 直连</span><span class="mirror-note">官方 Release 原始地址</span></a><a class="mirror" href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk"><span class="mirror-title">ghfast 加速</span><span class="mirror-note">备用加速线路</span></a><a class="mirror" href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk"><span class="mirror-title">ghproxy 备用</span><span class="mirror-note">较慢，最后兜底</span></a></div>
+  <div class="group"><h3 class="group-title">安卓手机 / 平板 · 按架构</h3><div class="chips"><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">安卓手机 · arm64（新机型）<em>60.8 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-armeabi-v7a.apk">安卓手机 · armeabi（旧机型）<em>68.1 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-armeabi-v7a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-armeabi-v7a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-armeabi-v7a.apk">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-x86_64.apk">模拟器 · x86_64<em>63.4 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-x86_64.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-x86_64.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-x86_64.apk">备用</a></span></span></div></div>
+  <div class="group"><h3 class="group-title">安卓电视 / 盒子 · 加速下载</h3><div class="chips"><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-arm64-v8a.apk">电视 · arm64（电视首选）<em>60.8 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-arm64-v8a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-arm64-v8a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-arm64-v8a.apk">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-armeabi-v7a.apk">电视 · armeabi（老电视）<em>68.1 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-armeabi-v7a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-armeabi-v7a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-tv-2.6.10%2B304-armeabi-v7a.apk">备用</a></span></span></div></div>
+  <div class="group"><h3 class="group-title">电脑与 iOS · 加速下载</h3><div class="chips"><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64-setup.exe">Windows 安装包<em>79.2 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64-setup.exe">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64-setup.exe">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64-setup.exe">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64.zip">Windows 便携版<em>115.5 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64.zip">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64.zip">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-windows-x64.zip">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-macos-universal.dmg">macOS 通用 DMG<em>130.0 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-macos-universal.dmg">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-macos-universal.dmg">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-macos-universal.dmg">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-linux-x86_64.AppImage">Linux AppImage<em>78.7 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-linux-x86_64.AppImage">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-linux-x86_64.AppImage">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-linux-x86_64.AppImage">备用</a></span></span><span class="chip"><a class="chip-main" href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-ios-unsigned.ipa">iOS 未签名 IPA<em>56.9 MB</em></a><span class="chip-alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-ios-unsigned.ipa">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-ios-unsigned.ipa">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-ios-unsigned.ipa">备用</a></span></span></div></div>
+  <details class="digest"><summary>Android 签名证书 SHA-256 指纹（核对安装包真伪）</summary><code>14E12D97B465ED08D64BEA5E73A778DEEEFC6AAD40552844DE88B74DA0BA2A2B</code></details>
+</section>
+
+
+<section class="section" id="faq">
+  <p class="kicker">常见问题</p>
+  <h2>装不上、选错包、更新失败。</h2>
+  <div class="faq">
+    <details><summary>提示「未知来源 / 无法安装」怎么办？</summary>
+      <p>在系统设置里允许当前浏览器或文件管理器「安装未知应用」，再重新点安装包。电视盒子可能要在「设置 → 安全」里打开「允许安装第三方应用」。</p></details>
+    <details><summary>arm64、armeabi、电视版，该下哪个？</summary>
+      <p>近几年的手机和盒子基本都是 arm64，优先下它；装不上再试 armeabi（旧机型）。电视一定要下带 tv 字样的电视版，手机包在电视上布局不对。x86_64 是给模拟器用的。</p></details>
+    <details><summary>手机上能装，电视上装不上？</summary>
+      <p>先确认电视是 Android 系统（三星 Tizen、LG webOS 装不了），且系统在 Android 7.0 及以上；再确认下的是电视版、架构选对。电视自带安装器拒绝时，换电视助手或 U 盘文件管理器安装。</p></details>
+    <details><summary>iOS 的 IPA 为什么装不上？</summary>
+      <p>IPA 未签名是正常状态，需要用自己的 Apple ID 证书或侧载工具签名后才能安装，这是 iOS 的限制，不是包坏了。</p></details>
+    <details><summary>应用内更新下载慢或失败？</summary>
+      <p>更新会自动在多条加速线路间切换并断点续传，下载完还会校验完整性；一直失败可以到本页手动下最新包覆盖安装，追剧与记录不会丢。</p></details>
+    <details><summary>为什么打开只有红果？进阶站源在哪？</summary>
+      <p>默认只显示红果，是为了打开就能看、界面干净。进阶的影视接口、站源模块等功能默认收起，载入你自己的接口配置后才会显示对应站源，清理接口后又恢复清爽。</p></details>
+    <details><summary>能导入 FongMi / TVBox 的影视接口吗？</summary>
+      <p>能。糖果兼容 FongMi / TVBox 影视接口，Python、JS、type4 站源由内置引擎直接运行，也可以把站源文件放到本地导入；同一份配置在手机、电视、电脑上表现一致。</p></details>
+    <details><summary>换手机了，追剧和进度怎么带走？</summary>
+      <p>在旧设备「设置 → 备份」导出备份文件，新设备在同一处恢复即可；站源模块也可以先导出备份，再在新设备导入。</p></details>
+  </div>
+</section>
+
+
+<section class="section" id="history">
+  <p class="kicker">版本记录</p>
+  <h2>每个版本改了什么。</h2>
+  <p class="sub">旧版本仅供回退，新设备建议安装上方最新版。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>版本</th><th>更新内容</th><th>日期 / 大小</th><th>下载</th></tr></thead>
+    <tbody><tr><td class="v">2.6.10</td><td>PC 全套照 TV 版式（A 方案）：窄侧栏五入口（发现/推荐/我的/下载/设置）+顶功能区，发现/详情/播放/下载/排行榜/日历/追剧/历史/音乐/设置整套 TV 同族版式；鼠标悬停点击右键菜单滚轮与键盘方向键段表双模，焦点白边键盘时显鼠标时隐，Ctrl+B 侧栏展开收起、Ctrl+K/F 搜索、Ctrl+1~5 切入口、Esc 逐层返回；播放鼠标显隐播控、单击只显隐不暂停、双击全屏、空格暂停、左右键播控显示移焦隐藏快进快退；窗口缩放栅格列数断点、窄窗强制窄栏。旧 PC 形态保留一版保险开关（设置外观，立即生效）。 · PC 特色与路径：窗口记忆/老板键/迷你贴边/置顶/Ctrl 快捷键保留；配置 json/py/js 文件拖入窗口即导入；下载默认目录改为系统下载文件夹下 Candy（完整磁盘路径显示，可选任意磁盘文件夹，旧目录有任务自动保留不丢），备份/视频导出/模块本地目录按 PC 磁盘路径闭环，不出现 TV 根目录说法。数据层不碰、老用户数据无损、手机不动、TV 不回归。本次全端发布。</td><td class="d">2026-12-20<br>60.8 MB</td><td class="a"><a href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">加速下载</a><span class="alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.10-304/guoapp-2.6.10%2B304-arm64-v8a.apk">备用</a></span><a href="https://github.com/jiaguoliang2022/guoapp/releases/tag/app-v2.6.10-304">Release</a></td></tr><tr><td class="v">2.6.9</td><td>TV 配置地址扫码首选：站源弹窗与影视配置页新增显眼「扫码输入」，电视显示二维码，手机连同一 Wi-Fi 扫开页面粘贴 json 接口地址发送，电视自动载入并在两边显示结果，失败写明原因可重试、已输入不丢；模块地址、mihomo 订阅、WebDAV 地址复用同一扫码输入填入后电视确认。令牌一次性、5 分钟过期可刷新、成功立即失效、关弹窗旧码作废，仅局域网可用；遥控内置键盘保留兜底，历史地址与粘贴照常。设置内容仍用糖果自己的，手机/PC 不动，功能不删；模拟器空格与回车都等同 OK、ESC 等同返回，真机六键闭环，菜单键仅快捷。本次全端发布。</td><td class="d">2026-12-20<br>60.8 MB</td><td class="a"><a href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.9-303/guoapp-2.6.9%2B303-arm64-v8a.apk">加速下载</a><span class="alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.9-303/guoapp-2.6.9%2B303-arm64-v8a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.9-303/guoapp-2.6.9%2B303-arm64-v8a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.9-303/guoapp-2.6.9%2B303-arm64-v8a.apk">备用</a></span><a href="https://github.com/jiaguoliang2022/guoapp/releases/tag/app-v2.6.9-303">Release</a></td></tr><tr><td class="v">2.6.8</td><td>TV 残留全修：下载页补自带窄侧栏（与壳层同版式，左边缘回侧栏、OK 切发现/推荐/我的/设置不叠栈，忙碌/批量态不误切）；发现批量新增批量下载、卡片菜单新增下载全部剧集（逐部取详情全集入队，失败逐项报且保留勾选重试，无下载能力不摆钮）；下载保留/取消保留真正生效（签名含 archived），转换中不再假暂停，勾选幽灵/站源筛选残留/失败清勾选/批量删焦点/导出忙碌一并修。详情选集区间与播放选集面板统一 50 一组（手机/PC 仍 20），播放全屏钮改名「沉浸观看，隐藏播控」名实一致。 · TV 焦点与流式列表：聚合搜索/排行榜/日历/换源/投屏行改稳定 id 锚焦，流式到达/刷新重排不串焦、还焦落同组相邻不跳顶；历史删除撤销条六键可达、历史列记忆，追剧撤销改再按追剧钮保焦不抢焦；站源清除接口焦点不悬空、进度弹窗返回只取消不误退、仓库忙碌可停止载入、文件浏览器返回取消与空目录落点、站源弹窗首焦与 720p 不溢出、音乐队列焦点门控。分类页确认是手机/PC 入口非死代码，TV 发现页等价不造双入口。</td><td class="d">2026-12-20<br>60.8 MB</td><td class="a"><a href="https://gh-proxy.org/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.8-302/guoapp-2.6.8%2B302-arm64-v8a.apk">加速下载</a><span class="alt"><a href="https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.8-302/guoapp-2.6.8%2B302-arm64-v8a.apk">直连</a><a href="https://ghfast.top/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.8-302/guoapp-2.6.8%2B302-arm64-v8a.apk">ghfast</a><a href="https://gh-proxy.com/https://github.com/jiaguoliang2022/guoapp/releases/download/app-v2.6.8-302/guoapp-2.6.8%2B302-arm64-v8a.apk">备用</a></span><a href="https://github.com/jiaguoliang2022/guoapp/releases/tag/app-v2.6.8-302">Release</a></td></tr></tbody>
+  </table></div>
+</section>
+
+
+<footer class="foot">
+  <span>糖果 Candy · 开源项目（GPL-3.0）</span>
+  <a href="https://github.com/jiaguoliang2022/guoapp">源码仓库 jiaguoliang2022/guoapp</a>
+  <a href="https://github.com/jiaguoliang2022/guoapp/releases">全部版本</a>
+</footer>
+</main>
+<a class="sticky-dl" id="stickyDl" href="#download">下载糖果</a>
+<script>
+// 按当前设备把主下载按钮换成对应平台的包，识别不了就保持安卓版。
+(function () {
+  var btn = document.getElementById('primaryDl');
+  var sticky = document.getElementById('stickyDl');
+  if (!btn) return;
+  var ua = navigator.userAgent || '';
+  var pick = null;
+  if (/Windows/i.test(ua)) pick = ['win', '下载 Windows 版'];
+  else if (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad/i.test(ua)) pick = ['mac', '下载 macOS 版'];
+  else if (/Linux/i.test(ua) && !/Android/i.test(ua)) pick = ['linux', '下载 Linux 版'];
+  else if (/iPhone|iPad|iPod/i.test(ua)) pick = ['ios', '下载 iOS 版（未签名）'];
+  else if (/Android/i.test(ua) && /TV|Box|BRAVIA|AFT/i.test(ua)) pick = ['tv', '下载电视版'];
+  if (pick && btn.dataset[pick[0]]) {
+    btn.href = btn.dataset[pick[0]];
+    btn.firstChild.textContent = pick[1];
+  }
+  if (sticky) { sticky.href = btn.href; sticky.textContent = btn.firstChild.textContent.trim(); }
+})();
+</script>
+</body>
+</html>

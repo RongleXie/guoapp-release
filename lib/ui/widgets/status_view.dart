@@ -17,6 +17,7 @@ class StatusView extends StatelessWidget {
     this.action,
     this.onAction,
     this.autofocus = false,
+    this.actionFocusNode,
   }) : loading = false;
 
   StatusView.loading({super.key, String? title})
@@ -26,6 +27,7 @@ class StatusView extends StatelessWidget {
       action = null,
       onAction = null,
       autofocus = false,
+      actionFocusNode = null,
       loading = true;
 
   final String title;
@@ -34,6 +36,10 @@ class StatusView extends StatelessWidget {
   final String? action;
   final VoidCallback? onAction;
   final bool autofocus;
+
+  /// 动作钮显式焦点节点（TV 段表登记落点：分类下键进重试、
+  /// 重试上键回分类，不靠 autofocus 后几何猜）。
+  final FocusNode? actionFocusNode;
   final bool loading;
 
   @override
@@ -101,6 +107,7 @@ class StatusView extends StatelessWidget {
                 child: PillButton(
                   label: action,
                   autofocus: autofocus,
+                  focusNode: actionFocusNode,
                   onPressed: onAction,
                 ),
               ),

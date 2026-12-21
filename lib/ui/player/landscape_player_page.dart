@@ -100,10 +100,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   int _streak = 0;
   int _streakTaps = 0;
   _Panel? _panel;
-  // 自动连播时控件已隐藏，换集加载窗不把播控短暂点亮。
-  bool _quietSwitch = false;
-  late bool _lastPaused = _session.paused;
-  late int _lastIndex = _session.index;
   int _sidePanelMount = 0;
   int _sheets = 0;
   bool _sidePanelShown = false;
@@ -231,14 +227,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   void _refresh() {
-    final switched = _session.index != _lastIndex;
-    if (_session.ready && _quietSwitch) _quietSwitch = false;
-    if (_session.paused != _lastPaused || switched) {
-      final quiet = switched && !_session.paused && !_visible;
-      _lastPaused = _session.paused;
-      _lastIndex = _session.index;
-      _quietSwitch = quiet;
-    }
     if (mounted) setState(() {});
   }
 
@@ -250,8 +238,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   bool get _pinned =>
       _session.paused ||
-      (_session.stalled && !_quietSwitch) ||
-      (!_session.ready && !_quietSwitch) ||
+      _session.stalled ||
+      !_session.ready ||
       _dragging ||
       _panel != null ||
       _sheets > 0;
@@ -264,7 +252,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       _panel != null ||
       _sheets > 0 ||
       _session.paused ||
-      (!_session.ready && !_quietSwitch);
+      !_session.ready;
 
   void _scheduleHide() {
     _hideTimer?.cancel();
