@@ -1,4 +1,30 @@
 const englishTexts = <String, String>{
+  '更多功能': 'More actions',
+  '队列里还没有歌曲': 'No songs in the queue yet',
+  '已追剧「{0}」，再按一次追剧钮可取消':
+      'Following "{0}"; press the follow button again to undo',
+  '已取消追剧「{0}」，再按一次追剧钮可恢复':
+      'Unfollowed "{0}"; press the follow button again to restore',
+  '已停止等待：在线仓库列表以当前显示为准':
+      'Stopped waiting: the repository list shown is current',
+  '已取消载入，当前接口未切换': 'Loading cancelled; current config unchanged',
+  '已取消载入本地资源，当前接口未切换':
+      'Local loading cancelled; current config unchanged',
+  '正在停止…': 'Stopping…',
+  '正在停止，当前请求结束后取消，当前接口保留…':
+      'Stopping after the current request; current config is kept…',
+  '正在载入 {0}/{1}，点「停止载入」可取消':
+      'Loading {0}/{1}; choose Stop loading to cancel',
+  '正在载入，点「停止载入」可取消': 'Loading; choose Stop loading to cancel',
+  '已取消，当前接口未切换，已载入 {0} 个，剩余 {1} 个未安装':
+      'Cancelled; current config unchanged. {0} loaded, {1} not installed',
+  '有未保存的内容': 'Unsaved changes',
+  '「{0}」里有还没保存的输入，离开会丢弃。':
+      '"{0}" has unsaved input that will be discarded if you leave.',
+  '丢弃并离开': 'Discard and leave',
+  '左右选柱 · OK看当天': 'Left/Right to pick a bar · OK to view the day',
+  '左右选柱 · 长按左右快选 · OK看当天':
+      'Left/Right to pick a bar · Hold Left/Right to move fast · OK to view the day',
   'mihomo 内核': 'mihomo kernel',
   '代理内核 mihomo': 'Proxy kernel (mihomo)',
   '下载内核': 'Download kernel',
@@ -1082,6 +1108,7 @@ const englishTexts = <String, String>{
   '已锁定，点击锁图标解锁': 'Locked. Tap the lock icon to unlock',
   '小窗': 'Mini',
   '全屏': 'Fullscreen',
+  '沉浸观看，隐藏播控': 'Immersive view, hide controls',
   '退出全屏': 'Exit fullscreen',
   '清晰度': 'Quality',
   '画面比例 · {0}': 'Aspect ratio · {0}',
@@ -1148,6 +1175,12 @@ const englishTexts = <String, String>{
   '弹幕 开': 'Danmaku on',
   '弹幕 关': 'Danmaku off',
   '比例 {0}': 'Ratio {0}',
+  '比例': 'Ratio',
+  '定时': 'Sleep timer',
+  '音量': 'Volume',
+  '当前站源没有弹幕': 'This source has no danmaku',
+  '方向键移动 · OK 确认 · 菜单隐藏时 ←→ 快退/快进 10 秒 · 上/下键呼出菜单 · 返回上一级':
+      'Arrow keys to move · OK to confirm · ←→ rewind/fast-forward 10s when the menu is hidden · Menu key to show · Back to go up a level',
   '播放进度': 'Playback progress',
   '在 {0} 中搜索': 'Search in {0}',
   '正在搜索': 'Searching',
@@ -1177,6 +1210,15 @@ const englishTexts = <String, String>{
   '关闭「跟随系统取色」后可选': 'Available after turning off "Use system colors"',
   '选一个种子色生成整套配色': 'Pick a seed color to generate the color scheme',
   '发现页显示横幅卡片': 'Show banner on Discover',
+  '关闭后发现页顶部不显示推荐横幅与继续观看大卡片，海报直接排列表':
+      'When off, Discover shows the poster list directly without the recommendation banner and Continue watching card',
+  '云端同步文件已损坏：用本机记录覆盖它，不读取云端文件':
+      'The cloud sync file is corrupted: overwrite it with local records without reading it',
+  '覆盖云端损坏文件？': 'Overwrite the corrupted cloud file?',
+  '电视已锁定，配对码与二维码不显示；解锁管理员后可管理手机遥控。':
+      'The TV is locked, so the pairing code and QR code are hidden; unlock the admin account to manage phone remote.',
+  '当前用户不是管理员，配对码与二维码不显示；切到管理员后可管理手机遥控。':
+      'The current user is not an admin, so the pairing code and QR code are hidden; switch to the admin account to manage phone remote.',
   '关闭后不显示发现页顶部的继续观看与今日推荐横幅':
       'When off, the Continue watching and Today\'s pick banner is hidden on Discover',
   '在主页导航显示历史': 'Show History in the main navigation',
@@ -1708,6 +1750,7 @@ const englishTexts = <String, String>{
   '暂无剧评': 'No reviews yet',
   '当前片源没有提供评论数据': 'This source does not provide review data',
   '加载更多': 'Load more',
+  '加载中…': 'Loading…',
   '没有更多了': 'No more reviews',
   '匿名用户': 'Anonymous',
   '热度 {0}': 'Heat {0}',
@@ -1905,6 +1948,9 @@ const englishTexts = <String, String>{
   '更新至{0}集': 'Up to episode {0}',
   '全{0}集': '{0} episodes',
   '排行榜': 'Rankings',
+  '{0}榜单': '{0} Rankings',
+  '列表视图': 'List view',
+  '栅格视图': 'Grid view',
   '榜单加载失败': 'Failed to load rankings',
   '当前站源没有榜单，按热度排序': 'No rankings for this source; sorted by heat',
   '这个榜单还没有内容': 'Nothing on this chart yet',
@@ -2039,8 +2085,8 @@ const englishTexts = <String, String>{
       'Appearance, playback, danmaku, download, notification and update preferences return to defaults, as do proxy and download concurrency.\nKept: history, favorites, follows, searches, configs, installed modules and users.',
   '只重置当前用户的倍速、画质、弹幕、手势、播放内核与解码方式，其他用户不受影响。\n历史、收藏、追剧、接口和模块不受影响。':
       'Only the current user\'s speed, quality, danmaku, gestures, engine and decoding return to defaults; other users are unaffected.\nHistory, favorites, follows, configs and modules are unaffected.',
-  '外观、语言、播放、弹幕、下载、通知、更新等偏好恢复默认，代理与下载并发、在线模块仓库地址也恢复默认，老板键会被清除。\n保留：历史、收藏、追剧、搜索记录、影视接口、已安装模块、用户、TMDB 密钥、隐私浏览开关、站源开关与顺序。':
-      'Appearance, language, playback, danmaku, download, notification and update preferences return to defaults, as do proxy, download concurrency and the online module repository; the boss key is cleared.\nKept: history, favorites, follows, searches, configs, installed modules, users, TMDB key, privacy browsing switch, and source switches and order.',
+  '外观、语言、播放、弹幕、下载、通知、更新等偏好恢复默认，代理与下载并发、在线模块仓库地址也恢复默认，老板键会被清除。\n保留：历史、收藏、追剧、搜索记录、影视接口、已安装模块、用户、TMDB 密钥、隐私浏览开关、站源开关与顺序、WebDAV 自动同步配置（地址、账号与自动同步开关不动）。':
+      'Appearance, language, playback, danmaku, download, notification and update preferences return to defaults, as do proxy, download concurrency and the online module repository; the boss key is cleared.\nKept: history, favorites, follows, searches, configs, installed modules, users, TMDB key, privacy browsing switch, source switches and order, and the WebDAV auto-sync configuration (address, account and auto-sync switch unchanged).',
   '重置未执行：{0}': 'Reset did not run: {0}',
   '已重置部分设置，后续步骤失败，请再点一次重置补齐：{0}':
       'Some settings were reset, but a later step failed. Tap Reset again to finish: {0}',
@@ -2624,4 +2670,64 @@ const englishTexts = <String, String>{
       'Invalid backup format; make sure this is a backup exported by Candy',
   '接口已载入，但播放记录与设置同步失败：{0}':
       'Source loaded, but history and settings failed to sync: {0}',
+  '缺 https:// 会自动补，粘贴会自动清理空格；取消不改原内容':
+      'Missing https:// is added automatically and pasted text is cleaned; cancel keeps the original',
+  '内容以圆点显示；取消不改原内容':
+      'Shown as dots; cancel keeps the original',
+  '取消不改原内容': 'Cancel keeps the original',
+  '确定后：{0}': 'On confirm: {0}',
+  '地址无效，未载入：当前接口不变，已输入保留，可改后再载入':
+      'Invalid address, not loaded: current source unchanged, your input is kept for editing',
+  '地址无效，未安装：已装模块不受影响，已输入保留，可改后再下一步':
+      'Invalid address, not installed: installed modules are unaffected, your input is kept for editing',
+  '代理地址无效，未保存：原代理不变，已输入保留，可改后再保存':
+      'Invalid proxy address, not saved: current proxy unchanged, your input is kept for editing',
+  '{0} 部下载失败：{1} 等': '{0} titles failed to download: {1} and more',
+  '{0} 部已在下载列表中': '{0} titles are already in the download list',
+  '《{0}》{1}': '"{0}": {1}',
+  '《{0}》无可下载剧集': '"{0}" has no downloadable episodes',
+  '下载全部剧集': 'Download all episodes',
+  '下载失败：{0}': 'Download failed: {0}',
+  '先选中要处理的剧': 'Select titles to process first',
+  '取消导出': 'Cancel export',
+  '已加入下载 {0} 部 · {1} 集': 'Added {0} titles · {1} episodes to downloads',
+  '已取消保留': 'Keep cancelled',
+  '我的预约': 'My reservations',
+  '所选剧没有可执行此操作的集': 'Selected titles have no episodes for this action',
+  '批量下载': 'Batch download',
+  '正在加入下载 {0} 部…': 'Adding {0} titles to downloads…',
+  '正在加入下载《{0}》…': 'Adding "{0}" to downloads…',
+  '正在取消，已完成的部分会保留…': 'Cancelling; finished parts are kept…',
+  '正在处理下载任务，请稍候': 'Processing download tasks, please wait',
+  '没有可下载的剧': 'No downloadable titles',
+  '视频已保留': 'Video kept',
+  '请先勾选要处理的剧': 'Select titles to process first',
+  '二维码 5 分钟内有效，成功推送后立即失效': 'QR code valid for 5 minutes; it expires right after a successful push',
+  '二维码已过期，点刷新二维码重新生成': 'QR code expired. Refresh to generate a new one',
+  '二维码已过期，请在电视上刷新后重新扫码': 'QR code expired. Refresh it on the TV and scan again',
+  '刷新二维码': 'Refresh QR code',
+  '发送 WebDAV 地址到糖果': 'Send WebDAV address to Candy',
+  '发送模块地址到糖果': 'Send module address to Candy',
+  '发送订阅地址到糖果': 'Send subscription address to Candy',
+  '地址不对，填 http 或 https 开头的地址': 'Invalid address. Enter an http or https address',
+  '地址不对，请检查后重试': 'Invalid address. Check it and try again',
+  '处理失败：{0}，可改了重试': 'Failed: {0}. Fix it and try again',
+  '已填入电视，请填账号密码后保存': 'Filled in on the TV. Enter the account and password, then save',
+  '已填入电视，请点下一步安装': 'Filled in on the TV. Tap Next to install',
+  '已填入电视，请点保存': 'Filled in on the TV. Tap Save',
+  '手机已发送，电视处理中…': 'Sent from phone. The TV is processing…',
+  '接口地址不对，填 http 或 https 开头的 json 接口地址': 'Invalid config address. Enter an http or https JSON config address',
+  '推送影视配置到糖果': 'Push video config to Candy',
+  '电视当前不能接收（需管理员未锁定）': 'The TV cannot receive right now (admin, unlocked required)',
+  '电视正在处理上一个请求，请稍等': 'The TV is processing the previous request',
+  '电视状态已变化，本次发送已取消，请重新扫码': 'TV state changed. This send was cancelled; scan again',
+  '粘贴 WebDAV 地址，点发送后填入电视，再填账号密码保存。': 'Paste the WebDAV address and send it to the TV, then enter the account and password and save.',
+  '粘贴影视 json 接口地址，点发送后电视自动载入。仅载入信任的接口，换接口后旧接口站点消失。': 'Paste the video JSON config address and send it; the TV loads it automatically. Only load trusted configs; the old config sites will disappear.',
+  '粘贴模块 zip 或配置地址，点发送后填入电视，再点下一步安装。仅安装信任的模块。': 'Paste a module zip or config address and send it to the TV, then tap Next to install. Only install trusted modules.',
+  '粘贴订阅地址，点发送后填入电视，再点保存。': 'Paste the subscription address and send it to the TV, then tap Save.',
+  '扫码': 'Scan',
+  '扫码输入': 'Scan to enter',
+  '手机连同一 Wi-Fi，扫码后粘贴地址发送，电视自动处理，不用遥控器打字': 'Connect your phone to the same Wi-Fi, scan, paste the address and send it. The TV handles it automatically — no remote typing.',
+  '局域网接收未开启或没有局域网地址，无法扫码。请在设置里开启手机遥控接收，或改用遥控键盘输入': 'LAN receiving is off or no LAN address is available, so scanning is unavailable. Turn on phone-remote receiving in Settings, or use the remote keyboard.',
+  '二维码 {0}:{1} 后过期，成功发送后立即失效': 'QR code expires in {0}:{1}; it expires right after a successful send',
 };

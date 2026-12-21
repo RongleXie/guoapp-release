@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../models.dart';
 import '../app_scope.dart';
-import '../shell/app_shell.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
 import '../theme/motion.dart';
@@ -113,6 +112,8 @@ class ExploreHero extends StatelessWidget {
     required this.onPlay,
     required this.onDetail,
     this.progress,
+    this.playFocusNode,
+    this.detailFocusNode,
   });
   final Drama drama;
   final String kicker;
@@ -121,9 +122,15 @@ class ExploreHero extends StatelessWidget {
   final VoidCallback onPlay;
   final VoidCallback onDetail;
   final double? progress;
+  final FocusNode? playFocusNode;
+  final FocusNode? detailFocusNode;
 
-  _HeroMetrics _metrics(BuildContext context) =>
-      switch (AppScope.formFactorOf(context)) {
+  _HeroMetrics _metrics(BuildContext context) => switch (
+    // 版式认 tvLayout：PC A 方案 Hero 尺寸同 TV。
+    AppScope.tvLayoutOf(context)
+        ? FormFactor.television
+        : AppScope.formFactorOf(context)
+  ) {
         FormFactor.phone => (
           design: 358,
           height: 196,
@@ -435,7 +442,7 @@ class ExploreHero extends StatelessWidget {
     if (AppScope.formFactorOf(context) == FormFactor.phone) {
       return _phoneHero(context, k);
     }
-    final television = AppScope.of(context).television;
+    final television = AppScope.tvLayoutOf(context);
     final muted = Colors.white.withValues(alpha: 0.78);
     final buttonSize = Size(0, metrics.button);
     final info = Column(
@@ -500,7 +507,8 @@ class ExploreHero extends StatelessWidget {
                 FocusRing(
                   radius: 999,
                   child: FilledButton.icon(
-                    autofocus: television && ShellForeground.of(context),
+                    // 不 autofocus 防晚到数据抢顶栏首焦，显式链到达。
+                    autofocus: false,
                     onPressed: onPlay,
                     style: FilledButton.styleFrom(
                       // 立即观看 = 白色大胶囊黑字，点击真实播放。
@@ -523,6 +531,7 @@ class ExploreHero extends StatelessWidget {
                   FocusRing(
                     radius: 999,
                     child: FilledButton(
+                      focusNode: detailFocusNode,
                       onPressed: onDetail,
                       style: FilledButton.styleFrom(
                         backgroundColor: V3.glassCard,

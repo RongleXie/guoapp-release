@@ -125,8 +125,25 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
   };
   SwipePoolKind _tab = SwipePoolKind.recommend;
   PageController _pager = PageController();
-  final _feedFocus = FocusNode();
-  final _tabFocus = {for (final tab in SwipePoolKind.values) tab: FocusNode()};
+  final _feedFocus = FocusNode(debugLabel: 'swipe-feed');
+  // 六键可达动作区：看全集/追剧（旧版只有触摸，TV 够不着）。
+  final _fullFocus = FocusNode(debugLabel: 'swipe-full');
+  final _favoriteFocus = FocusNode(debugLabel: 'swipe-favorite');
+  final _tabFocus = {
+    for (final tab in SwipePoolKind.values)
+      tab: FocusNode(debugLabel: 'swipe-tab-${tab.name}'),
+  };
+
+  /// 顶栏返回钮/空态重试/报错重试与下一条的六键落点：
+  /// 此前都是无节点按钮，遥控只能靠返回键退出、报错后
+  /// 无重试路径。
+  final _backFocus = FocusNode(debugLabel: 'swipe-back');
+  final _emptyRetryFocus = FocusNode(debugLabel: 'swipe-empty-retry');
+  final _errorRetryFocus = FocusNode(debugLabel: 'swipe-error-retry');
+  final _errorNextFocus = FocusNode(debugLabel: 'swipe-error-next');
+
+  /// 空态重试后按钮被转圈替换丢焦：加载完仍空则回重试钮。
+  bool _pendingEmptyRetryFocus = false;
   Future<List<CatalogCategory>>? _categoriesFuture;
   bool _categoriesFailed = false;
   PlaybackHandle? _handle;
@@ -186,9 +203,15 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
     _chromeTimer?.cancel();
     _chromeTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted) return;
-      // 常显状态或遥控焦点停在分类胶囊上时不藏（焦点不能
-      // 落在看不见的控件上），稍后再查。
+      // 常显状态或遥控焦点停在菜单控件上时不藏（焦点不能
+      // 落在看不见的控件上：分类胶囊/返回/看全集/追剧/
+      // 报错钮都算），稍后再查。
       if (_chromePinned ||
+          _backFocus.hasPrimaryFocus ||
+          _fullFocus.hasPrimaryFocus ||
+          _favoriteFocus.hasPrimaryFocus ||
+          _errorRetryFocus.hasPrimaryFocus ||
+          _errorNextFocus.hasPrimaryFocus ||
           _tabFocus.values.any((node) => node.hasPrimaryFocus)) {
         _scheduleChromeHide();
         return;
@@ -264,6 +287,12 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
     _handle?.dispose();
     _pager.dispose();
     _feedFocus.dispose();
+    _fullFocus.dispose();
+    _favoriteFocus.dispose();
+    _backFocus.dispose();
+    _emptyRetryFocus.dispose();
+    _errorRetryFocus.dispose();
+    _errorNextFocus.dispose();
     for (final node in _tabFocus.values) {
       node.dispose();
     }
@@ -375,6 +404,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
 
   /// 空态重试：重置该池游标后重拉；分类解析曾失败的重新解析。
   void _retryPool(_SwipePool pool) {
+    _pendingEmptyRetryFocus = true;
     pool.hasMore = true;
     final feeds = pool.feeds;
     if (feeds != null && feeds.isNotEmpty) {
@@ -749,6 +779,14 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
       _covered = false;
     }
     if (!mounted) return;
+    // 返回还焦：菜单呼出，焦点掉回 scope 时落回看全集钮，
+    // 不让遥控第一键落在看不见/悬空处。
+    _revealChrome();
+    final primary = FocusManager.instance.primaryFocus;
+    if ((primary == null || primary is FocusScopeNode) &&
+        focusNodeAttached(_fullFocus)) {
+      _fullFocus.requestFocus();
+    }
     // 详情里播了别的并停靠时不续播预览，避免双出声。
     final dockedActive =
         AppScope.of(context).backgroundPlayback?.active ?? false;
@@ -770,11 +808,104 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    // 长按连发只认方向/翻页键（连刷下一条、连移胶囊）；
+    // 确认键连发不重复暂停/切换/激活，与全站口径一致。
+    if (event is KeyRepeatEvent &&
+        key != LogicalKeyboardKey.arrowUp &&
+        key != LogicalKeyboardKey.arrowDown &&
+        key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight &&
+        key != LogicalKeyboardKey.pageUp &&
+        key != LogicalKeyboardKey.pageDown) {
+      return KeyEventResult.ignored;
+    }
     // 遥控操作先呼出菜单（与 TV 播放页方向键呼出同口径），
     // 焦点与入口不能在藏起的菜单里盲操。
     _revealChrome();
+    // 焦点在顶栏返回钮：右进首个分类胶囊、下回喂流，
+    // 确认键放行按钮退出。
+    if (_backFocus.hasPrimaryFocus) {
+      switch (key) {
+        case LogicalKeyboardKey.arrowRight:
+          _tabFocus[SwipePoolKind.values.first]!.requestFocus();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowDown:
+          _feedFocus.requestFocus();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowUp:
+        case LogicalKeyboardKey.arrowLeft:
+          return KeyEventResult.handled;
+        default:
+          return KeyEventResult.ignored;
+      }
+    }
+    // 焦点在空态重试钮：上进当前分类胶囊，其余方向停住，
+    // 确认键放行按钮重试。
+    if (_emptyRetryFocus.hasPrimaryFocus) {
+      if (key == LogicalKeyboardKey.arrowUp) {
+        _tabFocus[_tab]!.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowDown ||
+          key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight) {
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    // 焦点在报错区（重试/下一条）：左右互移、上进分类
+    // 胶囊、下走下一条并回喂流，确认键放行按钮激活。
+    if (_errorRetryFocus.hasPrimaryFocus ||
+        _errorNextFocus.hasPrimaryFocus) {
+      switch (key) {
+        case LogicalKeyboardKey.arrowRight:
+          if (_errorRetryFocus.hasPrimaryFocus) {
+            _errorNextFocus.requestFocus();
+          }
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowLeft:
+          if (_errorNextFocus.hasPrimaryFocus) {
+            _errorRetryFocus.requestFocus();
+          }
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowUp:
+          _tabFocus[_tab]!.requestFocus();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowDown:
+          _feedFocus.requestFocus();
+          unawaited(_advance());
+          return KeyEventResult.handled;
+        default:
+          return KeyEventResult.ignored;
+      }
+    }
+    // 焦点在动作区（看全集/追剧）：左右互移、左边缘回喂流、
+    // 上键去分类胶囊、下键下一条、确认激活该钮（放行按钮）。
+    if (_fullFocus.hasPrimaryFocus || _favoriteFocus.hasPrimaryFocus) {
+      switch (key) {
+        case LogicalKeyboardKey.arrowRight:
+          if (_fullFocus.hasPrimaryFocus) _favoriteFocus.requestFocus();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowLeft:
+          if (_favoriteFocus.hasPrimaryFocus) {
+            _fullFocus.requestFocus();
+          } else {
+            _feedFocus.requestFocus();
+          }
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowUp:
+          _tabFocus[_tab]!.requestFocus();
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowDown:
+          _feedFocus.requestFocus();
+          unawaited(_advance());
+          return KeyEventResult.handled;
+        default:
+          return KeyEventResult.ignored;
+      }
+    }
     // 焦点停在分类胶囊上：左右选分类、确认切换、下键回喂流区。
     final focusedTab = SwipePoolKind.values
         .where((tab) => _tabFocus[tab]!.hasPrimaryFocus)
@@ -787,6 +918,10 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
               focusedTab.index + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
           if (next >= 0 && next < SwipePoolKind.values.length) {
             _tabFocus[SwipePoolKind.values[next]]!.requestFocus();
+          } else if (key == LogicalKeyboardKey.arrowLeft) {
+            // 首个胶囊左键进顶栏返回钮（视觉左邻），
+            // 六键可达退出，不只靠返回键。
+            _backFocus.requestFocus();
           }
           return KeyEventResult.handled;
         case LogicalKeyboardKey.arrowDown:
@@ -823,13 +958,20 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
           _tabFocus[_tab]!.requestFocus();
         }
         return KeyEventResult.handled;
-      case LogicalKeyboardKey.arrowLeft:
       case LogicalKeyboardKey.arrowRight:
-        final next =
-            _tab.index + (key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
-        if (next >= 0 && next < SwipePoolKind.values.length) {
-          _switchTab(SwipePoolKind.values[next]);
+        // 六键闭环：右键进动作区（看全集→追剧），分类切换
+        // 走上键到胶囊后左右+确认，不再左右直切分类。
+        // 报错层在时先落重试钮，救急入口优先。
+        if ((_error != null || _currentSession?.error != null) &&
+            focusNodeAttached(_errorRetryFocus)) {
+          _errorRetryFocus.requestFocus();
+        } else if (_current != null) {
+          _fullFocus.requestFocus();
         }
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.arrowLeft:
+        final next = _tab.index - 1;
+        if (next >= 0) _switchTab(SwipePoolKind.values[next]);
         return KeyEventResult.handled;
       case LogicalKeyboardKey.space:
       case LogicalKeyboardKey.enter:
@@ -839,6 +981,10 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
         final pool = _pool;
         if (pool.items.isEmpty && !pool.loading) {
           _retryPool(pool);
+        } else if ((_error != null || _currentSession?.error != null) &&
+            focusNodeAttached(_errorRetryFocus)) {
+          // 报错时确认键先落重试钮看清再按，不盲重试。
+          _errorRetryFocus.requestFocus();
         } else {
           // 遥控 OK/空格暂停/继续（TV 口径），单击只显隐菜单。
           _togglePause();
@@ -873,6 +1019,18 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
 
   Widget _empty() {
     final pool = _pool;
+    if (_pendingEmptyRetryFocus && !pool.loading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_pendingEmptyRetryFocus) return;
+        _pendingEmptyRetryFocus = false;
+        final primary = FocusManager.instance.primaryFocus;
+        if ((primary == null || primary is FocusScopeNode) &&
+            focusNodeAttached(_emptyRetryFocus)) {
+          _emptyRetryFocus.requestFocus();
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -893,6 +1051,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
                     ),
                     const SizedBox(height: 16),
                     FilledButton(
+                      focusNode: _emptyRetryFocus,
                       onPressed: () => _retryPool(pool),
                       child: Text(tr('重试')),
                     ),
@@ -941,6 +1100,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
                   _circleButton(
                     icon: Icons.arrow_back_rounded,
                     tooltip: tr('返回'),
+                    focusNode: _backFocus,
                     onTap: () => Navigator.pop(context),
                   ),
                   if (wide) ...[
@@ -1059,11 +1219,15 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
               session.ready &&
               !session.loading)
             Center(
-              child: PlayerCenterPlayButton(
-                key: const ValueKey('center-play'),
-                paused: session.paused,
-                size: 84,
-                onPressed: _togglePause,
+              // 中心钮只接点按、不进焦点序：遥控暂停走确认键，
+              // 免得几何遍历落到无名节点后方向键语义漂移。
+              child: ExcludeFocus(
+                child: PlayerCenterPlayButton(
+                  key: const ValueKey('center-play'),
+                  paused: session.paused,
+                  size: 84,
+                  onPressed: _togglePause,
+                ),
               ),
             ),
           if (current && (_error != null || session?.error != null))
@@ -1093,19 +1257,28 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
               mainAxisSize: MainAxisSize.min,
               children: [
                 OutlinedButton(
+                  focusNode: _errorRetryFocus,
+                  // 不 autofocus：报错常伴自动跳过计时，抢焦后
+                  // 层卸载焦点悬空；喂流右键/确认键显式落这里。
                   onPressed: () {
                     _pool.failStreak = 0;
                     final drama = _current;
                     if (drama != null) {
                       _details.remove('${drama.source}:${drama.id}');
                     }
+                    // 重试后报错层卸载，焦点先回喂流不悬空。
+                    _feedFocus.requestFocus();
                     unawaited(_start(_pool.index));
                   },
                   child: Text(tr('重试')),
                 ),
                 const SizedBox(width: 12),
                 FilledButton(
-                  onPressed: () => unawaited(_advance()),
+                  focusNode: _errorNextFocus,
+                  onPressed: () {
+                    _feedFocus.requestFocus();
+                    unawaited(_advance());
+                  },
                   child: Text(tr('下一条')),
                 ),
               ],
@@ -1170,6 +1343,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
               ],
               const SizedBox(height: 14),
               FilledButton.icon(
+                focusNode: _fullFocus,
                 onPressed: () => unawaited(_openFull()),
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: Text(tr('看全集')),
@@ -1201,6 +1375,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
         mainAxisSize: MainAxisSize.min,
         children: [
           _railButton(
+            focusNode: _favoriteFocus,
             icon: favorite
                 ? Icons.favorite_rounded
                 : Icons.favorite_border_rounded,
@@ -1225,11 +1400,12 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
     required String label,
     required VoidCallback onTap,
     Color color = Colors.white,
+    FocusNode? focusNode,
   }) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _circleButton(icon: icon, tooltip: label, onTap: onTap, color: color),
+        _circleButton(icon: icon, tooltip: label, onTap: onTap, color: color, focusNode: focusNode),
         const SizedBox(height: 4),
         Text(
           label,
@@ -1248,6 +1424,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
     required String tooltip,
     required VoidCallback onTap,
     Color color = Colors.white,
+    FocusNode? focusNode,
   }) {
     return Tooltip(
       message: tooltip,
@@ -1255,6 +1432,7 @@ class _SwipeFeedPageState extends State<SwipeFeedPage>
         color: Colors.black38,
         shape: const CircleBorder(),
         child: InkWell(
+          focusNode: focusNode,
           customBorder: const CircleBorder(),
           onTap: onTap,
           child: SizedBox(

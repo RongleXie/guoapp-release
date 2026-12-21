@@ -29,6 +29,9 @@ import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/tv_focus_sections.dart';
+import '../widgets/scan_input_dialog.dart';
+import '../../remote/remote_protocol.dart' show isValidConfigPushUrl;
 
 class ModulesPage extends StatefulWidget {
   const ModulesPage({super.key, required this.store});
@@ -301,6 +304,9 @@ class _ModulesPageState extends State<ModulesPage>
       return;
     }
     await _refresh();
+    // 移到首/末位后上移/下移钮禁用，正聚焦钮会掉焦：
+    // 焦点悬空时落该模块开关。
+    if (mounted) refocusIfLost(_installedFocus.nodeFor(moved));
   }
 
   final _groupsScope = FocusScopeNode(
@@ -312,13 +318,27 @@ class _ModulesPageState extends State<ModulesPage>
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
   );
   late final _groupFocus = [for (final _ in _tabLabels) FocusNode()];
-  var _detailFocused = false;
 
   LocalStore get _store => widget.store;
 
   AppRepository get _repository => AppScope.of(context).repository;
 
-  bool get _canInstall => _store.profile.admin && !_store.locked && !_busy;
+  // busy 与真禁用分开（296 P1）：_canInstall 只管权限，
+  // busy 时控件保焦拦动作，不禁用正聚焦控件掉焦。
+  bool get _canInstall => _store.profile.admin && !_store.locked;
+
+  VoidCallback? _guard(VoidCallback action, {bool allowed = true}) => !allowed
+      ? null
+      : _busy
+      ? () {}
+      : action;
+
+  // 删项还焦：卸载落相邻模块开关（不是其卸载钮），无
+  // 存活落一键导出行；删模块包落扫描目录行。
+  final _installedFocus = RemovalFocus();
+  final _archiveFocus = RemovalFocus();
+  final _exportFocus = FocusNode(debugLabel: 'modules-export');
+  final _scanFocus = FocusNode(debugLabel: 'modules-scan');
 
   @override
   void initState() {
@@ -340,6 +360,10 @@ class _ModulesPageState extends State<ModulesPage>
     for (final node in _groupFocus) {
       node.dispose();
     }
+    _installedFocus.dispose();
+    _archiveFocus.dispose();
+    _exportFocus.dispose();
+    _scanFocus.dispose();
     super.dispose();
   }
 
@@ -586,7 +610,7 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _installAddress() async {
     final address = await showDialog<String>(
       context: context,
-      builder: (_) => const _AddressDialog(),
+      builder: (_) => _AddressDialog(store: _store),
     );
     if (address == null || address.isEmpty) return;
     await _run(
@@ -900,50 +924,74 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 导出/打包进度弹窗：可取消。取消只停后续模块，已完成的
   /// 仍打成整包并在结果里列失败/未处理清单，不白忙。
+  // 导出进度弹窗路由（302 F）：完成时只关它自己，
+  // BACK 已关/被别的路由盖住时绝不 root pop 误退整页。
+  Route<void>? _exportRoute;
+
   void _showExportProgress(String title) {
     _exportCancelled = false;
     _exportProgress.value = tr('准备中…');
-    showDialog<void>(
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialog) => AlertDialog(
-        title: Text(title),
-        content: ValueListenableBuilder<String>(
-          valueListenable: _exportProgress,
-          builder: (_, value, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const LinearProgressIndicator(),
-              const SizedBox(height: 12),
-              Text(value),
-            ],
-          ),
-        ),
-        actions: [
-          FocusRing(
-            radius: 20,
-            child: TextButton(
-              autofocus: true,
-              onPressed: () {
-                _exportCancelled = true;
-                _exportProgress.value = tr('正在取消，已完成的部分会保留…');
-              },
-              child: Text(tr('取消导出')),
+      builder: (dialog) => PopScope(
+        // BACK = 请求取消（与取消钮同口径），不关弹窗让
+        // 导出在后台裸跑、完成时再误 pop 整页。
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && !_exportCancelled) {
+            _exportCancelled = true;
+            _exportProgress.value = tr('正在取消，已完成的部分会保留…');
+          }
+        },
+        child: AlertDialog(
+          title: Text(title),
+          content: ValueListenableBuilder<String>(
+            valueListenable: _exportProgress,
+            builder: (_, value, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const LinearProgressIndicator(),
+                const SizedBox(height: 12),
+                Text(value),
+              ],
             ),
           ),
-        ],
+          actions: [
+            FocusRing(
+              radius: 20,
+              child: TextButton(
+                autofocus: true,
+                onPressed: () {
+                  _exportCancelled = true;
+                  _exportProgress.value = tr('正在取消，已完成的部分会保留…');
+                },
+                child: Text(tr('取消导出')),
+              ),
+            ),
+          ],
+        ),
       ),
     );
+    _exportRoute = route;
+    Navigator.of(context, rootNavigator: true).push(route);
   }
 
   void _closeExportProgress() {
-    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    final route = _exportRoute;
+    _exportRoute = null;
+    // 只关进度弹窗自己：它已不在栈顶（BACK/异常路径）
+    // 时什么都不 pop，不误退模块页。
+    if (mounted && route != null && route.isCurrent) {
+      Navigator.of(context, rootNavigator: true).pop();
+    }
   }
 
   /// 在线仓库一键下载打包：整仓模块打成一个整包 zip 落热加载目录，
   /// 热加载页签/启动恢复自动拆包安装，换机拷一个文件即可。
   Future<void> _packRepo(List<ModuleIndexEntry> entries) async {
+    if (_busy) return; // busy 时不弹进度框，免得框弹了没人关。
     if (entries.isEmpty) {
       _show(tr('仓库里还没有站点。'));
       return;
@@ -1002,6 +1050,7 @@ class _ModulesPageState extends State<ModulesPage>
   /// 已安装一键导出整包：与仓库打包同格式，落热加载目录，
   /// 重装/换机后启动自动恢复或热加载页签手动安装。
   Future<void> _exportInstalled(List<SourceModule> modules) async {
+    if (_busy) return; // busy 时不弹进度框，免得框弹了没人关。
     if (modules.isEmpty) {
       _show(tr('还没有已安装的站源模块，在仓库与接口输入地址载入，或去热加载里装。'));
       return;
@@ -1171,7 +1220,7 @@ class _ModulesPageState extends State<ModulesPage>
             (_store.transformed || module.id == hongguoSourceId))
           module,
     ];
-    final canManage = _store.profile.admin && !_store.locked && !_busy;
+    final canManage = _store.profile.admin && !_store.locked;
     final sorted = _sortedInstalled(installed);
     return _list([
       _Note(
@@ -1185,6 +1234,8 @@ class _ModulesPageState extends State<ModulesPage>
         SettingsCard(
           children: [
             SettingsTile(
+              focusNode: _exportFocus,
+              busy: _busy,
               icon: Icons.archive_rounded,
               title: tr('一键导出全部'),
               subtitle: tr('已安装 {0} 个模块打成一个整包，落热加载目录，重装换机自动恢复', [
@@ -1194,6 +1245,7 @@ class _ModulesPageState extends State<ModulesPage>
               onTap: canManage ? () => _exportInstalled(installed) : null,
             ),
             SettingsTile(
+              busy: _busy,
               icon: Icons.delete_sweep_rounded,
               title: tr('一键卸载全部'),
               subtitle: tr('卸载全部已安装模块（内置红果保留），追剧、历史、收藏与下载记录保留'),
@@ -1263,9 +1315,10 @@ class _ModulesPageState extends State<ModulesPage>
             child: IconButton.outlined(
               visualDensity: VisualDensity.compact,
               tooltip: tr('上移'),
-              onPressed: canManage && index > 0
-                  ? () => _moveInstalled(ordered, index, -1)
-                  : null,
+              onPressed: _guard(
+                () => _moveInstalled(ordered, index, -1),
+                allowed: canManage && index > 0,
+              ),
               icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
             ),
           ),
@@ -1274,9 +1327,10 @@ class _ModulesPageState extends State<ModulesPage>
             child: IconButton.outlined(
               visualDensity: VisualDensity.compact,
               tooltip: tr('下移'),
-              onPressed: canManage && index < ordered.length - 1
-                  ? () => _moveInstalled(ordered, index, 1)
-                  : null,
+              onPressed: _guard(
+                () => _moveInstalled(ordered, index, 1),
+                allowed: canManage && index < ordered.length - 1,
+              ),
               icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
             ),
           ),
@@ -1287,20 +1341,27 @@ class _ModulesPageState extends State<ModulesPage>
             child: IconButton.outlined(
               visualDensity: VisualDensity.compact,
               tooltip: tr('卸载'),
-              onPressed: canManage ? () => _uninstallInstalled(module) : null,
+              onPressed: _guard(
+                () => _uninstallInstalled(module, ordered),
+                allowed: canManage,
+              ),
               icon: const Icon(Icons.delete_outline_rounded, size: 18),
             ),
           ),
       ],
       trailing: Switch(
+        focusNode: _installedFocus.nodeFor(module.id),
         value: enabled,
         // 未变身时红果是唯一站源，不能关掉；但旧版遗留的
         // 关闭状态必须能开回来，否则无站源死路。
         // 不要求站源当前可用：清除配置后的已装模块也要能禁用。
+        // busy 拦切换保焦，不禁用正聚焦开关。
         onChanged:
             canManage &&
                 (module.id != hongguoSourceId || _store.transformed || !enabled)
-            ? (value) => _toggleInstalled(module, value)
+            ? _busy
+                  ? (_) {}
+                  : (value) => _toggleInstalled(module, value)
             : null,
       ),
     );
@@ -1317,7 +1378,10 @@ class _ModulesPageState extends State<ModulesPage>
     });
   }
 
-  Future<void> _uninstallInstalled(SourceModule module) async {
+  Future<void> _uninstallInstalled(
+    SourceModule module,
+    List<SourceModule> ordered,
+  ) async {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1348,10 +1412,20 @@ class _ModulesPageState extends State<ModulesPage>
       ),
     );
     if (accepted != true || !mounted) return;
+    final idsBefore = [for (final item in ordered) item.id];
     await _run(() async {
       await _repository.uninstallModule(module.id);
       _show(tr('{0} 已卸载', [module.name]));
     });
+    // 落相邻模块开关（不是其卸载钮），无存活落导出行；
+    // _run 末尾 _refresh 异步重建，还焦有界重试等挂上。
+    if (mounted) {
+      _installedFocus.refocusAfterRemoval(
+        idsBefore: idsBefore,
+        removedId: module.id,
+        fallback: _exportFocus,
+      );
+    }
   }
 
   /// 一键卸载全部：二次确认；内置红果原版不删（同名替换版卸载后
@@ -1424,6 +1498,8 @@ class _ModulesPageState extends State<ModulesPage>
               ]),
       );
     });
+    // 全部卸载后列表只剩红果，焦点悬空时落导出行。
+    if (mounted) refocusIfLost(_exportFocus);
   }
 
   /// 合并页输入框填入在线仓库 index.json：切换仓库并刷新。
@@ -1535,6 +1611,7 @@ class _ModulesPageState extends State<ModulesPage>
         SettingsCard(
           children: [
             SettingsTile(
+              busy: _busy,
               icon: Icons.download_rounded,
               title: tr('安装全部站源'),
               subtitle: tr('在线仓库共 {0} 个，已装 {1} 个', [
@@ -1552,6 +1629,7 @@ class _ModulesPageState extends State<ModulesPage>
                   : null,
             ),
             SettingsTile(
+              busy: _busy,
               icon: Icons.archive_rounded,
               title: tr('一键下载打包'),
               subtitle: tr('整仓 {0} 个模块打成一个整包落热加载目录，换机拷一个文件恢复', [
@@ -1580,8 +1658,9 @@ class _ModulesPageState extends State<ModulesPage>
             entry: entry,
             records: missing[entry.id],
             installedVersion: installedVersions[entry.id],
-            onInstall: enabled ? () => _installIndexed(entry) : null,
-            onDownload: enabled ? () => _download(entry) : null,
+            // busy 保焦：安装中不禁用正聚焦的安装/下载钮。
+            onInstall: _guard(() => _installIndexed(entry), allowed: enabled),
+            onDownload: _guard(() => _download(entry), allowed: enabled),
           ),
     ];
   }
@@ -1602,6 +1681,7 @@ class _ModulesPageState extends State<ModulesPage>
       GroupCard(
         children: [
           SettingsTile(
+            busy: _busy,
             icon: Icons.folder_open_rounded,
             title: tr('选择本地文件'),
             subtitle: tr('安装 .zip 站源包'),
@@ -1609,6 +1689,7 @@ class _ModulesPageState extends State<ModulesPage>
             onTap: enabled ? _installFile : null,
           ),
           SettingsTile(
+            busy: _busy,
             icon: Icons.link_rounded,
             title: tr('输入下载地址'),
             subtitle: tr('从地址下载 .zip 站源包安装'),
@@ -1636,6 +1717,8 @@ class _ModulesPageState extends State<ModulesPage>
       SettingsCard(
         children: [
           SettingsTile(
+            focusNode: _scanFocus,
+            busy: _scanningArchives,
             icon: Icons.refresh_rounded,
             title: tr('扫描目录'),
             subtitle: _scanningArchives
@@ -1643,7 +1726,7 @@ class _ModulesPageState extends State<ModulesPage>
                 : files == null
                 ? tr('还没扫描')
                 : tr('发现 {0} 个模块包', [files.length]),
-            onTap: _scanningArchives ? null : _scanArchives,
+            onTap: _scanArchives,
           ),
           SettingsTile(
             icon: Icons.folder_open_rounded,
@@ -1677,6 +1760,9 @@ class _ModulesPageState extends State<ModulesPage>
           children: [
             for (final file in files)
               SettingsTile(
+                key: ValueKey('archive-${file.location}'),
+                focusNode: _archiveFocus.nodeFor(file.location),
+                busy: _busy,
                 title: file.name,
                 subtitle: [
                   if (file.inCandyRoot)
@@ -1694,11 +1780,17 @@ class _ModulesPageState extends State<ModulesPage>
                     IconButton(
                       icon: const Icon(Icons.system_update_alt_rounded),
                       tooltip: tr('安装'),
-                      onPressed: enabled ? () => _installArchive(file) : null,
+                      onPressed: _guard(
+                        () => _installArchive(file),
+                        allowed: enabled,
+                      ),
                     ),
                     Checkbox(
                       value: _archiveSelected.contains(file.location),
-                      onChanged: enabled
+                      // busy 拦勾选保焦，不禁用正聚焦复选框。
+                      onChanged: enabled && _busy
+                          ? (_) {}
+                          : enabled
                           ? (value) => setState(() {
                               if (value == true) {
                                 _archiveSelected.add(file.location);
@@ -1756,30 +1848,34 @@ class _ModulesPageState extends State<ModulesPage>
           button(
             allSelected ? Icons.deselect_rounded : Icons.select_all_rounded,
             allSelected ? tr('取消全选') : tr('全选'),
-            enabled
-                ? () => setState(() {
-                    if (allSelected) {
-                      _archiveSelected.clear();
-                    } else {
-                      _archiveSelected.addAll(files.map((f) => f.location));
-                    }
-                  })
-                : null,
+            // busy 保焦：删除/安装中不禁用正聚焦工具钮。
+            _guard(
+              () => setState(() {
+                if (allSelected) {
+                  _archiveSelected.clear();
+                } else {
+                  _archiveSelected.addAll(files.map((f) => f.location));
+                }
+              }),
+              allowed: enabled,
+            ),
           ),
           Text(tr('已选 {0} 个', [selected.length])),
           button(
             Icons.system_update_alt_rounded,
             tr('安装所选'),
-            enabled && selected.isNotEmpty
-                ? () => _installArchives(selected)
-                : null,
+            _guard(
+              () => _installArchives(selected),
+              allowed: enabled && selected.isNotEmpty,
+            ),
           ),
           button(
             Icons.delete_outline_rounded,
             tr('删除所选'),
-            enabled && selected.isNotEmpty
-                ? () => _deleteArchives(selected)
-                : null,
+            _guard(
+              () => _deleteArchives(selected),
+              allowed: enabled && selected.isNotEmpty,
+            ),
           ),
         ],
       ),
@@ -1837,6 +1933,17 @@ class _ModulesPageState extends State<ModulesPage>
       );
       await _scanArchives();
     });
+    // 删除所选后工具钮禁用、已删行消失：落相邻存活包行，
+    // 无存活落扫描目录行，不掉 scope/不复用删除钮。
+    if (mounted && files.isNotEmpty) {
+      final survivors = _archives ?? const <ModuleArchiveFile>[];
+      // 多选删除相邻按存活列表算：落第一个存活包行。
+      refocusIfLost(
+        survivors.isEmpty
+            ? _scanFocus
+            : _archiveFocus.nodeFor(survivors.first.location),
+      );
+    }
   }
 
   String _archiveId(ModuleArchiveFile file) {
@@ -1962,7 +2069,12 @@ class _ModulesPageState extends State<ModulesPage>
   Widget _compareButton() => BarButton(
     icon: Icons.compare_arrows_rounded,
     tooltip: tr('对比在线与本地'),
-    onPressed: _busy || _indexUrl == null ? null : _compare,
+    // busy 保焦：对比中不禁用正聚焦钮。
+    onPressed: _indexUrl == null
+        ? null
+        : _busy
+        ? () {}
+        : _compare,
   );
 
   // 热加载页签内已有「扫描目录」行（同为重新扫描），顶部只给在线仓库刷新。
@@ -2017,35 +2129,74 @@ class _ModulesPageState extends State<ModulesPage>
 
   FocusNode? _detailTarget({required bool resume}) {
     final last = _detailScope.focusedChild;
-    if (resume && last != null && last.canRequestFocus) return last;
+    // 切页签后 focusedChild 还指着上一签已拆掉的节点（详情
+    // KeyedSubtree 换签重建）：只看 canRequestFocus 会 reveal
+    // 落空、焦点停分组列进不去（与设置页同病，残留 P1）。
+    if (resume &&
+        last != null &&
+        last.canRequestFocus &&
+        focusNodeAttached(last)) {
+      return last;
+    }
     final first = FocusTraversalGroup.of(
       context,
     ).findFirstFocus(_detailScope, ignoreCurrentFocus: true);
-    return first == _detailScope ? null : first;
+    return first == _detailScope || !focusNodeAttached(first) ? null : first;
   }
 
   KeyEventResult _onGroupsKey(KeyEvent event) {
-    if (event is KeyUpEvent ||
-        event.logicalKey != LogicalKeyboardKey.arrowRight) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final primary = FocusManager.instance.primaryFocus;
+    // 分组上下循环（4 项全可见，同步落焦连按逐格），左键
+    // 退页有出口，不再靠全局几何遍历串详情/首尾不绕回。
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      final at = _groupFocus.indexOf(primary ?? _groupFocus.first);
+      if (at < 0) return KeyEventResult.ignored;
+      final delta = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
+      focusSync(_groupFocus[(at + delta) % _groupFocus.length]);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft && _groupFocus.contains(primary)) {
+      Navigator.of(context).maybePop();
+      return KeyEventResult.handled;
+    }
+    // 右键与 OK（select/gameButtonA/ENTER 型）都进详情，
+    // 与设置页同口径；此前 OK 只重选当前签、进不了详情。
+    if (key != LogicalKeyboardKey.arrowRight &&
+        key != LogicalKeyboardKey.select &&
+        key != LogicalKeyboardKey.gameButtonA &&
+        key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.space &&
+        key != LogicalKeyboardKey.numpadEnter) {
       return KeyEventResult.ignored;
     }
+    if (!_groupFocus.contains(primary)) return KeyEventResult.ignored;
     final target = _detailTarget(resume: true);
     if (target == null) return KeyEventResult.ignored;
-    revealFocus(target);
+    revealFocus(target, fallback: () => focusSync(_groupFocus[_tabs.index]));
     return KeyEventResult.handled;
   }
 
   KeyEventResult _onDetailKey(KeyEvent event) {
-    if (event is KeyUpEvent ||
-        event.logicalKey != LogicalKeyboardKey.arrowLeft) {
-      return KeyEventResult.ignored;
-    }
-    final focus = FocusManager.instance.primaryFocus;
-    if (focus != null && focus.focusInDirection(TraversalDirection.left)) {
-      return KeyEventResult.handled;
-    }
-    revealFocus(_groupFocus[_tabs.index]);
-    return KeyEventResult.handled;
+    // 显式分区：详情头行（对比/刷新）→ 当前签内容逐行
+    // （运行时/已安装/影视配置/热加载各行控件），行内逐格、
+    // 上下相邻行最近列，左边缘回分组列；表外焦点回落
+    // remotePageKey 先滚再找，不串分组列。
+    final detailContext = _detailScope.context ?? context;
+    final result = tvSectionKey(
+      detailContext,
+      event,
+      onLeftEdge: () => focusSync(_groupFocus[_tabs.index]),
+    );
+    return result == KeyEventResult.ignored
+        ? remotePageKey(
+            detailContext,
+            event,
+            onLeftEdge: () => focusSync(_groupFocus[_tabs.index]),
+          )
+        : result;
   }
 
   Widget _groupList() => Column(
@@ -2131,37 +2282,31 @@ class _ModulesPageState extends State<ModulesPage>
     ],
   );
 
-  Widget _television() => PopScope(
-    canPop: !_detailFocused,
-    onPopInvokedWithResult: (didPop, _) {
-      if (!didPop) revealFocus(_groupFocus[_tabs.index]);
-    },
-    child: Scaffold(
-      body: SafeArea(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              width: 280,
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: (_, event) => _onGroupsKey(event),
-                child: FocusScope(node: _groupsScope, child: _groupList()),
-              ),
+  // 301 BACK 直接退：详情持焦也一次退页，不再先回分组列
+  // 两段返回（弹窗等浮层是上层路由，BACK 先关层不受影响）。
+  Widget _television() => Scaffold(
+    body: SafeArea(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 280,
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) => _onGroupsKey(event),
+              child: FocusScope(node: _groupsScope, child: _groupList()),
             ),
-            Expanded(
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onFocusChange: (focused) =>
-                    setState(() => _detailFocused = focused),
-                onKeyEvent: (_, event) => _onDetailKey(event),
-                child: FocusScope(node: _detailScope, child: _detail()),
-              ),
+          ),
+          Expanded(
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) => _onDetailKey(event),
+              child: FocusScope(node: _detailScope, child: _detail()),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     ),
   );
@@ -2664,6 +2809,12 @@ class _FullTextDialogState extends State<_FullTextDialog> {
       return KeyEventResult.ignored;
     }
     final position = _scroll.position;
+    // 滚到顶/底再按交回外层移焦到关闭钮，不吞键困死
+    // （296 P2 日志公告滚不到底同类）。
+    if (step < 0 && position.pixels <= 0) return KeyEventResult.ignored;
+    if (step > 0 && position.pixels >= position.maxScrollExtent - 1) {
+      return KeyEventResult.ignored;
+    }
     _scroll.animateTo(
       (position.pixels + step).clamp(0, position.maxScrollExtent),
       duration: const Duration(milliseconds: 150),
@@ -2685,6 +2836,15 @@ class _FullTextDialogState extends State<_FullTextDialog> {
         ),
       ),
     ),
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('关闭')),
+        ),
+      ),
+    ],
   );
 }
 
@@ -2735,7 +2895,8 @@ class _ModuleDialog extends StatelessWidget {
 }
 
 class _AddressDialog extends StatefulWidget {
-  const _AddressDialog();
+  const _AddressDialog({required this.store});
+  final LocalStore store;
 
   @override
   State<_AddressDialog> createState() => _AddressDialogState();
@@ -2743,6 +2904,7 @@ class _AddressDialog extends StatefulWidget {
 
 class _AddressDialogState extends State<_AddressDialog> {
   final _controller = TextEditingController();
+  String? _error;
 
   @override
   void dispose() {
@@ -2750,7 +2912,18 @@ class _AddressDialogState extends State<_AddressDialog> {
     super.dispose();
   }
 
-  void _submit() => Navigator.pop(context, _controller.text.trim());
+  void _submit() {
+    final address = _controller.text.trim();
+    // TV 空/无效地址不关弹窗：写明后果、保留已输入可改，
+    // 不让用户对着消失的弹窗猜装没装上。手机口径不变。
+    if (AppScope.of(context).television &&
+        !address.startsWith('http://') &&
+        !address.startsWith('https://')) {
+      setState(() => _error = tr('地址无效，未安装：已装模块不受影响，已输入保留，可改后再下一步'));
+      return;
+    }
+    Navigator.pop(context, address);
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -2759,10 +2932,32 @@ class _AddressDialogState extends State<_AddressDialog> {
       controller: _controller,
       autofocus: true,
       url: true,
-      decoration: const InputDecoration(hintText: 'https://…/module.zip'),
+      decoration: InputDecoration(
+        hintText: 'https://…/module.zip',
+        errorText: _error,
+        errorMaxLines: 2,
+      ),
+      onChanged: (_) {
+        if (_error != null) setState(() => _error = null);
+      },
       onSubmitted: (_) => _submit(),
     ),
     actions: [
+      if (AppScope.of(context).television)
+        ScanInputButton(
+          store: widget.store,
+          filled: true,
+          title: tr('发送模块地址到糖果'),
+          hint: tr('粘贴模块 zip 或配置地址，点发送后填入电视，再点下一步安装。仅安装信任的模块。'),
+          placeholder: 'https://…/module.zip',
+          validate: isValidConfigPushUrl,
+          invalidMessage: tr('地址不对，填 http 或 https 开头的地址'),
+          onSubmit: (text) async {
+            _controller.text = text;
+            if (mounted) setState(() => _error = null);
+            return tr('已填入电视，请点下一步安装');
+          },
+        ),
       FocusRing(
         radius: 20,
         child: TextButton(
@@ -3067,34 +3262,31 @@ class _CompareDialogState extends State<_CompareDialog> {
         ),
       ),
       actions: [
-        FocusRing(
-          radius: 20,
-          child: TextButton(
-            autofocus: downloadCount > 0,
-            onPressed: downloadCount == 0
-                ? null
-                : () => Navigator.pop(
-                    context,
-                    _CompareSelection(download: _downloadEntries),
-                  ),
-            child: Text(tr('下载选中（{0}）', [downloadCount])),
+        // 计数归零拦动作保焦，不禁用正聚焦钮掉 scope。
+        BusyButton(
+          filled: false,
+          busy: downloadCount == 0,
+          autofocus: downloadCount > 0,
+          onPressed: () => Navigator.pop(
+            context,
+            _CompareSelection(download: _downloadEntries),
           ),
+          child: Text(tr('下载选中（{0}）', [downloadCount])),
         ),
-        FocusRing(
-          radius: 20,
-          child: FilledButton(
-            onPressed: installCount == 0
-                ? null
-                : () => Navigator.pop(
-                    context,
-                    _CompareSelection(install: _installEntries),
-                  ),
-            child: Text(tr('安装选中（{0}）', [installCount])),
+        BusyButton(
+          busy: installCount == 0,
+          onPressed: () => Navigator.pop(
+            context,
+            _CompareSelection(install: _installEntries),
           ),
+          child: Text(tr('安装选中（{0}）', [installCount])),
         ),
         FocusRing(
           radius: 20,
           child: TextButton(
+            // 两计数都为零时下载钮不 autofocus，首焦给关闭，
+            // 不让弹窗打开焦点悬空（296 P2 弹窗首焦）。
+            autofocus: downloadCount == 0,
             onPressed: () => Navigator.pop(context),
             child: Text(tr('关闭')),
           ),

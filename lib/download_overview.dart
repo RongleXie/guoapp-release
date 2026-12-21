@@ -121,11 +121,17 @@ class DownloadOverview extends ChangeNotifier {
     _replace(const []);
   }
 
+  // 签名必须含 archived/source/category/remark（302 P0）：
+  // 后端保留/取消保留只翻 archived 不 bump revision，签名
+  // 不含它新列表被丢弃，点保留报成功但页签/计数不更新。
   static String _signature(List<DownloadJob> jobs) => [
     for (final job in jobs)
       '${job.id}|${job.state}|${job.progress}|${job.bytes}|${job.total}|'
           '${job.actualQuality}|${job.error}|${job.drama.title}|'
-          '${job.revision}|${job.danmakuCached}|${job.danmakuCount}',
+          '${job.revision}|${job.danmakuCached}|${job.danmakuCount}|'
+          '${job.archived}|${job.drama.source}|${job.drama.category}|'
+          '${job.drama.remark}|${job.episode.number}|${job.quality}|'
+          '${job.created}|${job.durationMs}',
   ].join('\n');
 
   void _replace(List<DownloadJob> jobs) {

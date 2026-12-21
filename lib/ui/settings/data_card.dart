@@ -136,7 +136,11 @@ class _DataCardState extends State<DataCard> {
       builder: (context) => AlertDialog(
         title: Text(tr('删除全部数据？')),
         content: Text(
-          tr('将删除所有用户、追剧、观看记录、设置、已安装模块、缓存和已下载的视频，无法恢复。已导出到相册的视频保留。完成后应用会退出。'),
+          tr(
+            desktopPlatform
+                ? '将删除所有用户、追剧、观看记录、设置、已安装模块、缓存和已下载的视频，无法恢复。已导出到下载文件夹的视频保留。完成后应用会退出。'
+                : '将删除所有用户、追剧、观看记录、设置、已安装模块、缓存和已下载的视频，无法恢复。已导出到相册的视频保留。完成后应用会退出。',
+          ),
         ),
         actions: [
           FocusRing(
@@ -180,12 +184,16 @@ class _DataCardState extends State<DataCard> {
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          content: Row(
-            spacing: 20,
-            children: [
-              CircularProgressIndicator(),
-              Expanded(child: Text(tr('正在删除，请保持应用运行…'))),
-            ],
+          // 进度弹窗首焦停内容区，不掉 scope（296 P2）。
+          content: Focus(
+            autofocus: true,
+            child: Row(
+              spacing: 20,
+              children: [
+                CircularProgressIndicator(),
+                Expanded(child: Text(tr('正在删除，请保持应用运行…'))),
+              ],
+            ),
           ),
         ),
       ),
@@ -244,7 +252,7 @@ class _DataCardState extends State<DataCard> {
             if (bytes != null) tr('已用 {0}', [storageSize(bytes)]),
             tr('海报、目录和榜单会重新加载'),
           ].join(' · '),
-          enabled: !_clearing,
+          busy: _clearing,
           onTap: _clearCache,
         ),
         SettingsTile(

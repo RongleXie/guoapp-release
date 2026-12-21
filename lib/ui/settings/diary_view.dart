@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../app_language.dart';
 import '../../diagnostics_report.dart';
 import '../../diary_service.dart';
+import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import '../v3/v3_tokens.dart';
 import '../widgets/group_card.dart';
@@ -47,6 +48,11 @@ class _DiaryViewState extends State<DiaryView> {
     }
     final position = _scroll.position;
     if (step < 0 && position.pixels <= 0) return KeyEventResult.ignored;
+    // 滚到底再按下交回外层移焦，不吞键困死（296 P2
+    // 日志滚不到底：此前到底仍 handled，焦点出不去）。
+    if (step > 0 && position.pixels >= position.maxScrollExtent - 1) {
+      return KeyEventResult.ignored;
+    }
     _scroll.animateTo(
       (position.pixels + step).clamp(0, position.maxScrollExtent),
       duration: const Duration(milliseconds: 150),
@@ -70,6 +76,8 @@ class _DiaryViewState extends State<DiaryView> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final form = AppScope.formFactorOf(context);
+    final remote = form == FormFactor.television || form == FormFactor.pad;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -111,6 +119,7 @@ class _DiaryViewState extends State<DiaryView> {
               return Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 child: Focus(
+                  debugLabel: 'diary-log',
                   onFocusChange: (focused) =>
                       setState(() => _focused = focused),
                   onKeyEvent: (_, event) => _onKey(event),
@@ -125,21 +134,28 @@ class _DiaryViewState extends State<DiaryView> {
                           : BorderSide.none,
                     ),
                     clipBehavior: Clip.antiAlias,
-                    child: SelectionArea(
-                      child: ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.all(12),
-                        itemCount: entries.length,
-                        itemBuilder: (context, index) => Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
-                          child: Text(
-                            entries[index],
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                              color: _failure.hasMatch(entries[index])
-                                  ? colors.error
-                                  : colors.onSurfaceVariant,
+                    // 遥控形态排除选字区焦点：SelectionArea 自带
+                    // SelectableRegion 节点与 diary-log 同 rect，
+                    // 方向键会落到它身上并被选字逻辑吃掉，日志
+                    // 滚不了也出不去。手机/PC 保留划选复制。
+                    child: ExcludeFocus(
+                      excluding: remote,
+                      child: SelectionArea(
+                        child: ListView.builder(
+                          controller: _scroll,
+                          padding: const EdgeInsets.all(12),
+                          itemCount: entries.length,
+                          itemBuilder: (context, index) => Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              entries[index],
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                                color: _failure.hasMatch(entries[index])
+                                    ? colors.error
+                                    : colors.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ),

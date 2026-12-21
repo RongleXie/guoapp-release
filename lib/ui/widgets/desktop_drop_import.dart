@@ -1,0 +1,368 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../../app_language.dart';
+import '../../core_bridge.dart';
+import '../../local_resources.dart';
+import '../../local_store.dart';
+import '../app_scope.dart';
+import '../mine/vod_config_loader.dart';
+
+/// PC 拖放导入（A 方案）：配置 .json / Python 爬虫 .py /
+/// JS 爬虫 .js 拖入窗口即导入，复用已有导入口径——配置走
+/// [loadVodConfigUrl]（与影视配置页手输本地路径同口径，
+/// 失败保留当前接口），爬虫走 [writeLocalResourceFile] 落
+/// Candy/py|js 后刷新本地资源并自动载入（与「添加爬虫」
+/// 同口径）。仅桌面 window 形态生效，手机/平板/电视不挂。
+///
+/// 原生拖放事件需 desktop_drop 插件（pubspec 当前无此依赖，
+/// 本文件不引入）：壳层加依赖后用 DropTarget 把
+/// onDragEntered/onDragExited/onDragDone 转给
+/// [DesktopDropImportController]，高亮遮罩与导入反馈由
+/// [DesktopDropImport] 自带，壳层只包一层不写业务。
+
+enum DropImportKind { config, python, javascript, unsupported }
+
+/// 按扩展名分类拖入文件（大小写不敏感，路径分隔符两种都认）。
+DropImportKind classifyDropFile(String path) {
+  final name = path.split(RegExp(r'[/\\]')).last.trim().toLowerCase();
+  if (name.startsWith('.')) return DropImportKind.unsupported;
+  if (name.endsWith('.json')) return DropImportKind.config;
+  if (name.endsWith('.py')) return DropImportKind.python;
+  if (name.endsWith('.js')) return DropImportKind.javascript;
+  return DropImportKind.unsupported;
+}
+
+String dropFileName(String path) => path.split(RegExp(r'[/\\]')).last;
+
+/// 一次拖放的解析结果：配置/爬虫/不支持三堆，顺序保留。
+typedef DropImportPlan = ({
+  List<String> configs,
+  List<String> scripts,
+  List<String> unsupported,
+});
+
+DropImportPlan planDropImport(List<String> paths) {
+  final configs = <String>[];
+  final scripts = <String>[];
+  final unsupported = <String>[];
+  for (final path in paths) {
+    switch (classifyDropFile(path)) {
+      case DropImportKind.config:
+        configs.add(path);
+      case DropImportKind.python || DropImportKind.javascript:
+        scripts.add(path);
+      case DropImportKind.unsupported:
+        unsupported.add(path);
+    }
+  }
+  return (configs: configs, scripts: scripts, unsupported: unsupported);
+}
+
+/// 爬虫单文件上限：防误拖大文件把本地资源目录塞爆。
+const dropScriptMaxBytes = 16 * 1024 * 1024;
+
+/// 执行一次拖放导入，返回可直接显示的结果文案（成功计数 +
+/// 失败逐项原因 + 跳过说明）。[confirmOverwrite] 收到同名
+/// 已存在的爬虫文件名，返回是否覆盖；不传默认不覆盖跳过。
+Future<String> importDroppedFiles({
+  required AppRepository repository,
+  required LocalStore store,
+  required List<String> paths,
+  Future<bool> Function(List<String> names)? confirmOverwrite,
+}) async {
+  if (!store.profile.admin || store.locked) {
+    return tr('当前用户没有导入权限，未导入任何文件');
+  }
+  final plan = planDropImport(paths);
+  final notes = <String>[];
+  final failures = <String>[];
+  if (plan.unsupported.isNotEmpty) {
+    notes.add(
+      tr('已跳过 {0} 个不支持的文件（只认 .json 配置、.py/.js 爬虫）：{1}', [
+        plan.unsupported.length,
+        plan.unsupported.take(3).map(dropFileName).join(tr('、')),
+      ]),
+    );
+  }
+
+  var scriptsAdded = 0;
+  if (plan.scripts.isNotEmpty) {
+    final rootPath = await localResourceRootPath();
+    final existing = <String>[
+      for (final path in plan.scripts)
+        if (File(
+          '$rootPath/${classifyDropFile(path) == DropImportKind.python ? 'py' : 'js'}/${dropFileName(path)}',
+        ).existsSync())
+          dropFileName(path),
+    ];
+    var overwrite = false;
+    if (existing.isNotEmpty) {
+      overwrite = await confirmOverwrite?.call(existing) ?? false;
+      if (!overwrite) {
+        notes.add(tr('同名爬虫未覆盖，已跳过：{0}', [existing.join(tr('、'))]));
+      }
+    }
+    for (final path in plan.scripts) {
+      final name = dropFileName(path);
+      if (!overwrite && existing.contains(name)) continue;
+      try {
+        final file = File(path);
+        final size = await file.length();
+        if (size > dropScriptMaxBytes) {
+          failures.add('$name：${tr('文件过大，已跳过')}');
+          continue;
+        }
+        await writeLocalResourceFile(
+          rootPath: rootPath,
+          isPython: classifyDropFile(path) == DropImportKind.python,
+          fileName: name,
+          bytes: await file.readAsBytes(),
+        );
+        scriptsAdded++;
+      } catch (failure) {
+        failures.add('$name：$failure');
+      }
+    }
+    if (scriptsAdded > 0) {
+      notes.add(tr('已导入 {0} 个爬虫文件到 {1}', [scriptsAdded, rootPath]));
+      // 无配置同拖时自动载入本地资源（新爬虫立即成为站点，
+      // 与添加爬虫同口径）；有配置时以配置为准不抢切换，
+      // 爬虫已落盘，下次载入本地资源即生效。
+      if (plan.configs.isEmpty) {
+        try {
+          final scan = await refreshLocalResources();
+          if (scan.sites.isEmpty) {
+            failures.add(tr('本地资源刷新后没有可用站点，当前接口未切换'));
+          } else {
+            notes.add(
+              await loadVodConfigUrl(repository, store, scan.configUrl),
+            );
+          }
+        } catch (failure) {
+          failures.add(tr('爬虫已保存，但载入本地资源失败：{0}', [failure]));
+        }
+      }
+    }
+  }
+
+  if (plan.configs.isNotEmpty) {
+    // 单配置模型：一次只载入一个，拖多个取最后一个并明说，
+    // 不逐个载入互相覆盖让用户猜最后生效的是哪个。
+    if (plan.configs.length > 1) {
+      notes.add(
+        tr('拖入 {0} 个配置，只载入最后一个：{1}', [
+          plan.configs.length,
+          dropFileName(plan.configs.last),
+        ]),
+      );
+    }
+    final config = plan.configs.last;
+    try {
+      if (!await File(config).exists()) {
+        failures.add('${dropFileName(config)}：${tr('文件不存在或已被移动')}');
+      } else {
+        notes.add(await loadVodConfigUrl(repository, store, config));
+      }
+    } catch (failure) {
+      failures.add(
+        tr('配置 {0} 导入失败，已保留当前接口：{1}', [dropFileName(config), failure]),
+      );
+    }
+  }
+
+  if (failures.isNotEmpty) {
+    notes.add(
+      tr('{0} 个失败：{1}', [failures.length, failures.take(3).join(tr('；'))]),
+    );
+  }
+  if (notes.isEmpty) return tr('没有可导入的文件（只认 .json 配置、.py/.js 爬虫）');
+  return notes.join(tr('，'));
+}
+
+/// 壳层与拖放组件之间的桥：原生 DropTarget 事件转进来，
+/// 组件负责高亮遮罩、覆盖确认弹窗与结果反馈。
+class DesktopDropImportController extends ChangeNotifier {
+  bool _dragging = false;
+  bool get dragging => _dragging;
+
+  Future<String> Function(List<String> paths)? _handler;
+
+  void setDragging(bool value) {
+    if (_dragging == value) return;
+    _dragging = value;
+    notifyListeners();
+  }
+
+  /// 松手落文件：返回结果文案（组件同时弹 SnackBar）。
+  /// 未挂载组件（非桌面 window）时返回空串不动作。
+  Future<String> drop(List<String> paths) async {
+    setDragging(false);
+    final handler = _handler;
+    if (handler == null) return '';
+    return handler(paths);
+  }
+
+  void _attach(Future<String> Function(List<String> paths) handler) =>
+      _handler = handler;
+
+  void _detach(Future<String> Function(List<String> paths) handler) {
+    if (_handler == handler) _handler = null;
+  }
+}
+
+/// 拖放导入宿主：包在壳层内容外，拖入时全窗高亮提示，
+/// 落文件后导入并反馈。非桌面 window 形态直通 child
+/// （不挂遮罩、不接事件），手机/平板/电视零影响。
+class DesktopDropImport extends StatefulWidget {
+  const DesktopDropImport({
+    super.key,
+    required this.store,
+    required this.controller,
+    required this.child,
+  });
+  final LocalStore store;
+  final DesktopDropImportController controller;
+  final Widget child;
+
+  @override
+  State<DesktopDropImport> createState() => _DesktopDropImportState();
+}
+
+class _DesktopDropImportState extends State<DesktopDropImport> {
+  bool _busy = false;
+
+  bool get _enabled =>
+      desktopPlatform && AppScope.formFactorOf(context) == FormFactor.window;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller._attach(_handleDrop);
+  }
+
+  @override
+  void didUpdateWidget(DesktopDropImport oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller._detach(_handleDrop);
+      widget.controller._attach(_handleDrop);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller._detach(_handleDrop);
+    super.dispose();
+  }
+
+  Future<String> _handleDrop(List<String> paths) async {
+    if (!_enabled || paths.isEmpty) return '';
+    if (_busy) {
+      final message = tr('正在导入，请稍候再拖入');
+      _show(message);
+      return message;
+    }
+    setState(() => _busy = true);
+    try {
+      final message = await importDroppedFiles(
+        repository: AppScope.of(context).repository,
+        store: widget.store,
+        paths: paths,
+        confirmOverwrite: _confirmOverwrite,
+      );
+      if (mounted) _show(message);
+      return message;
+    } catch (failure) {
+      final message = tr('导入失败：{0}', [failure]);
+      if (mounted) _show(message);
+      return message;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<bool> _confirmOverwrite(List<String> names) async {
+    if (!mounted) return false;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(tr('覆盖已有爬虫？')),
+        content: Text(tr('{0} 已存在，继续会覆盖原文件。', [names.join(tr('、'))])),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(tr('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(tr('覆盖')),
+          ),
+        ],
+      ),
+    );
+    return accepted ?? false;
+  }
+
+  void _show(String message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 6)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_enabled) return widget.child;
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, child) {
+        final active = widget.controller.dragging || _busy;
+        final colors = Theme.of(context).colorScheme;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            child!,
+            if (active)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: .12),
+                      border: Border.all(color: colors.primary, width: 3),
+                    ),
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.surface.withValues(alpha: .92),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 28,
+                            vertical: 20,
+                          ),
+                          child: Text(
+                            _busy
+                                ? tr('正在导入…')
+                                : tr('松开导入配置 / 爬虫文件（.json / .py / .js）'),
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+      child: widget.child,
+    );
+  }
+}

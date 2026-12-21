@@ -140,4 +140,47 @@ void main() {
     expect(merged.groupName, '接口组名');
     expect(merged.updatedText, '接口口径');
   });
+
+  test('首页热门剧选全部组热播榜，不拿排第一的推荐榜冒充', () {
+    RankingBoard board(
+      String id,
+      String name,
+      String group,
+      String groupName,
+    ) => RankingBoard(
+      id: id,
+      source: 'hongguo',
+      name: name,
+      group: group,
+      groupName: groupName,
+    );
+    // 红果声明顺序：全部·推荐榜在全部·热播榜前，各组同名榜并存，
+    // 末尾还有 legacy 总热播榜——必须选全部·热播榜。
+    final boards = [
+      board('hongguo-rank:all:ranklist_hot_sc', '推荐榜', 'all', '全部'),
+      board('hongguo-rank:all:ranklist_hot_play_sc', '热播榜', 'all', '全部'),
+      board('hongguo-rank:human:human_hot_sc', '推荐榜', 'human', '真人剧'),
+      board('hongguo-rank:human:human_hot_play', '热播榜', 'human', '真人剧'),
+      board('hongguo-hot', '总热播榜', 'legacy', '热播'),
+    ];
+    expect(
+      homeHotRankingBoard(boards)?.id,
+      'hongguo-rank:all:ranklist_hot_play_sc',
+    );
+    // 无全部组时选第一个热播榜；只有 legacy 时选总热播榜。
+    expect(
+      homeHotRankingBoard(boards.sublist(2))?.id,
+      'hongguo-rank:human:human_hot_play',
+    );
+    expect(homeHotRankingBoard([boards.last])?.id, 'hongguo-hot');
+    // 没有热播/热门榜（只有推荐/热搜）返回 null，不冒充。
+    expect(
+      homeHotRankingBoard([
+        board('a', '推荐榜', 'all', '全部'),
+        board('b', '热搜榜', 'all', '全部'),
+      ]),
+      isNull,
+    );
+    expect(homeHotRankingBoard(const []), isNull);
+  });
 }

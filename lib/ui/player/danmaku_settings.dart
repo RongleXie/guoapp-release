@@ -4,6 +4,7 @@ import '../../app_language.dart';
 import '../../catalog_sort.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/slider_tile.dart';
@@ -41,23 +42,62 @@ class DanmakuSettingsList extends StatelessWidget {
     }
   }
 
+  // 调用形态：TV 播放页 AlertDialog 内容（宿主「关闭」钮已
+  // autofocus 落点）/ 非 TV 播放页右侧抽屉（showGeneralDialog，
+  // 宿主只有标题栏 ×、无落点）。两者都是独立路由，不在
+  // ExplicitFocusScope 内。只包这一层面板列表：遥控方向键
+  // 在本面板子树内逐格走、先滚再找，不串播放页底下控件；
+  // 内嵌的 DanmakuSettings（设置页详情/播放设置展开区）不包，
+  // 它已在宿主的 remotePageKey 范围内，再包会把上/下出口
+  // 困死在弹幕段内。滑杆上下逃逸在 SliderTile 的
+  // HardwareKeyboard 层先拦截（focusInDirection），不经这里，
+  // 左右调值由 Slider 自己 handled，也不到这里。
+  // pageContext 用 builder context，是面板全部焦点节点的祖先。
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([session, session.danmaku]),
-    builder: (context, _) => ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      children: [
-        _focusRing(
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(tr('显示弹幕')),
-            value: session.danmakuEnabled,
-            onChanged: (_) => _toggle(),
-          ),
+    builder: (context, _) {
+      final form = AppScope.formFactorOf(context);
+      final remote = form == FormFactor.television || form == FormFactor.pad;
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) => remote
+            ? remotePageKey(
+                context,
+                event,
+                // 上边缘交宿主：抽屉标题栏 × 在面板外，靠全局
+                // 最近邻（路由内过滤）上去，不困死在面板里；
+                // TV 弹窗上方无可达项则停住，关闭靠返回键/
+                // 宿主「关闭」钮（进面板前落点就在那）。
+                onUpEdge: () =>
+                    (intendedFocusNode() ?? FocusManager.instance.primaryFocus)
+                        ?.focusInDirection(TraversalDirection.up),
+              )
+            : KeyEventResult.ignored,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
+            _focusRing(
+              SwitchListTile(
+                // 遥控形态打开落首行，不落「关闭」钮；
+                // 手机/PC 不动。
+                autofocus: remote,
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr('显示弹幕')),
+                value: session.danmakuEnabled,
+                onChanged: (_) => _toggle(),
+              ),
+            ),
+            DanmakuSettings(
+              session: session,
+              onFailure: onFailure,
+              dense: true,
+            ),
+          ],
         ),
-        DanmakuSettings(session: session, onFailure: onFailure, dense: true),
-      ],
-    ),
+      );
+    },
   );
 }
 
@@ -261,27 +301,34 @@ class DanmakuSettings extends StatelessWidget {
         _scaleTile(),
         Padding(
           padding: const EdgeInsets.fromLTRB(0, 4, 0, 8),
-          child: Wrap(
-            spacing: 9,
-            runSpacing: 9,
-            children: [
-              for (final (index, color) in danmakuColors.indexed)
-                _focusRing(
-                  ChoiceChip(
-                    avatar: CircleAvatar(backgroundColor: Color(color)),
-                    label: Text(_colorLabels[index]),
+          // 上/下进组落当前颜色 chip，不落几何最近的首个
+          // chip（FocusEntryGroup）；播放页 dense 形态同规则。
+          child: FocusEntryGroup(
+            child: Wrap(
+              spacing: 9,
+              runSpacing: 9,
+              children: [
+                for (final (index, color) in danmakuColors.indexed)
+                  Semantics(
                     selected: preferences.danmakuColor == color,
-                    showCheckmark: false,
-                    shape: const StadiumBorder(),
-                    onSelected: (_) => _apply(
-                      () =>
-                          session?.setDanmakuColor(color) ??
-                          _asyncSave(color: color),
+                    child: _focusRing(
+                      ChoiceChip(
+                        avatar: CircleAvatar(backgroundColor: Color(color)),
+                        label: Text(_colorLabels[index]),
+                        selected: preferences.danmakuColor == color,
+                        showCheckmark: false,
+                        shape: const StadiumBorder(),
+                        onSelected: (_) => _apply(
+                          () =>
+                              session?.setDanmakuColor(color) ??
+                              _asyncSave(color: color),
+                        ),
+                      ),
+                      radius: 999,
                     ),
                   ),
-                  radius: 999,
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         _opacityTile(),
@@ -308,51 +355,63 @@ class DanmakuSettings extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(0, 8, 0, 8),
-          child: Wrap(
-            spacing: 9,
-            runSpacing: 9,
-            children: [
-              for (final merge in DanmakuMerge.values)
-                _focusRing(
-                  ChoiceChip(
-                    label: Text(merge.label),
+          // 上/下进组落当前合并 chip，见颜色组。
+          child: FocusEntryGroup(
+            child: Wrap(
+              spacing: 9,
+              runSpacing: 9,
+              children: [
+                for (final merge in DanmakuMerge.values)
+                  Semantics(
                     selected: preferences.danmakuMerge == merge,
-                    showCheckmark: false,
-                    shape: const StadiumBorder(),
-                    onSelected: (_) => _apply(
-                      () =>
-                          session?.setDanmakuMerge(merge) ??
-                          _asyncSave(merge: merge),
+                    child: _focusRing(
+                      ChoiceChip(
+                        label: Text(merge.label),
+                        selected: preferences.danmakuMerge == merge,
+                        showCheckmark: false,
+                        shape: const StadiumBorder(),
+                        onSelected: (_) => _apply(
+                          () =>
+                              session?.setDanmakuMerge(merge) ??
+                              _asyncSave(merge: merge),
+                        ),
+                      ),
+                      radius: 999,
                     ),
                   ),
-                  radius: 999,
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         _section(context, tr('显示区域')),
         Padding(
           padding: const EdgeInsets.fromLTRB(0, 4, 0, 8),
-          child: Wrap(
-            spacing: 9,
-            runSpacing: 9,
-            children: [
-              for (final coverage in DanmakuCoverage.values)
-                _focusRing(
-                  ChoiceChip(
-                    label: Text(coverage.label),
+          // 上/下进组落当前显示区域 chip，见颜色组。
+          child: FocusEntryGroup(
+            child: Wrap(
+              spacing: 9,
+              runSpacing: 9,
+              children: [
+                for (final coverage in DanmakuCoverage.values)
+                  Semantics(
                     selected: preferences.danmakuCoverage == coverage,
-                    showCheckmark: false,
-                    shape: const StadiumBorder(),
-                    onSelected: (_) => _apply(
-                      () =>
-                          session?.setDanmakuCoverage(coverage) ??
-                          _asyncSave(coverage: coverage),
+                    child: _focusRing(
+                      ChoiceChip(
+                        label: Text(coverage.label),
+                        selected: preferences.danmakuCoverage == coverage,
+                        showCheckmark: false,
+                        shape: const StadiumBorder(),
+                        onSelected: (_) => _apply(
+                          () =>
+                              session?.setDanmakuCoverage(coverage) ??
+                              _asyncSave(coverage: coverage),
+                        ),
+                      ),
+                      radius: 999,
                     ),
                   ),
-                  radius: 999,
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ],
@@ -380,15 +439,62 @@ class _WordsDialog extends StatefulWidget {
 
 class _WordsDialogState extends State<_WordsDialog> {
   late final _controller = TextEditingController();
-  late List<String> _words = [...widget.initial];
+  // 词表按规范化口径去重：行以词为稳定 key，重复词会撞 key。
+  late List<String> _words = normalizeDanmakuWords(widget.initial);
   String? _error;
   final _wordsScrollController = ScrollController();
+  final _inputFocus = FocusNode(debugLabel: 'danmaku-words-input');
+  // 每词一行一个焦点节点：删词后焦点落相邻存活词行本身，
+  // 不是其删除钮，连按确认不会误删下一个。
+  final _rowFocus = <String, FocusNode>{};
+
+  FocusNode _rowNode(String word) => _rowFocus.putIfAbsent(
+    word,
+    () => FocusNode(debugLabel: 'danmaku-word-row'),
+  );
 
   @override
   void dispose() {
     _controller.dispose();
     _wordsScrollController.dispose();
+    _inputFocus.dispose();
+    for (final node in _rowFocus.values) {
+      node.dispose();
+    }
     super.dispose();
+  }
+
+  void _delete(String word) {
+    final index = _words.indexOf(word);
+    if (index < 0) return;
+    setState(() => _words = [..._words]..removeAt(index));
+    final removedNode = _rowFocus.remove(word);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      removedNode?.dispose();
+      if (!mounted) return;
+      // 只在焦点悬空（正聚焦的删除钮随行卸载掉回 scope）时
+      // 还焦：触摸删词而焦点在别处时不抢焦。落点是相邻存活
+      // 词行本身（同位置的下一词，删末尾落上一词），删空
+      // 落输入框可继续添加。
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null && primary is! FocusScopeNode) return;
+      if (_words.isEmpty) {
+        _inputFocus.requestFocus();
+        return;
+      }
+      final target = _rowNode(
+        _words[index.clamp(0, _words.length - 1).toInt()],
+      );
+      if (focusNodeAttached(target)) {
+        target.requestFocus();
+        final box = target.context?.findRenderObject();
+        if (box is RenderBox && box.hasSize) {
+          box.showOnScreen(rect: (Offset.zero & box.size).inflate(4));
+        }
+      } else {
+        _inputFocus.requestFocus();
+      }
+    });
   }
 
   void _add() {
@@ -432,6 +538,8 @@ class _WordsDialogState extends State<_WordsDialog> {
                   Expanded(
                     child: FormTextField(
                       controller: _controller,
+                      focusNode: _inputFocus,
+                      autofocus: true,
                       maxLength: danmakuWordLength,
                       decoration: InputDecoration(
                         hintText: tr('输入要屏蔽的词'),
@@ -487,37 +595,47 @@ class _WordsDialogState extends State<_WordsDialog> {
                         itemExtent: 48,
                         itemBuilder: (context, index) {
                           final word = _words[index];
-                          return Padding(
-                            padding: const EdgeInsets.only(left: 12, right: 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Tooltip(
-                                    message: word,
-                                    child: Text(
-                                      word,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
+                          // 稳定 key 认词不认位置：无 key 时删词后
+                          // 元素按下标复用，焦点停在下一词的删除
+                          // 钮上，连按确认会误删下一个。
+                          return Focus(
+                            key: ValueKey(word),
+                            focusNode: _rowNode(word),
+                            // 只作删词后落点，不新增遥控/Tab 停靠点，
+                            // 方向键从行出发照常到删除钮/下一行。
+                            skipTraversal: true,
+                            child: _focusRing(
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 12,
+                                  right: 8,
                                 ),
-                                _focusRing(
-                                  IconButton(
-                                    tooltip: tr('删除屏蔽词'),
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 20,
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Tooltip(
+                                        message: word,
+                                        child: Text(
+                                          word,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
                                     ),
-                                    onPressed: () => setState(
-                                      () => _words = [
-                                        for (final entry in _words)
-                                          if (entry != word) entry,
-                                      ],
+                                    _focusRing(
+                                      IconButton(
+                                        tooltip: tr('删除屏蔽词'),
+                                        icon: const Icon(
+                                          Icons.close_rounded,
+                                          size: 20,
+                                        ),
+                                        onPressed: () => _delete(word),
+                                      ),
+                                      radius: 999,
                                     ),
-                                  ),
-                                  radius: 999,
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           );
                         },

@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app_build.dart';
@@ -33,14 +34,21 @@ import 'theme/motion.dart';
 import 'theme/system_color.dart';
 import 'v3/v3_tokens.dart';
 import 'users/unlock_page.dart';
+import 'widgets/desktop_drop_import.dart';
 import 'widgets/focus_ring.dart';
 
-/// 纯遥控确认键：DPAD_CENTER 映射为 select，手柄 A 为
-/// gameButtonA。键盘/触摸设备产生不了这两个键，任何安卓
-/// 设备上出现都证明是遥控环境。
+/// 纯遥控键：DPAD_CENTER 映射为 select，手柄 A 为
+/// gameButtonA，遥控菜单键为 contextMenu。触摸设备产生
+/// 不了这三个键，任何安卓设备上出现都证明是遥控环境——
+/// 含模拟器里装手机包测 TV：模拟器有虚拟触摸屏，此前
+/// 菜单键不在自救键里、方向/回车被触摸判据挡住，播放页
+/// 一直停在平板形态，菜单键无效、底栏控件选不中
+/// （Jordan 2026-12-19 雷电模拟器实测）。
 @visibleForTesting
 bool remoteConfirmKey(LogicalKeyboardKey key) =>
-    key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.gameButtonA;
+    key == LogicalKeyboardKey.select ||
+    key == LogicalKeyboardKey.gameButtonA ||
+    key == LogicalKeyboardKey.contextMenu;
 
 final _arrowKeys = {
   LogicalKeyboardKey.arrowUp,
@@ -54,7 +62,12 @@ final _arrowKeys = {
 /// 含 enter/numpadEnter，自救漏掉它们，这类盒子误判平板后
 /// 按 OK 永远切不回电视形态。但回车也是键盘键，必须加
 /// 环境门槛（见 [remoteRescueKey]），不能无条件算遥控。
-final _enterKeys = {LogicalKeyboardKey.enter, LogicalKeyboardKey.numpadEnter};
+final _enterKeys = {
+  LogicalKeyboardKey.enter,
+  LogicalKeyboardKey.numpadEnter,
+  // 空格型 OK 盒子同回车门槛自救。
+  LogicalKeyboardKey.space,
+};
 
 /// 无触摸横屏大屏 = 盒子/投影的形态特征：手机/平板都有
 /// 触摸屏，外接键盘按回车/方向键不会满足。尺寸门槛取
@@ -70,20 +83,25 @@ bool _remoteEnvironment({
     logicalSize.height >= 360;
 
 /// 是否该键证明当前是遥控环境、需要从误判形态切回电视形态：
-/// 纯遥控确认键在任何安卓设备上都算；回车/方向键只在
+/// 纯遥控键在任何安卓设备上都算；回车/方向键只在
 /// 无触摸横屏大屏（盒子）上算，且文本框聚焦时不算——
 /// 正在打字按回车是提交、按方向键是移光标，不能把
-/// 输入中的人切去电视形态。
+/// 输入中的人切去电视形态。模拟器例外：它有虚拟触摸屏，
+/// 但横屏下按方向/回车/空格就是在用键盘模拟遥控测 TV
+/// （Jordan 定版双环境验收），同样切电视形态；竖屏模拟器
+/// 测手机版不切。
 @visibleForTesting
 bool remoteRescueKey(
   LogicalKeyboardKey key, {
   required bool touchscreen,
   required Size logicalSize,
   bool textFieldFocused = false,
+  bool emulator = false,
 }) {
   if (remoteConfirmKey(key)) return true;
   if (textFieldFocused) return false;
   if (!_arrowKeys.contains(key) && !_enterKeys.contains(key)) return false;
+  if (emulator) return logicalSize.width > logicalSize.height;
   return _remoteEnvironment(touchscreen: touchscreen, logicalSize: logicalSize);
 }
 
@@ -114,9 +132,14 @@ bool shouldBlockFocusKey({
   required bool textFieldFocused,
   required bool keyboardControls,
   Size logicalSize = Size.zero,
-  bool touchscreen = true,
+  // 与 DuanjuApp/AppDevice 同口径：默认 false = 未知，不默认
+  // 有触摸，否则调用方漏传时无触摸横屏大屏（盒子误判手机
+  // 形态）的遥控键会被当真手机吞掉。
+  bool touchscreen = false,
+  // PC A 方案：方向键走 TV 段表、Tab 遍历，不吞。
+  bool pcTvLayout = false,
 }) {
-  if (television) return false;
+  if (television || pcTvLayout) return false;
   if (key == LogicalKeyboardKey.tab) return true;
   if (!_focusKeys.contains(key)) return false;
   if (textFieldFocused || keyboardControls) return false;
@@ -130,6 +153,16 @@ bool shouldBlockFocusKey({
       formFactor == FormFactor.pad ||
       (formFactor == null && logicalSize.shortestSide >= 600);
   if (!desktop && pad) return false;
+  // 大屏横屏（侧栏已显示的模拟器/盒子，逻辑尺寸如 960×540、
+  // 最短边不足 600 被自动形态漏判）方向键也不能吞：吞了
+  // 焦点纹丝不动、焦点环还不显形，用户体感就是遥控失灵
+  // （Jordan 2026-12-18 实机反馈上下左右都动不了）。
+  if (!desktop &&
+      logicalSize.width >= 840 &&
+      logicalSize.height >= 480 &&
+      logicalSize.width > logicalSize.height) {
+    return false;
+  }
   return true;
 }
 
@@ -144,6 +177,7 @@ class DuanjuApp extends StatefulWidget {
     // 与 AppDevice 同口径：默认 false = 未知，不默认有触摸，
     // 否则探不到设备信息时遥控自救方向键判据被堵死。
     this.touchscreen = false,
+    this.emulator = false,
     this.version = '',
   });
   final AppRepository repository;
@@ -152,6 +186,10 @@ class DuanjuApp extends StatefulWidget {
   final VoidCallback? onRetry;
   final bool television;
   final bool touchscreen;
+
+  /// 安卓模拟器（雷电等）：有虚拟触摸屏，遥控自救的方向键
+  /// 判据对它放行横屏键盘遥控，见 [remoteRescueKey]。
+  final bool emulator;
   final String version;
 
   @override
@@ -160,9 +198,12 @@ class DuanjuApp extends StatefulWidget {
 
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
-  final _traversalPolicy = NearestTraversalPolicy(
-    requestFocusCallback: revealFocus,
-  );
+  final _dropImport = DesktopDropImportController();
+  // 几何遍历同步落焦（策略内写死 focusSync）：显式段表命中
+  // 的按键由页面 handler handled，未接段表页面走几何当场
+  // 落焦，不再注入延迟两帧、带代际作废的 revealFocus，
+  // 连续按键不互相作废卡键。
+  final _traversalPolicy = NearestTraversalPolicy();
   GlobalKey<AppShellState>? _shell;
   int? _shellEpoch;
   Color? _systemColor;
@@ -175,6 +216,19 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   /// 遥控环境，切回电视形态并持久化，不让他对着鼠标界面发呆。
   var _remoteRescued = false;
   FormFactor? _formFactor;
+
+  /// PC A 方案版式是否生效（与 build 传 AppScope 同口径）。
+  bool get _pcTvLayout {
+    if (!desktopPlatform || (widget.store?.pcLegacyLayout ?? false)) {
+      return false;
+    }
+    if (_formFactor == FormFactor.window) return true;
+    if (_formFactor != null) return false;
+    final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+    return view != null &&
+        view.physicalSize.width / view.devicePixelRatio >= 600;
+  }
+
   (Color, bool, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
   (bool, int)? _coverBlurKey;
@@ -197,6 +251,13 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..addEarlyKeyEventHandler(_scrollPage)
       ..addLateKeyEventHandler(_escape);
     FocusManager.instance.addListener(_rememberFocus);
+    // 遥控自救必须排在播放页的硬件键处理之前：平板/手机
+    // 播放页把方向键当快进/音量、空格当暂停并 claim，
+    // 只挂焦点 early handler 时自救永远轮不到，误判形态
+    // 的盒子/模拟器在播放页按什么都切不回电视形态。
+    // 本 handler 在 App 启动时最先注册，播放页后注册，
+    // 硬件键按注册序分发，自救先行。
+    HardwareKeyboard.instance.addHandler(_rescueRemoteHardwareKey);
     _loadSystemColor();
   }
 
@@ -212,6 +273,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   void dispose() {
     _backgroundPlayback.dispose();
     FocusManager.instance.removeListener(_rememberFocus);
+    HardwareKeyboard.instance.removeHandler(_rescueRemoteHardwareKey);
     FocusManager.instance
       ..removeEarlyKeyEventHandler(_blockKeyboardFocus)
       ..removeEarlyKeyEventHandler(_leaveTextField)
@@ -248,11 +310,24 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     }
   }
 
+  /// 壳层导航钮判定（侧栏 nav-/side-、顶功能区 top-）：
+  /// 自救候选排除它们优先内容首项，内容真空才退壳层钮。
+  static bool _isShellFocusNode(FocusNode node) {
+    final label = node.debugLabel ?? '';
+    return label.startsWith('nav-') ||
+        label.startsWith('side-') ||
+        label.startsWith('top-');
+  }
+
   /// 焦点丢失自救：primaryFocus 只剩 scope（切页/删项/弹窗关闭/
   /// 列表刷新后常见）时，方向/确认键第一下先把焦点落到当前页
-  /// 第一个可见可聚焦控件并吞掉这一下，画面上立刻有落点；
-  /// 不然遥控按多少下都像没反应、找不见焦点。手机触摸形态不
-  /// 介入（方向键先走遥控自救切形态）。
+  /// 内容区第一个可见可聚焦控件（排除侧栏/顶栏壳层钮，
+  /// 内容真空才退壳层钮），画面上立刻有落点；不然遥控按
+  /// 多少下都像没反应、找不见焦点。首键不吞（301 二选一
+  /// 取「返回 false 交段表」）：方向/Tab 落焦后放行本键，
+  /// 由页面段表/几何遍历同键移一格；确认键仍吞，避免
+  /// 落焦同键误激活还没看清的落点。手机触摸形态不介入
+  /// （方向键先走遥控自救切形态）。
   bool _rescueLostFocus(KeyEvent event) {
     if (event is! KeyDownEvent) return false;
     if (!_television && _formFactor == FormFactor.phone) return false;
@@ -266,9 +341,15 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     if (view == null) return false;
     final screen = Offset.zero & (view.physicalSize / view.devicePixelRatio);
     final remembered = _lastRealFocus;
-    final candidates = <FocusNode>[
+    final all = <FocusNode>[
       ?remembered,
       ...FocusManager.instance.rootScope.descendants,
+    ];
+    // 内容候选优先（记忆落点是壳层钮时也排到内容之后），
+    // 壳层钮只作内容真空时的最后落点。
+    final candidates = <FocusNode>[
+      ...all.where((node) => !_isShellFocusNode(node)),
+      ...all.where(_isShellFocusNode),
     ];
     for (final node in candidates) {
       if (!node.canRequestFocus || node.skipTraversal) continue;
@@ -293,12 +374,19 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       if (box.size.isEmpty) continue;
       final rect = box.localToGlobal(Offset.zero) & box.size;
       if (!rect.overlaps(screen)) continue;
-      if (rect.width > screen.width * .9 &&
-          rect.height > screen.height * .9) {
+      if (rect.width > screen.width * .9 && rect.height > screen.height * .9) {
         continue;
       }
       node.requestFocus();
-      return true;
+      // 方向/Tab 首键不吞：返回 false 交页面段表同键移格；
+      // 确认键吞掉防误激活（见上方注释）。
+      final confirm =
+          event.logicalKey == LogicalKeyboardKey.enter ||
+          event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+          event.logicalKey == LogicalKeyboardKey.space ||
+          event.logicalKey == LogicalKeyboardKey.select ||
+          event.logicalKey == LogicalKeyboardKey.gameButtonA;
+      return confirm;
     }
     return false;
   }
@@ -327,9 +415,23 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
               ? Size.zero
               : view.physicalSize / view.devicePixelRatio,
           touchscreen: widget.touchscreen,
+          pcTvLayout: _pcTvLayout,
         )
         ? KeyEventResult.handled
         : KeyEventResult.ignored;
+  }
+
+  /// 硬件键层遥控自救（见 initState 注册处注释）：只在
+  /// 非电视形态、按下时介入，切形态这一下吞掉，下一键起
+  /// 遥控全通；其余键一律放行不影响现有处理。
+  bool _rescueRemoteHardwareKey(KeyEvent event) {
+    if (_television || event is! KeyDownEvent) return false;
+    if (!_rescueRemote(event.logicalKey)) return false;
+    // 硬件键分发会调全部 handler：不 claim 的话后注册的
+    // 平板播放页还会处理同一键（方向键调音量/快进、空格
+    // 暂停、回车翻全屏），与切形态双重动作。
+    PlayerKeyClaim.claim(event);
+    return true;
   }
 
   bool _rescueRemote(LogicalKeyboardKey key) {
@@ -345,6 +447,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       touchscreen: widget.touchscreen,
       logicalSize: size,
       textFieldFocused: focusedTextField() != null,
+      emulator: widget.emulator,
     )) {
       return false;
     }
@@ -365,7 +468,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   }
 
   KeyEventResult _leaveTextField(KeyEvent event) {
-    if (!_television || event is KeyUpEvent) return KeyEventResult.ignored;
+    if ((!_television && !_pcTvLayout) || event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
     final focus = FocusManager.instance.primaryFocus;
     if (focus == null ||
         focusedTextField() == null ||
@@ -759,10 +864,22 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
               ),
       );
     }
-    if (television != _syncedHighlightTelevision) {
-      _syncedHighlightTelevision = television;
+    // 平板遥控形态同样常显焦点环：automatic 下触摸模式环
+    // 不显形，方向键移动了也看不见，像焦点卡死。
+    // auto 形态 formFactor 为 null、按尺寸分 pad：模拟器
+    // auto-pad 时旧判据漏掉，鼠标点过后焦点环全不画。
+    final view = View.of(context);
+    final logicalSize = view.physicalSize / view.devicePixelRatio;
+    // PC 双模白边键盘显鼠标隐（automatic），auto 大窗不误判常显。
+    final remoteHighlight =
+        television ||
+        (!desktopPlatform &&
+            (formFactor == FormFactor.pad ||
+                (formFactor == null && logicalSize.shortestSide >= 600)));
+    if (remoteHighlight != _syncedHighlightTelevision) {
+      _syncedHighlightTelevision = remoteHighlight;
       WidgetsBinding.instance.addPostFrameCallback(
-        (_) => FocusManager.instance.highlightStrategy = television
+        (_) => FocusManager.instance.highlightStrategy = remoteHighlight
             ? FocusHighlightStrategy.alwaysTraditional
             : FocusHighlightStrategy.automatic,
       );
@@ -803,11 +920,32 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                   LogicalKeyboardKey.gameButtonA,
                   includeRepeats: false,
                 ): ActivateIntent(),
+                // ENTER 型遥控长按不连发激活（select 型同口径）。
+                SingleActivator(
+                  LogicalKeyboardKey.enter,
+                  includeRepeats: false,
+                ): ActivateIntent(),
+                SingleActivator(
+                  LogicalKeyboardKey.numpadEnter,
+                  includeRepeats: false,
+                ): ActivateIntent(),
+                SingleActivator(
+                  LogicalKeyboardKey.space,
+                  includeRepeats: false,
+                ): ActivateIntent(),
               },
               child: AppScope(
                 repository: widget.repository,
                 backgroundPlayback: _backgroundPlayback,
                 formFactor: formFactor,
+                // PC A 方案全套照 TV：window 形态默认 TV 同族版式，
+                // 设置里旧形态保险开关可切回（保留一版）。
+                pcTvLayout:
+                    desktopPlatform &&
+                    !(store?.pcLegacyLayout ?? false) &&
+                    (formFactor == FormFactor.window ||
+                        (formFactor == null &&
+                            MediaQuery.sizeOf(context).width >= 600)),
                 deviceTelevision: widget.television,
                 systemColorAvailable: _systemColor != null,
                 version: widget.version,
@@ -829,11 +967,32 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                           _phone = phone;
                           unawaited(AppDevice.setPhoneMode(phone));
                         }
-                        return FocusOutlineMotion(
-                          child: FocusOutlineLayer(
-                            child: FocusTraversalGroup(
-                              policy: _traversalPolicy,
-                              child: child!,
+                        return BusyFocusGuard(
+                          child: FocusOutlineMotion(
+                            child: FocusOutlineLayer(
+                              child: FocusTraversalGroup(
+                                policy: _traversalPolicy,
+                                // PC 拖放导入：配置/py/js 拖入窗口即导入，
+                                // 仅桌面且 store 就绪时挂原生拖放目标。
+                                child: desktopPlatform && store != null
+                                    ? DropTarget(
+                                        onDragEntered: (_) =>
+                                            _dropImport.setDragging(true),
+                                        onDragExited: (_) =>
+                                            _dropImport.setDragging(false),
+                                        onDragDone: (details) =>
+                                            _dropImport.drop([
+                                              for (final file in details.files)
+                                                file.path,
+                                            ]),
+                                        child: DesktopDropImport(
+                                          store: store,
+                                          controller: _dropImport,
+                                          child: child!,
+                                        ),
+                                      )
+                                    : child!,
+                              ),
                             ),
                           ),
                         );
@@ -910,7 +1069,11 @@ class _BootScreen extends StatelessWidget {
                     ),
                     if (onRetry != null) ...[
                       const SizedBox(height: 16),
-                      TextButton(onPressed: onRetry, child: Text(tr('重新打开'))),
+                      TextButton(
+                        autofocus: true,
+                        onPressed: onRetry,
+                        child: Text(tr('重新打开')),
+                      ),
                     ],
                   ],
                 ),

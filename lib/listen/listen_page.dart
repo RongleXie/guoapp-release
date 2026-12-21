@@ -12,6 +12,7 @@ import '../ui/widgets/cover_image.dart';
 import '../ui/widgets/focus_ring.dart';
 import '../ui/widgets/group_card.dart';
 import '../ui/widgets/page_header.dart';
+import '../ui/widgets/tv_focus_sections.dart';
 
 /// 听剧页：只留声音播短剧。复用现有音频播放页与后台播放链路——
 /// 会话开启 listenOnly 后关视频轨、锁屏/后台继续、退出音频页
@@ -30,6 +31,20 @@ class ListenPage extends StatefulWidget {
 
 class _ListenPageState extends State<ListenPage> {
   String? _loadingId;
+  final _rowNodes = <String, FocusNode>{};
+  final _emptyFocus = FocusNode(debugLabel: 'listen-empty');
+
+  FocusNode _rowNode(String id) =>
+      _rowNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'listen-$id'));
+
+  @override
+  void dispose() {
+    for (final node in _rowNodes.values) {
+      node.dispose();
+    }
+    _emptyFocus.dispose();
+    super.dispose();
+  }
 
   Future<void> _listen(Drama drama) async {
     if (_loadingId != null) return;
@@ -118,6 +133,23 @@ class _ListenPageState extends State<ListenPage> {
 
   @override
   Widget build(BuildContext context) {
+    // TV 形态接页键逐格走（只在本页子树内，不串侧栏）；手机/
+    // PC 不接，触摸与鼠标键盘原样。
+    final television = AppScope.televisionOf(context);
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (!television) return KeyEventResult.ignored;
+        // 显式分区：继续听逐行 → 追剧中逐行（单列段表），
+        // 左边缘交外层、上下逐格、边缘停住。
+        return tvSectionPageKey(context, event, leftEdgeIgnored: true);
+      },
+      child: _page(context, television),
+    );
+  }
+
+  Widget _page(BuildContext context, bool television) {
     final store = widget.store;
     return Scaffold(
       body: SafeArea(
@@ -151,15 +183,35 @@ class _ListenPageState extends State<ListenPage> {
                         ),
                       ),
                       if (history.isEmpty && favorites.isEmpty)
-                        GroupCard(
-                          padding: const EdgeInsets.all(20),
-                          children: [
-                            Text(
-                              tr('先看一部剧，这里就能接着听。'),
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
-                        ),
+                        // TV 空态落点：无行可落时焦点停空态卡，
+                        // 不掉 scope 让首键被自救吞；手机/PC 原样。
+                        television
+                            ? FocusRing(
+                                radius: 20,
+                                scale: 1,
+                                child: Focus(
+                                  focusNode: _emptyFocus,
+                                  autofocus: true,
+                                  child: GroupCard(
+                                    padding: const EdgeInsets.all(20),
+                                    children: [
+                                      Text(
+                                        tr('先看一部剧，这里就能接着听。'),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : GroupCard(
+                                padding: const EdgeInsets.all(20),
+                                children: [
+                                  Text(
+                                    tr('先看一部剧，这里就能接着听。'),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
+                              ),
                       if (history.isNotEmpty) ...[
                         _title(tr('继续听')),
                         GroupCard(
@@ -168,10 +220,13 @@ class _ListenPageState extends State<ListenPage> {
                             vertical: 6,
                           ),
                           children: [
-                            for (final entry in history)
+                            for (final (index, entry) in history.indexed)
                               _ListenRow(
                                 store: store,
                                 drama: entry.drama,
+                                focusNode: _rowNode(entry.drama.id),
+                                // TV 首焦落第一行，六键进页即有落点。
+                                autofocus: television && index == 0,
                                 subtitle: entry.finished
                                     ? tr('已看完 · 从头听')
                                     : tr('听到第 {0} 集', [entry.episode]),
@@ -189,10 +244,15 @@ class _ListenPageState extends State<ListenPage> {
                             vertical: 6,
                           ),
                           children: [
-                            for (final drama in favorites)
+                            for (final (index, drama) in favorites.indexed)
                               _ListenRow(
                                 store: store,
                                 drama: drama,
+                                focusNode: _rowNode(drama.id),
+                                autofocus:
+                                    television &&
+                                    history.isEmpty &&
+                                    index == 0,
                                 subtitle: [
                                   SourceSite.byId(drama.source).name,
                                   if (drama.episodes > 0)
@@ -228,6 +288,8 @@ class _ListenRow extends StatelessWidget {
     required this.subtitle,
     required this.loading,
     required this.onTap,
+    this.autofocus = false,
+    this.focusNode,
   });
 
   final LocalStore store;
@@ -235,6 +297,8 @@ class _ListenRow extends StatelessWidget {
   final String subtitle;
   final bool loading;
   final VoidCallback onTap;
+  final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -242,8 +306,15 @@ class _ListenRow extends StatelessWidget {
     return FocusRing(
       radius: 12,
       child: InkWell(
+        focusNode: focusNode,
+        autofocus: autofocus,
         borderRadius: BorderRadius.circular(12),
-        onTap: loading ? null : onTap,
+        // loading 保焦（busy 口径）：onTap 置 null 会禁用正
+        // 聚焦行、焦点掉回 scope，加载完也不自动还焦，TV
+        // 六键像失联；改 noop 保焦，重复确认/点按无动作，
+        // _listen 本就有 _loadingId 防重入。手机点按只有
+        // 水波纹无动作，行尾转圈已明示加载中。
+        onTap: loading ? () {} : onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Row(
@@ -257,6 +328,9 @@ class _ListenRow extends StatelessWidget {
                   child: CoverImage(
                     drama: drama,
                     repository: AppScope.of(context).repository,
+                    // TV 小封面不渲染重试钮，免得封面失败时重试
+                    // 钮抢方向键落点；手机/PC 保留点按重试。
+                    retryable: !AppScope.televisionOf(context),
                     placeholder: ColoredBox(
                       color: colors.surfaceContainerHighest,
                     ),

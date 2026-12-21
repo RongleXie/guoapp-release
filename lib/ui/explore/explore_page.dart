@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../content_translation.dart';
@@ -23,6 +24,7 @@ import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
+import '../widgets/drama_tile.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/page_header.dart';
@@ -38,6 +40,13 @@ import '../widgets/tab_swipe.dart';
 import 'explore_hero.dart';
 import 'source_actions.dart';
 
+/// 分类页（手机/PC 入口：首页分类胶囊/板块标题 push 进来，
+/// initialTabId 直达分类）。TV 不另设入口——TV 分类面就是
+/// 发现页（V3Home 胶囊原地切分类、筛选面板透传 catvod
+/// 筛选组、5 列栅格、批量），功能等价，再 push 本页会造
+/// 双分类面。页内 TV/pad 焦点链保留：形态可中途切换
+/// （菜单键切 TV、设置改显示模式时本页还在栈里），切后
+/// 仍须六键可达，不是死代码。302 审计处置。
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key, required this.store, this.initialTabId});
   final LocalStore store;
@@ -78,6 +87,281 @@ class ExplorePageState extends State<ExplorePage> {
   /// 分页模式每页独立控制器，dispose 后靠此恢复）。
   final _tabOffsets = <String, double>{};
   bool _initialTabApplied = false;
+  final _selectedTabFocus = FocusNode(debugLabel: 'explore-selected-tab');
+  final _firstTileFocus = FocusNode(debugLabel: 'explore-first-tile');
+
+  /// 空/错态重试钮落点：分类/筛选下键进它、上键回上一区，
+  /// 不再只靠 autofocus 后被显式段吞键困在原地。
+  final _statusActionFocus = FocusNode(debugLabel: 'explore-status-action');
+  bool _pendingFirstTile = false;
+
+  // TV/平板分类页显式焦点链：顶栏 → 分类胶囊 → 筛选 →
+  // Hero → 网格，逐区走，不靠几何遍历乱跳（第二图问题）。
+  final _headerSource = FocusNode(debugLabel: 'explore-source');
+  final _headerSearch = FocusNode(debugLabel: 'explore-search');
+  final _headerHide = FocusNode(debugLabel: 'explore-hide');
+  final _headerSwipe = FocusNode(debugLabel: 'explore-swipe');
+  final _headerRanking = FocusNode(debugLabel: 'explore-ranking');
+  final _heroPlay = FocusNode(debugLabel: 'explore-hero-play');
+  final _heroDetail = FocusNode(debugLabel: 'explore-hero-detail');
+  final _tabFocus = <String, FocusNode>{};
+  final _filterFocus = <String, FocusNode>{};
+
+  /// 页脚重试钮 TV 六键链（每分类一格，分页并存不共用节点）：
+  /// 网格末行下键落重试钮、上键/ error 消失回原末行格。
+  final _footerRetryFocus = <String, FocusNode>{};
+  final _gridFocusHandles = <String, DramaGridFocusHandle>{};
+  final _footerReturnIndex = <String, int>{};
+
+  FocusNode _footerRetryNode(String tabId) => _footerRetryFocus.putIfAbsent(
+    tabId,
+    () => FocusNode(debugLabel: 'explore-footer-retry-$tabId'),
+  );
+
+  DramaGridFocusHandle _gridHandle(String tabId) =>
+      _gridFocusHandles.putIfAbsent(tabId, DramaGridFocusHandle.new);
+
+  /// 网格末行下键：error 态才落重试钮（未构建先滚页脚出来
+  /// 再落焦，落不成回原格）；无 error 返回 false 原地停住。
+  bool _footerDown(String tabId, DramaFeed feed, int index) {
+    if (feed.error.isEmpty || feed.loadingMore) return false;
+    _footerReturnIndex[tabId] = index;
+    final node = _footerRetryNode(tabId);
+    if (focusNodeAttached(node)) {
+      revealFocus(node);
+    } else {
+      final handle = _gridHandle(tabId);
+      ensureFocus(
+        node,
+        scrollIntoView: () => handle.scrollGrid(1),
+        fallback: () => handle.focusIndex(index),
+      );
+    }
+    return true;
+  }
+
+  void _footerUp(String tabId) {
+    final handle = _gridHandle(tabId);
+    handle.focusIndex(_footerReturnIndex[tabId] ?? 0);
+  }
+
+  /// 筛选组上次停留下标：组间上下按记忆落点，
+  /// 不再每次回首值（first value）丢位置。
+  final _filterIndex = <String, int>{};
+
+  FocusNode _tabNode(String id) => id == _explore?.tab.id
+      ? _selectedTabFocus
+      : _tabFocus.putIfAbsent(
+          id,
+          () => FocusNode(debugLabel: 'explore-tab-$id'),
+        );
+
+  FocusNode _filterNode(String key) => _filterFocus.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'explore-filter-$key'),
+  );
+
+  bool get _remote {
+    final form = AppScope.formFactorOf(context);
+    // PC 全套照 TV：方向键段表同样生效（键盘模式）。
+    return form == FormFactor.pad || AppScope.tvLayoutOf(context);
+  }
+
+  void _focus(FocusNode node) {
+    if (focusNodeAttached(node)) revealFocus(node);
+  }
+
+  /// 筛选组落点：组内记住的下标（钳位），节点未构建返回 null。
+  FocusNode? _filterEntry(CategoryFilter group) {
+    if (group.values.isEmpty) return null;
+    final at = (_filterIndex[group.key] ?? 0).clamp(0, group.values.length - 1);
+    final node = _filterFocus['${group.key}=${group.values[at].value}'];
+    return focusNodeAttached(node) ? node : null;
+  }
+
+  /// 内容区（Hero/网格/空错态）上键的上一区：视觉顺序
+  /// 分类行 → 筛选行 → 内容，上键先回末组筛选（记住的
+  /// 胶囊），无筛选才回分类行，不跳过筛选行。
+  void _aboveContent() {
+    final filters = _explore?.tab.filters ?? const [];
+    for (final group in filters.reversed) {
+      final node = _filterEntry(group);
+      if (node != null) {
+        revealFocus(node);
+        return;
+      }
+    }
+    _focus(_selectedTabFocus);
+  }
+
+  /// 分类胶囊下键：筛选首组 → Hero 立即播放 → 网格首图；
+  /// 空/错态无网格时落重试钮，加载中原地停（分类行上键
+  /// 仍可回顶功能区，不困死）。
+  void _tabDown() {
+    final filters = _explore?.tab.filters ?? const [];
+    for (final group in filters) {
+      final node = _filterEntry(group);
+      if (node != null) {
+        revealFocus(node);
+        return;
+      }
+    }
+    if (focusNodeAttached(_heroPlay)) {
+      revealFocus(_heroPlay);
+    } else if (focusNodeAttached(_firstTileFocus)) {
+      revealFocus(_firstTileFocus);
+    } else {
+      _focus(_statusActionFocus);
+    }
+  }
+
+  /// 筛选末组/Hero 下键进内容：Hero → 网格首图 → 空错态
+  /// 重试钮，与 _tabDown 同序。
+  void _belowFilters() {
+    if (focusNodeAttached(_heroPlay)) {
+      revealFocus(_heroPlay);
+    } else if (focusNodeAttached(_firstTileFocus)) {
+      revealFocus(_firstTileFocus);
+    } else {
+      _focus(_statusActionFocus);
+    }
+  }
+
+  void _tabUp() {
+    if (focusNodeAttached(_headerSource)) {
+      revealFocus(_headerSource);
+    } else {
+      // TV 分类胶囊上键回壳层顶功能区（站源首钮）。
+      AppShellState.of(context)?.focusTopFunctional();
+    }
+  }
+
+  void _exitLeft() {
+    // 平板/TV 左边缘都回侧栏发现钮（TV 壳层已是左侧栏）。
+    AppShellState.of(context)?.focusSideHome();
+  }
+
+  /// 顶栏/Hero/筛选区的方向键（胶囊与网格各自处理后
+  /// 不会冒泡到这里）。
+  KeyEventResult _onRemoteKey(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent || !_remote) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final primary = FocusManager.instance.primaryFocus;
+    // 弹窗/输入框抢键边界：页面段表让位。
+    final primaryContext = primary?.context;
+    if (pageRouteCovered(context) ||
+        (primaryContext != null && focusedTextField() != null)) {
+      return KeyEventResult.ignored;
+    }
+    if (primary == null || primary is FocusScopeNode) {
+      // 冷启动/返回悬空：第一下先落分类胶囊。
+      if (focusNodeAttached(_selectedTabFocus)) {
+        revealFocus(_selectedTabFocus);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    final left = key == LogicalKeyboardKey.arrowLeft;
+    final right = key == LogicalKeyboardKey.arrowRight;
+    if (!down && !up && !left && !right) return KeyEventResult.ignored;
+    final header = [
+      _headerSource,
+      _headerSearch,
+      _headerHide,
+      _headerSwipe,
+      _headerRanking,
+    ].where((node) => focusNodeAttached(node)).toList();
+    final headerAt = header.indexOf(primary);
+    if (headerAt >= 0) {
+      if (down) {
+        _focus(_selectedTabFocus);
+      } else if (right) {
+        if (headerAt + 1 < header.length) {
+          revealFocus(header[headerAt + 1]);
+        } else {
+          AppShellState.of(context)?.focusSideCalendar();
+        }
+      } else if (left) {
+        if (headerAt > 0) {
+          revealFocus(header[headerAt - 1]);
+        } else {
+          _exitLeft();
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (primary == _heroPlay || primary == _heroDetail) {
+      if (right && primary == _heroPlay) _focus(_heroDetail);
+      if (left && primary == _heroDetail) _focus(_heroPlay);
+      if (left && primary == _heroPlay) _exitLeft();
+      if (down) {
+        if (focusNodeAttached(_firstTileFocus)) {
+          revealFocus(_firstTileFocus);
+        } else {
+          _focus(_statusActionFocus);
+        }
+      }
+      // Hero 视觉在筛选行下方：上键回末组筛选，无筛选回分类行。
+      if (up) _aboveContent();
+      return KeyEventResult.handled;
+    }
+    // 空/错态重试钮：上键回上一区（筛选末组/分类行），
+    // 左键回侧栏，其余方向原地停；确认键放行按钮激活。
+    if (primary == _statusActionFocus) {
+      if (up) {
+        _aboveContent();
+      } else if (left) {
+        _exitLeft();
+      }
+      return KeyEventResult.handled;
+    }
+    // 筛选胶囊：组内左右、组间上下，首组上回分类胶囊，
+    // 末组下进 Hero/网格。
+    final filters = _explore?.tab.filters ?? const [];
+    for (var g = 0; g < filters.length; g++) {
+      final group = filters[g];
+      for (var i = 0; i < group.values.length; i++) {
+        if (_filterFocus['${group.key}=${group.values[i].value}'] != primary) {
+          continue;
+        }
+        _filterIndex[group.key] = i;
+        if (right && i + 1 < group.values.length) {
+          _focus(_filterNode('${group.key}=${group.values[i + 1].value}'));
+        } else if (left) {
+          if (i > 0) {
+            _focus(_filterNode('${group.key}=${group.values[i - 1].value}'));
+          } else {
+            _exitLeft();
+          }
+        } else if (down) {
+          // 组间下行跳过空组；末组下进 Hero/网格/重试钮。
+          var moved = false;
+          for (var n = g + 1; n < filters.length && !moved; n++) {
+            final node = _filterEntry(filters[n]);
+            if (node != null) {
+              revealFocus(node);
+              moved = true;
+            }
+          }
+          if (!moved) _belowFilters();
+        } else if (up) {
+          var moved = false;
+          for (var n = g - 1; n >= 0 && !moved; n--) {
+            final node = _filterEntry(filters[n]);
+            if (node != null) {
+              revealFocus(node);
+              moved = true;
+            }
+          }
+          if (!moved) _focus(_selectedTabFocus);
+        }
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
 
   @override
   void initState() {
@@ -114,42 +398,46 @@ class ExplorePageState extends State<ExplorePage> {
     _scroll.removeListener(_recordScrollOffset);
     _scroll.dispose();
     _search.dispose();
+    _selectedTabFocus.dispose();
+    _firstTileFocus.dispose();
+    _statusActionFocus.dispose();
+    for (final node in [
+      _headerSource,
+      _headerSearch,
+      _headerHide,
+      _headerSwipe,
+      _headerRanking,
+      _heroPlay,
+      _heroDetail,
+      ..._tabFocus.values,
+      ..._filterFocus.values,
+      ..._footerRetryFocus.values,
+    ]) {
+      node.dispose();
+    }
     super.dispose();
   }
 
   ScrollController? get _activeScroll =>
       _paged ? _pages[_explore?.tab.id]?.scroll : _scroll;
 
-  GlobalKey<PullRefreshState>? get _activeRefresh =>
-      _paged ? _pages[_explore?.tab.id]?.refresh : _refreshKey;
-
-  Future<void> refresh() async {
-    _tabOffsets.remove(_shown);
-    final scroll = _activeScroll;
-    if (scroll != null && scroll.hasClients) scroll.jumpTo(0);
-    await _explore?.refresh();
-  }
-
-  void reselect() {
-    final scroll = _activeScroll;
-    if (scroll == null || !scroll.hasClients) return;
-    if (scroll.offset <= 0) {
-      unawaited(_activeRefresh?.currentState?.show());
-      return;
-    }
-    unawaited(
-      scroll.animateTo(
-        0,
-        duration: Motion.of(context, Motion.long),
-        curve: Motion.enter,
-      ),
-    );
-  }
-
   void _selectTab(String id) {
+    // 分类 OK：焦点落第一张图（TV/平板遥控形态）。
+    final remote =
+        AppScope.tvLayoutOf(context) ||
+        AppScope.formFactorOf(context) == FormFactor.pad;
+    if (remote) _pendingFirstTile = true;
     if (id != _explore!.tab.id) {
       _explore!.select(id);
       return;
+    }
+    if (remote) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && focusNodeAttached(_firstTileFocus)) {
+          _pendingFirstTile = false;
+          _firstTileFocus.requestFocus();
+        }
+      });
     }
     final scroll = _activeScroll;
     if (scroll == null || !scroll.hasClients || scroll.offset <= 0) return;
@@ -271,8 +559,10 @@ class ExplorePageState extends State<ExplorePage> {
         }
       }
       final form = AppScope.formFactorOf(context);
-      final television = form == FormFactor.television;
-      final desktop = form == FormFactor.window;
+      // 版式认 tvLayout：PC A 方案分类/筛选/栅格同 TV，
+      // 顶栏交壳层；旧 PC 形态不变。
+      final television = AppScope.tvLayoutOf(context);
+      final desktop = form == FormFactor.window && !television;
       _paged = _swipes(form);
       if (!_paged) {
         _resetScroll(explore, force: _wasPaged, restoreOffset: !television);
@@ -333,12 +623,16 @@ class ExplorePageState extends State<ExplorePage> {
       }
       // 宽屏内容限宽约 1680 居中，超宽屏不把网格/筛选拉散。
       final inset =
-          switch (form) {
-            FormFactor.phone => 16.0,
-            FormFactor.pad || FormFactor.window => 32.0,
-            FormFactor.television => televisionInset,
-          } +
-          (form == FormFactor.window || form == FormFactor.pad
+          (television
+              ? (form == FormFactor.television
+                    ? televisionInset
+                    : V3.pageInset(FormFactor.television))
+              : switch (form) {
+                  FormFactor.phone => 16.0,
+                  FormFactor.pad || FormFactor.window => 32.0,
+                  FormFactor.television => televisionInset,
+                }) +
+          (desktop || form == FormFactor.pad
               ? math.max(0.0, (MediaQuery.sizeOf(context).width - 1680) / 2)
               : 0.0);
       final tabs = ListenableBuilder(
@@ -359,6 +653,13 @@ class ExplorePageState extends State<ExplorePage> {
                 ChoiceOption(tab.id, _tabLabel(tab)),
             ],
             selected: explore.tab.id,
+            selectedFocusNode: _selectedTabFocus,
+            focusNodeOf: (form == FormFactor.pad || television)
+                ? _tabNode
+                : null,
+            onDown: _tabDown,
+            onUp: _tabUp,
+            onLeftEdge: _exitLeft,
             v3: widget.store.v3Ui,
             pager: _paged ? _pagerFor(explore) : null,
             onSelected: _selectTab,
@@ -366,7 +667,7 @@ class ExplorePageState extends State<ExplorePage> {
           ),
         ),
       );
-      return Scaffold(
+      final page = Scaffold(
         body: SafeArea(
           bottom: false,
           child: Column(
@@ -386,6 +687,12 @@ class ExplorePageState extends State<ExplorePage> {
                                 form == FormFactor.window ||
                                 form == FormFactor.pad,
                             sourceName: source.name,
+                            sourceFocusNode: form == FormFactor.pad
+                                ? _headerSource
+                                : null,
+                            searchFocusNode: form == FormFactor.pad
+                                ? _headerSearch
+                                : null,
                             onSwitchSource: (anchor) =>
                                 pickSource(anchor, widget.store),
                             onSearch: () =>
@@ -395,9 +702,11 @@ class ExplorePageState extends State<ExplorePage> {
                             // 圆钮同用 V3CircleButton，不分叉。
                             actions: [
                               if (widget.store.blurCoversButton)
-                                if (CoverBlurScope.of(context)
-                                    case final blur?)
+                                if (CoverBlurScope.of(context) case final blur?)
                                   V3CircleButton(
+                                    focusNode: form == FormFactor.pad
+                                        ? _headerHide
+                                        : null,
                                     icon: blur.mode != CoverBlur.off
                                         ? Icons.visibility_off_rounded
                                         : Icons.visibility_rounded,
@@ -408,6 +717,9 @@ class ExplorePageState extends State<ExplorePage> {
                                   ),
                               const SizedBox(width: 5),
                               V3CircleButton(
+                                focusNode: form == FormFactor.pad
+                                    ? _headerSwipe
+                                    : null,
                                 icon: Icons.shuffle_rounded,
                                 tooltip: tr('刷一刷'),
                                 onTap: () => openPage(
@@ -429,6 +741,9 @@ class ExplorePageState extends State<ExplorePage> {
                                   children: [
                                     const SizedBox(width: 5),
                                     V3CircleButton(
+                                      focusNode: form == FormFactor.pad
+                                          ? _headerRanking
+                                          : null,
                                       icon: Icons.leaderboard_rounded,
                                       tooltip: tr('排行榜'),
                                       onTap: () => openPage(
@@ -454,9 +769,8 @@ class ExplorePageState extends State<ExplorePage> {
                                         tooltip: tr('新剧日历'),
                                         onTap: () => openPage(
                                           context,
-                                          (_) => CalendarPage(
-                                            store: widget.store,
-                                          ),
+                                          (_) =>
+                                              CalendarPage(store: widget.store),
                                         ),
                                       ),
                                     ],
@@ -552,19 +866,18 @@ class ExplorePageState extends State<ExplorePage> {
                           ],
                         ),
                 ),
-              if (!television) tabs,
-              if (!television) _filterBar(explore, inset, television),
-              if (television) _filterBar(explore, inset, television),
-              if (television)
-                ListenableBuilder(
-                  listenable: explore.feed!,
-                  builder: (context, _) => explore.feed!.items.isEmpty
-                      ? tabs
-                      : const SizedBox.shrink(),
-                ),
+              // 视觉序与方向链同序（糖葫芦版式）：分类行 →
+              // 筛选行 → Hero/网格。TV 此前筛选行固定在分类行
+              // 上方、分类行沉在滚动区里，下键却进筛选、上键回
+              // 分类，方向与视觉颠倒（296 P2）；现分类行与
+              // 筛选行都固定在内容上方，逐区上下与画面一致，
+              // 网格滚动时分类/筛选不滚走、焦点不落屏外。
+              if (television) const SizedBox(height: 8),
+              tabs,
+              _filterBar(explore, inset, television),
               Expanded(
                 child: _paged
-                    ? _pagerView(explore, inset, tabs)
+                    ? _pagerView(explore, inset)
                     : ListenableBuilder(
                         listenable: explore.feed!,
                         builder: (context, _) => _content(
@@ -573,7 +886,6 @@ class ExplorePageState extends State<ExplorePage> {
                           explore.feed!,
                           inset,
                           television,
-                          tabs,
                           _scroll,
                           _refreshKey,
                         ),
@@ -583,6 +895,20 @@ class ExplorePageState extends State<ExplorePage> {
           ),
         ),
       );
+      final remotePage = (television || form == FormFactor.pad)
+          ? ExplicitFocusScope(
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: _onRemoteKey,
+                child: page,
+              ),
+            )
+          : page;
+      // 301 BACK 直接退：分类页遥控形态一次退页，不再
+      // 先回分类列两段返回（批量/弹窗等浮层关层保留，
+      // 它们是上层路由或页内状态拦截，不走这里）。
+      return remotePage;
     },
   );
 
@@ -597,6 +923,7 @@ class ExplorePageState extends State<ExplorePage> {
     Widget chip(CategoryFilter group, CategoryFilterValue value) => FocusRing(
       radius: 999,
       child: GlassChip(
+        focusNode: _remote ? _filterNode('${group.key}=${value.value}') : null,
         label: value.name,
         selected: (selection[group.key] ?? '') == value.value,
         television: television,
@@ -722,7 +1049,7 @@ class ExplorePageState extends State<ExplorePage> {
     return _pager = PageController(initialPage: math.max(index, 0));
   }
 
-  Widget _pagerView(ExploreFeed explore, double inset, Widget tabs) {
+  Widget _pagerView(ExploreFeed explore, double inset) {
     final pager = _pagerFor(explore);
     final pages = explore.tabs;
     final index = pages.indexWhere((tab) => tab.id == explore.tab.id);
@@ -731,43 +1058,44 @@ class ExplorePageState extends State<ExplorePage> {
     }
     return NotificationListener<ScrollNotification>(
       onNotification: _pageScrolled,
-      child: PageViewEdgeGuard(child: PageView.builder(
-        key: ValueKey(explore.source?.id),
-        controller: pager,
-        allowImplicitScrolling: true,
-        itemCount: pages.length,
-        itemBuilder: (context, index) {
-          final tab = pages[index];
-          final offsetKey = '${explore.source?.id}|${tab.id}';
-          return _CategoryPage(
-            key: ValueKey(tab.id),
-            id: tab.id,
-            pages: _pages,
-            initialOffset: _tabOffsets[offsetKey] ?? 0,
-            onOffsetChanged: (offset, maxExtent) {
-              final saved = _tabOffsets[offsetKey] ?? 0;
-              if (maxExtent < saved && offset >= maxExtent) return;
-              _tabOffsets[offsetKey] = offset;
-            },
-            builder: (context, page) {
-              final feed = explore.feedOf(tab);
-              return ListenableBuilder(
-                listenable: feed,
-                builder: (context, _) => _content(
-                  explore,
-                  tab,
-                  feed,
-                  inset,
-                  false,
-                  tabs,
-                  page.scroll,
-                  page.refresh,
-                ),
-              );
-            },
-          );
-        },
-      )),
+      child: PageViewEdgeGuard(
+        child: PageView.builder(
+          key: ValueKey(explore.source?.id),
+          controller: pager,
+          allowImplicitScrolling: true,
+          itemCount: pages.length,
+          itemBuilder: (context, index) {
+            final tab = pages[index];
+            final offsetKey = '${explore.source?.id}|${tab.id}';
+            return _CategoryPage(
+              key: ValueKey(tab.id),
+              id: tab.id,
+              pages: _pages,
+              initialOffset: _tabOffsets[offsetKey] ?? 0,
+              onOffsetChanged: (offset, maxExtent) {
+                final saved = _tabOffsets[offsetKey] ?? 0;
+                if (maxExtent < saved && offset >= maxExtent) return;
+                _tabOffsets[offsetKey] = offset;
+              },
+              builder: (context, page) {
+                final feed = explore.feedOf(tab);
+                return ListenableBuilder(
+                  listenable: feed,
+                  builder: (context, _) => _content(
+                    explore,
+                    tab,
+                    feed,
+                    inset,
+                    false,
+                    page.scroll,
+                    page.refresh,
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -843,17 +1171,36 @@ class ExplorePageState extends State<ExplorePage> {
     DramaFeed feed,
     double inset,
     bool television,
-    Widget tabs,
     ScrollController scroll,
     GlobalKey<PullRefreshState> refreshKey,
   ) {
     final hero = _hero(explore, tab);
     final items = explore.itemsIn(tab);
+    // 分页模式相邻页也会构建：只有当前选中页能落首图，
+    // 相邻页的 autofocus/pending 会把焦点抢到屏外页首图
+    // （grid-tile 标签、不是 explore-first-tile，实证）。
+    final selected = tab.id == explore.tab.id;
+    if (_pendingFirstTile && selected && items.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_pendingFirstTile) return;
+        _pendingFirstTile = false;
+        // 等数据期间用户已移去别的区（筛选/顶栏）就不事后
+        // 抢焦到首图；仍停在分类行或焦点悬空才落首图。
+        final primary = FocusManager.instance.primaryFocus;
+        if ((primary == null ||
+                primary is FocusScopeNode ||
+                primary == _selectedTabFocus) &&
+            focusNodeAttached(_firstTileFocus)) {
+          _firstTileFocus.requestFocus();
+        }
+      });
+    }
     if (feed.items.isEmpty) {
-      return _ExploreContent(status: _status(feed, inset));
+      return _ExploreContent(status: _status(feed, inset, selected: selected));
     }
     final phone = AppScope.formFactorOf(context) == FormFactor.phone;
-    final desktop = AppScope.formFactorOf(context) == FormFactor.window;
+    final desktop =
+        AppScope.formFactorOf(context) == FormFactor.window && !television;
     return _ExploreContent(
       grid: _grid(
         explore,
@@ -863,7 +1210,6 @@ class ExplorePageState extends State<ExplorePage> {
         items,
         inset,
         television,
-        tabs,
         phone,
         desktop,
         scroll,
@@ -872,9 +1218,11 @@ class ExplorePageState extends State<ExplorePage> {
     );
   }
 
-  Widget _status(DramaFeed feed, double inset) {
+  Widget _status(DramaFeed feed, double inset, {bool selected = true}) {
     if (feed.loading) {
-      final desktop = AppScope.formFactorOf(context) == FormFactor.window;
+      final desktop =
+          AppScope.formFactorOf(context) == FormFactor.window &&
+          !AppScope.tvLayoutOf(context);
       return DramaGridSkeleton(
         key: const ValueKey('loading'),
         padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
@@ -887,6 +1235,8 @@ class ExplorePageState extends State<ExplorePage> {
         message: feed.error,
         icon: Icons.cloud_off_rounded,
         action: tr('重试'),
+        autofocus: _remote && selected,
+        actionFocusNode: _remote && selected ? _statusActionFocus : null,
         onAction: () => feed.reload(force: true),
       );
     }
@@ -896,6 +1246,8 @@ class ExplorePageState extends State<ExplorePage> {
       message: tr('换一个分类看看'),
       icon: Icons.inbox_outlined,
       action: tr('刷新'),
+      autofocus: _remote && selected,
+      actionFocusNode: _remote && selected ? _statusActionFocus : null,
       onAction: () => feed.reload(force: true),
     );
   }
@@ -908,7 +1260,6 @@ class ExplorePageState extends State<ExplorePage> {
     List<Drama> items,
     double inset,
     bool television,
-    Widget tabs,
     bool phone,
     bool desktop,
     ScrollController controller,
@@ -927,11 +1278,8 @@ class ExplorePageState extends State<ExplorePage> {
       controller: controller,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-        if (television)
-          SliverPadding(
-            padding: const EdgeInsets.only(top: 8),
-            sliver: SliverToBoxAdapter(child: tabs),
-          ),
+        // 分类行已固定在筛选行上方（见 build），滚动区内
+        // 不再重复放一份，免得两份胶囊抢同一焦点节点。
         SliverToBoxAdapter(
           child: television
               ? heroSection
@@ -946,16 +1294,48 @@ class ExplorePageState extends State<ExplorePage> {
         ),
         SliverPadding(
           padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
-          sliver: DramaSliverGrid(
-            items: items,
-            rankOf: (drama) => explore.rankIn(tab, drama),
-            watchedOf: (drama) => widget.store.watched(drama.id) != null,
-            autofocus:
-                television && hero == null && ShellForeground.of(context),
-            showScore: tab.id != recommendTab.id,
-            exploreBlur: true,
-            onOpen: _open,
-            onMore: (drama) => quickFollow(context, widget.store, drama),
+          // 栅格随 store 重建：追剧切换后胶囊标签即时更新，
+          // 格键稳定、焦点节点复用，重建不丢焦。
+          sliver: ListenableBuilder(
+            listenable: widget.store,
+            builder: (context, _) => DramaSliverGrid(
+              items: items,
+              rankOf: (drama) => explore.rankIn(tab, drama),
+              watchedOf: (drama) => widget.store.watched(drama.id) != null,
+              followedOf: (drama) => widget.store.isFavorite(drama.id),
+              // 分类 OK 进来（initialTabId）焦点落第一张图；
+              // TV 无 Hero 时同样落第一张。返回由首页还焦分类列。
+              autofocus:
+                  ShellForeground.of(context) &&
+                  tab.id == explore.tab.id &&
+                  ((television && hero == null) ||
+                      (widget.initialTabId != null &&
+                          AppScope.formFactorOf(context) == FormFactor.pad)),
+              showScore: tab.id != recommendTab.id,
+              exploreBlur: true,
+              firstFocusNode: tab.id == explore.tab.id ? _firstTileFocus : null,
+              onUpEdge: () {
+                // 网格首行上键：Hero → 筛选末组 → 分类行，
+                // 按视觉序逐区回，不跳过筛选行。
+                if (focusNodeAttached(_heroPlay)) {
+                  revealFocus(_heroPlay);
+                } else {
+                  _aboveContent();
+                }
+              },
+              onLeftEdge: _exitLeft,
+              onDownEdge: (index) => _footerDown(tab.id, feed, index),
+              focusHandle: _gridHandle(tab.id),
+              onOpen: _open,
+              onMore: (drama) => quickFollow(context, widget.store, drama),
+              contextActionsOf: (drama) => dramaContextActions(
+                context,
+                widget.store,
+                drama,
+                onDetail: () => _open(drama),
+                onPlay: () => _open(drama, autoplay: true),
+              ),
+            ),
           ),
         ),
         SliverPadding(
@@ -965,7 +1345,13 @@ class ExplorePageState extends State<ExplorePage> {
             inset,
             television ? 27 : (phone ? 96 : 16),
           ),
-          sliver: SliverToBoxAdapter(child: FeedFooter(feed: feed)),
+          sliver: SliverToBoxAdapter(
+            child: FeedFooter(
+              feed: feed,
+              retryFocusNode: _footerRetryNode(tab.id),
+              onRetryUp: () => _footerUp(tab.id),
+            ),
+          ),
         ),
       ],
     );
@@ -1026,6 +1412,10 @@ class ExplorePageState extends State<ExplorePage> {
             : tr('看到第 {0} 集', [entry.episode]),
         progress: total > 0 ? entry.episode / total : null,
         action: tr('继续第 {0} 集', [next]),
+        playFocusNode: _remote && tab.id == explore.tab.id ? _heroPlay : null,
+        detailFocusNode: _remote && tab.id == explore.tab.id
+            ? _heroDetail
+            : null,
         onPlay: () => _open(drama, autoplay: true),
         onDetail: () => _open(drama),
       );
@@ -1052,6 +1442,10 @@ class ExplorePageState extends State<ExplorePage> {
           if (drama.episodeLabel.isNotEmpty) drama.episodeLabel,
         ].join(' · '),
         action: tr('立即观看'),
+        playFocusNode: _remote && tab.id == explore.tab.id ? _heroPlay : null,
+        detailFocusNode: _remote && tab.id == explore.tab.id
+            ? _heroDetail
+            : null,
         onPlay: () => play(drama),
         onDetail: () => detail(drama),
       );

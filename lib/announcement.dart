@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_language.dart';
+import 'ui/app_scope.dart';
 import 'ui/widgets/focus_ring.dart';
+import 'ui/widgets/tv_focus_sections.dart';
 
 /// 公告系统：Jordan 在 GitHub 仓库管理空间面板（与远程拉闸同一卡）
 /// 发布，写入公开仓 docs/announcement.json，经 GitHub Pages 与 raw
@@ -165,53 +167,67 @@ Future<void> showAnnouncementDialog(
 ) {
   return showDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Row(
+    builder: (context) {
+      final form = AppScope.formFactorOf(context);
+      final remote =
+          form == FormFactor.television || form == FormFactor.pad;
+      final body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.campaign_rounded, size: 22),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              announcement.title.isEmpty ? tr('公告') : announcement.title,
+          Text(
+            announcement.body,
+            style: const TextStyle(fontSize: 15, height: 1.6),
+          ),
+          if (announcement.publishedAt.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              announcement.publishedAt,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      );
+      return AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.campaign_rounded, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                announcement.title.isEmpty ? tr('公告') : announcement.title,
+              ),
+            ),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          // 长公告遥控可滚：TV/pad 正文区可聚焦（上键从
+          // 「知道了」进正文、上下滚动、到底下键回按钮），
+          // 此前正文不可聚焦，长公告下半截永远看不到
+          // （296 P2）；手机/PC 恢复原滚动区，不多一个
+          // 可聚焦正文框抢触摸/鼠标焦点。
+          child: remote
+              ? TvScrollText(maxHeight: 380, child: body)
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 380),
+                  child: SingleChildScrollView(child: body),
+                ),
+        ),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(tr('知道了')),
             ),
           ),
         ],
-      ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                announcement.body,
-                style: const TextStyle(fontSize: 15, height: 1.6),
-              ),
-              if (announcement.publishedAt.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  announcement.publishedAt,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        FocusRing(
-          radius: 20,
-          child: FilledButton(
-            autofocus: true,
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(tr('知道了')),
-          ),
-        ),
-      ],
-    ),
+      );
+    },
   );
 }

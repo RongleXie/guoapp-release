@@ -71,10 +71,13 @@ Widget _app(
   _RankingRepository repository,
   LocalStore store, {
   FormFactor formFactor = FormFactor.phone,
+  String? initialBoardId,
 }) => AppScope(
   repository: repository,
   formFactor: formFactor,
-  child: MaterialApp(home: RankingsPage(store: store)),
+  child: MaterialApp(
+    home: RankingsPage(store: store, initialBoardId: initialBoardId),
+  ),
 );
 
 Future<void> _settle(WidgetTester tester) async {
@@ -336,6 +339,46 @@ void main() {
     timeout: const Timeout(Duration(seconds: 90)),
   );
 
+  testWidgets('TV 非预约行行尾追剧钮可切换，预约榜不重复加钮', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final repository = _RankingRepository()
+      ..boardList = [
+        _board('all', '全部', '热播'),
+        const RankingBoard(
+          id: 'hongguo-rank:all_subscribe',
+          source: 'hongguo',
+          name: '预约',
+          group: 'all',
+          groupName: '全部',
+        ),
+      ];
+    final store = await openStore();
+    await tester.pumpWidget(
+      _app(repository, store, formFactor: FormFactor.television),
+    );
+    await _settle(tester);
+    // TV 默认栅格：追剧胶囊仅聚焦显形；切列表视图后行尾钮常显可点。
+    await tester.tap(find.byIcon(Icons.view_list_rounded));
+    await _settle(tester);
+    expect(find.text('加入追剧'), findsWidgets);
+    await tester.tap(find.text('加入追剧').first);
+    await _settle(tester);
+    expect(find.text('已追剧'), findsOneWidget);
+    expect(store.favorites, isNotEmpty);
+
+    await tester.tap(find.text('预约'));
+    await _settle(tester);
+    expect(find.text('全部预约第1名'), findsOneWidget);
+    expect(find.text('预约'), findsWidgets);
+    expect(find.text('加入追剧'), findsNothing);
+    expect(find.text('已追剧'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+  },
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
   testWidgets('切组停同名远榜时选中胶囊自动滚入可见', (tester) async {
     tester.view.physicalSize = const Size(360, 720);
     tester.view.devicePixelRatio = 1;
@@ -399,6 +442,29 @@ void main() {
     expect(tester.takeException(), isNull);
   },
     // testWidgets 默认超时 10 分钟且 --timeout 压不住，显式封顶 90 秒防挂死拖整步。
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
+  testWidgets('指定初始榜：首页热门剧点进落热播榜不落推荐榜', (tester) async {
+    final repository = _RankingRepository()
+      ..boardList = [
+        _board('all', '全部', '推荐榜'),
+        _board('all', '全部', '热播榜'),
+        _board('human', '真人', '热播榜'),
+      ];
+    final store = await openStore();
+    await tester.pumpWidget(
+      _app(repository, store, initialBoardId: 'hongguo-rank:all:热播榜'),
+    );
+    await _settle(tester);
+    expect(find.text('全部热播榜第1名').hitTestable(), findsOneWidget);
+    expect(
+      repository.requests.where((r) => r.contains('推荐榜')),
+      isEmpty,
+      reason: '初始落热播榜不应先拉推荐榜',
+    );
+    expect(tester.takeException(), isNull);
+  },
     timeout: const Timeout(Duration(seconds: 90)),
   );
 }

@@ -18,7 +18,8 @@ class UserEditor extends StatefulWidget {
   State<UserEditor> createState() => _UserEditorState();
 }
 
-class _UserEditorState extends State<UserEditor> {
+class _UserEditorState extends State<UserEditor>
+    with SettingsUnsavedGuardMixin<UserEditor> {
   late final _name = TextEditingController(text: widget.profile?.name ?? '');
   final _pin = TextEditingController();
   final _confirm = TextEditingController();
@@ -32,6 +33,29 @@ class _UserEditorState extends State<UserEditor> {
   var _clearPin = false;
   var _busy = false;
   String? _error;
+
+  /// 打开时的初始值快照：未保存判据逐项比对（改回去即干净，
+  /// 不只看字段非空）。
+  late final _initialName = _name.text;
+  late final _initialSources = {..._sources};
+  late final _initialDownload = _download;
+  late final _initialBrowse = _browse;
+
+  /// 保存/删除已成功：判据变干净，程序化 maybePop（分栏关
+  /// 子页/手机整页返回）不被未保存守卫误拦。
+  var _committed = false;
+
+  @override
+  bool get hasUnsavedText =>
+      !_committed &&
+      (_name.text.trim() != _initialName.trim() ||
+          _pin.text.isNotEmpty ||
+          _confirm.text.isNotEmpty ||
+          _clearPin ||
+          _browse != _initialBrowse ||
+          _download != _initialDownload ||
+          _sources.length != _initialSources.length ||
+          !_sources.containsAll(_initialSources));
 
   LocalProfile? get _profile => widget.profile;
   bool get _admin => _profile?.admin ?? false;
@@ -51,6 +75,9 @@ class _UserEditorState extends State<UserEditor> {
     });
     try {
       await task();
+      // 保存/删除成功先置干净再程序化 pop：分栏子页与手机
+      // 整页的未保存守卫都查 hasUnsavedText，不误拦已保存。
+      _committed = true;
       if (mounted) await Navigator.maybePop(context);
     } catch (failure) {
       if (mounted) {
@@ -135,13 +162,13 @@ class _UserEditorState extends State<UserEditor> {
         controller: _pin,
         hint: tr('至少 6 位'),
         obscure: true,
-        enabled: !_clearPin,
+        readOnly: _clearPin,
       ),
       _Field(
         label: tr('再次输入密码'),
         controller: _confirm,
         obscure: true,
-        enabled: !_clearPin,
+        readOnly: _clearPin,
       ),
     ];
     return ListView(
@@ -320,24 +347,21 @@ class _UserEditorState extends State<UserEditor> {
           spacing: 12,
           children: [
             if (_profile != null && !_admin)
-              FocusRing(
-                radius: 20,
-                child: TextButton(
-                  style: TextButton.styleFrom(foregroundColor: colors.error),
-                  onPressed: _busy ? null : _delete,
-                  child: Text(tr('删除用户')),
-                ),
+              BusyButton(
+                filled: false,
+                busy: _busy,
+                style: TextButton.styleFrom(foregroundColor: colors.error),
+                onPressed: _delete,
+                child: Text(tr('删除用户')),
               ),
             const Spacer(),
-            FocusRing(
-              radius: 20,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                ),
-                onPressed: _busy ? null : _save,
-                child: Text(_busy ? tr('正在保存…') : tr('保存')),
+            BusyButton(
+              busy: _busy,
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
               ),
+              onPressed: _save,
+              child: Text(_busy ? tr('正在保存…') : tr('保存')),
             ),
           ],
         ),
@@ -352,14 +376,14 @@ class _Field extends StatelessWidget {
     required this.controller,
     this.hint,
     this.obscure = false,
-    this.enabled = true,
+    this.readOnly = false,
     this.maxLength,
   });
   final String label;
   final TextEditingController controller;
   final String? hint;
   final bool obscure;
-  final bool enabled;
+  final bool readOnly;
   final int? maxLength;
 
   @override
@@ -378,7 +402,7 @@ class _Field extends StatelessWidget {
         ),
         FormTextField(
           controller: controller,
-          enabled: enabled,
+          readOnly: readOnly,
           obscure: obscure,
           maxLength: maxLength,
           decoration: InputDecoration(

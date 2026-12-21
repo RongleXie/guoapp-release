@@ -1,7 +1,7 @@
 name: duanju_app
 description: 独立运行的多端短剧应用
 publish_to: none
-version: 2.5.84+278
+version: 2.6.10+304
 
 environment:
   sdk: '>=3.12.0 <4.0.0'
@@ -38,6 +38,7 @@ dependencies:
   google_mlkit_translation: 0.15.1
   # 旧借力/小智 token 系统凭据库清理（见 lib/legacy_secret_cleanup.dart）
   flutter_secure_storage: ^11.2.0
+  desktop_drop: ^0.8.0
 
 dev_dependencies:
   flutter_test:

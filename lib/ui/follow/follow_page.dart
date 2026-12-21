@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -21,6 +23,7 @@ import '../widgets/pull_refresh.dart';
 import '../widgets/search_field.dart';
 import '../widgets/status_view.dart';
 import '../widgets/tab_swipe.dart';
+import '../widgets/tv_focus_sections.dart';
 import '../v3/v3_tokens.dart';
 
 typedef _View = ({
@@ -37,13 +40,17 @@ class FollowPage extends StatefulWidget {
     super.key,
     required this.store,
     this.updater,
-    required this.entryFocus,
-    required this.onExitUp,
+    this.entryFocus,
+    this.onExitUp,
   });
   final LocalStore store;
   final FollowUpdater? updater;
-  final FocusNode entryFocus;
-  final VoidCallback onExitUp;
+
+  /// tab 形态由壳层传入口节点与上边缘出口；TV「我的」
+  /// 瓷砖 push 形态不传，内部自建节点并初始落焦，
+  /// 上边缘回页首（见 _exitUp）。
+  final FocusNode? entryFocus;
+  final VoidCallback? onExitUp;
 
   @override
   State<FollowPage> createState() => _FollowPageState();
@@ -55,9 +62,16 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   bool get shellTabBarHidden => _selection != null;
 
   final _query = TextEditingController();
+  final _ownEntry = FocusNode(debugLabel: 'follow-entry');
   final _searchFocus = FocusNode();
-  final _refreshButton = FocusNode();
-  final _editButton = FocusNode();
+  final _refreshButton = FocusNode(debugLabel: 'follow-refresh');
+  final _editButton = FocusNode(debugLabel: 'follow-edit');
+  final _tabFocus = [
+    for (var i = 0; i < 4; i++) FocusNode(debugLabel: 'follow-tab-$i'),
+  ];
+  final _selectAllFocus = FocusNode(debugLabel: 'follow-select-all');
+  final _unfollowFocus = FocusNode(debugLabel: 'follow-unfollow');
+  final _doneFocus = FocusNode(debugLabel: 'follow-done');
   final _entered = <Object>{};
   final _gridColumns = GridColumnsRef();
   var _tab = _FollowTab.all;
@@ -65,6 +79,19 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   Set<String>? _selection;
 
   bool get _v3 => widget.store.v3Ui;
+
+  FocusNode get _entry => widget.entryFocus ?? _ownEntry;
+
+  /// 上边缘出口：tab 形态交壳层回侧栏；push 形态回页首
+  /// 入口（首卡/搜索框/空态落点），不困死也不退页。
+  void _exitUp() {
+    final exit = widget.onExitUp;
+    if (exit != null) {
+      exit();
+    } else if (focusNodeAttached(_entry)) {
+      revealFocus(_entry);
+    }
+  }
 
   bool _matchesTab(FollowEntry entry) => switch (_tab) {
     _FollowTab.all => true,
@@ -92,11 +119,53 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     if (widget.updater != null) widget.updater!,
   ]);
 
+  Timer? _initialFocusTimer;
+
   @override
   void initState() {
     super.initState();
     // 搜索框聚焦时禁用横向滑切，拖选文字/移光标不误切 tab。
     _searchFocus.addListener(_searchFocusChanged);
+    // push 形态（TV「我的」瓷砖进来）初始落焦首卡/搜索框/
+    // 空态落点；tab 形态焦点归壳层侧栏，不抢。单次
+    // postFrame 落焦会被路由转场/壳层还焦竞态顶掉（进页
+    // 整页无高亮、按方向键才出环，豆包二轮 P2）：限时
+    // 重试到入口真持焦或用户已在本页移焦为止。
+    if (widget.entryFocus == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !AppScope.tvLayoutOf(context)) return;
+        var attempts = 0;
+        void land() {
+          if (!mounted || pageRouteCovered(context)) return;
+          if (_entry.hasPrimaryFocus) return;
+          // 焦点还停在被盖住的「我的」瓷砖上也算没进本页，
+          // 不能只看 primary 是否真实节点就放行；已在本页
+          // 真实节点上（用户先移焦）不抢。
+          final primary = FocusManager.instance.primaryFocus;
+          var inside = false;
+          primary?.context?.visitAncestorElements((element) {
+            if (element == context) {
+              inside = true;
+              return false;
+            }
+            return true;
+          });
+          if (inside && primary is! FocusScopeNode) return;
+          ensureFocus(_entry);
+        }
+
+        land();
+        _initialFocusTimer = Timer.periodic(const Duration(milliseconds: 150), (
+          timer,
+        ) {
+          if (!mounted || ++attempts > 12 || _entry.hasPrimaryFocus) {
+            timer.cancel();
+            return;
+          }
+          land();
+        });
+      });
+    }
   }
 
   void _searchFocusChanged() {
@@ -114,11 +183,19 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
 
   @override
   void dispose() {
+    _initialFocusTimer?.cancel();
     _searchFocus.removeListener(_searchFocusChanged);
+    _ownEntry.dispose();
     _searchFocus.dispose();
     _query.dispose();
     _refreshButton.dispose();
     _editButton.dispose();
+    for (final node in _tabFocus) {
+      node.dispose();
+    }
+    _selectAllFocus.dispose();
+    _unfollowFocus.dispose();
+    _doneFocus.dispose();
     super.dispose();
   }
 
@@ -162,19 +239,19 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
 
   void _keepFocus(FocusNode target) =>
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !AppScope.of(context).television) return;
+        if (!mounted || !AppScope.tvLayoutOf(context)) return;
         final focused = FocusManager.instance.primaryFocus;
         if (focused != null && focused is! FocusScopeNode) return;
         if (target.context?.mounted ?? false) {
           revealFocus(target);
         } else {
-          widget.onExitUp();
+          _exitUp();
         }
       });
 
   void _startEditing() {
     setState(() => _selection = {});
-    _keepFocus(widget.entryFocus);
+    _keepFocus(_entry);
   }
 
   void _finishEditing() {
@@ -254,7 +331,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       await saveSetting(context, () => widget.store.removeFavorites(ids));
       if (!mounted) return;
       setState(() => _selection = null);
-      _keepFocus(widget.entryFocus);
+      _keepFocus(_entry);
       messenger
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -319,7 +396,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     await saveSetting(context, () => widget.store.removeFavorites(ids));
     if (!mounted) return;
     setState(() => _selection = null);
-    _keepFocus(widget.entryFocus);
+    _keepFocus(_entry);
   }
 
   @override
@@ -352,7 +429,13 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _finishEditing();
         },
-        child: switch (AppScope.formFactorOf(context)) {
+        // 版式认 tvLayout：PC A 方案走 TV 追剧版式，
+        // 搜索框真键盘（内置键盘只真 TV，SearchField 门控）。
+        child: switch (
+          AppScope.tvLayoutOf(context)
+              ? FormFactor.television
+              : AppScope.formFactorOf(context)
+        ) {
           FormFactor.phone => _phone(context, view),
           FormFactor.pad || FormFactor.window => _wide(context, view),
           FormFactor.television => _television(context, view),
@@ -454,6 +537,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     return _textButton(
       everything ? tr('取消全选') : tr('全选'),
       () => setState(() => _selection = everything ? {} : all),
+      focusNode: _selectAllFocus,
     );
   }
 
@@ -467,6 +551,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     return FocusRing(
       radius: 20,
       child: FilledButton.icon(
+        focusNode: _unfollowFocus,
         style: FilledButton.styleFrom(
           backgroundColor: colors.error,
           foregroundColor: colors.onError,
@@ -482,7 +567,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
   List<Widget> _editActions(_View view, {bool done = true}) => [
     _selectAll(view),
     _unfollowButton(view),
-    if (done) _textButton(tr('完成'), _finishEditing),
+    if (done) _textButton(tr('完成'), _finishEditing, focusNode: _doneFocus),
   ];
 
   Widget _title(String text, double size) => Semantics(
@@ -501,31 +586,36 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     required bool selected,
     required VoidCallback onTap,
     Key? key,
-  }) => FocusRing(
-    radius: 999,
-    child: Material(
-      key: key,
-      color: selected ? V3.pillWhite : V3.glassCard,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: selected ? Colors.transparent : V3.glassCardBorder,
+    FocusNode? focusNode,
+  }) => Semantics(
+    selected: selected,
+    child: FocusRing(
+      radius: 999,
+      child: Material(
+        key: key,
+        color: selected ? V3.pillWhite : V3.glassCard,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: selected ? Colors.transparent : V3.glassCardBorder,
+          ),
         ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        splashColor: Colors.transparent,
-        child: Container(
-          height: V3.chipHeight,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
-          child: Text(
-            label,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: V3.fontChip,
-              fontWeight: FontWeight.w600,
-              color: selected ? V3.onPillWhite : V3.textSecondary,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          focusNode: focusNode,
+          onTap: onTap,
+          splashColor: Colors.transparent,
+          child: Container(
+            height: V3.chipHeight,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingH),
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: V3.fontChip,
+                fontWeight: FontWeight.w600,
+                color: selected ? V3.onPillWhite : V3.textSecondary,
+              ),
             ),
           ),
         ),
@@ -547,6 +637,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       ])
         _pill(
           key: ValueKey('follow-tab-${tab.name}'),
+          focusNode: _tabFocus[tab.index],
           label: label,
           selected: _tab == tab && !_finishedOnly,
           onTap: () => _selectTab(tab),
@@ -889,7 +980,34 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     );
   }
 
-  Widget _wide(BuildContext context, _View view) {
+  // 显式分区：头行（搜索/刷新/编辑或编辑动作）→ 状态
+  // 页签行 → 海报网格逐行；网格行尾右键绕下一行首格
+  // （内层 wrapGridRow 先接），左边缘交壳层回侧栏。
+  KeyEventResult _sectionKey(
+    BuildContext context,
+    KeyEvent event, {
+    bool television = false,
+  }) {
+    return tvSectionPageKey(
+      context,
+      event,
+      onUpEdge: television ? _exitUp : null,
+      leftEdgeIgnored: true,
+      wrapRightFromRow: 1,
+    );
+  }
+
+  Widget _wide(BuildContext context, _View view) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (node, event) =>
+        AppScope.formFactorOf(context) == FormFactor.pad
+        ? _sectionKey(context, event)
+        : KeyEventResult.ignored,
+    child: _wideBody(context, view),
+  );
+
+  Widget _wideBody(BuildContext context, _View view) {
     // 头部控件在 LayoutBuilder 外构建，缩放只重排搜索框宽度（上游 09683df）。
     final title = _title(tr('追剧'), 28);
     final search = _search();
@@ -957,37 +1075,27 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
     );
   }
 
+  /// TV 页边距：overscan 只真 TV，PC 用 TV 页边距 40。
+  double get _tvInset => AppScope.pcTvLayoutOf(context)
+      ? V3.pageInset(FormFactor.television)
+      : televisionInset;
+
   Widget _television(BuildContext context, _View view) => Focus(
     canRequestFocus: false,
     skipTraversal: true,
-    onKeyEvent: (_, event) {
-      if (event is KeyUpEvent ||
-          event.logicalKey != LogicalKeyboardKey.arrowUp) {
-        return KeyEventResult.ignored;
-      }
-      final moved = FocusManager.instance.primaryFocus?.focusInDirection(
-        TraversalDirection.up,
-      );
-      if (moved != true) widget.onExitUp();
-      return KeyEventResult.handled;
-    },
+    onKeyEvent: (_, event) => _sectionKey(context, event, television: true),
     child: Scaffold(
       body: SafeArea(
         top: false,
         child: _content(
           context,
           view,
-          inset: televisionInset,
+          inset: _tvInset,
           top: 14,
           header: [
             if (view.follows.isNotEmpty || view.selection != null)
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  televisionInset,
-                  0,
-                  televisionInset,
-                  8,
-                ),
+                padding: EdgeInsets.fromLTRB(_tvInset, 0, _tvInset, 8),
                 child: SizedBox(
                   height: 48,
                   child: FadeSwitcher(
@@ -999,9 +1107,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
                               SizedBox(
                                 width: 260,
                                 child: _search(
-                                  focusNode: view.shown.isEmpty
-                                      ? widget.entryFocus
-                                      : null,
+                                  focusNode: view.shown.isEmpty ? _entry : null,
                                 ),
                               ),
                               const Spacer(),
@@ -1021,12 +1127,24 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
                   ),
                 ),
               ),
-            if (_v3 && view.selection == null) _tabsRow(inset: televisionInset),
+            if (_v3 && view.selection == null) _tabsRow(inset: _tvInset),
           ],
         ),
       ),
     ),
   );
+
+  /// 无追剧空态 TV 出口：头部搜索行此时不建，空态给
+  /// 「返回」动作钮挂入口节点（环可见、OK 可退），不再
+  /// 把入口挂在无环的整块空态上进页看不见焦点。
+  void _emptyBack() {
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      unawaited(navigator.maybePop());
+    } else {
+      AppShellState.of(context)?.selectTab(AppTab.explore);
+    }
+  }
 
   Widget _content(
     BuildContext context,
@@ -1055,14 +1173,39 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
         ? null
         : (updated.firstOrNull ?? rest.first);
     final pullable =
-        !AppScope.of(context).television &&
+        !AppScope.tvLayoutOf(context) &&
         view.selection == null &&
         widget.updater?.supportsRefresh == true &&
         _hasRefreshTargets(view);
-    final delegate = AdaptivePosterGridDelegate.progress(
-      context,
-      columnsRef: _gridColumns,
-    );
+    // TV 栅格密度对齐糖葫芦卡宽（~150）：原 progress 固定
+    // 5 列，1920 屏卡宽 340+，3 项右侧大片留白像空态
+    // （豆包二轮 P2）。按内容宽算列数，3 项仍是 3 张小卡
+    // + 自然留白，不编数据填充。手机/平板/PC 不动。
+    final television = AppScope.tvLayoutOf(context);
+    final SliverGridDelegate delegate;
+    if (television) {
+      // PC 内容宽扣窄侧栏下限估算，列数按断点；真 TV 原口径。
+      final width =
+          MediaQuery.sizeOf(context).width -
+          inset * 2 -
+          (AppScope.pcTvLayoutOf(context) ? 72 : 0);
+      final columns = AppScope.pcTvLayoutOf(context)
+          ? pcTvGridColumns(width)
+          : ((width + V3.cardGapTv) / 168).round().clamp(5, 16);
+      _gridColumns.value = columns;
+      final tileWidth = (width - V3.cardGapTv * (columns - 1)) / columns;
+      delegate = SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columns,
+        crossAxisSpacing: V3.cardGapTv,
+        mainAxisSpacing: 24,
+        mainAxisExtent: ProgressPoster.extentFor(context, tileWidth),
+      );
+    } else {
+      delegate = AdaptivePosterGridDelegate.progress(
+        context,
+        columnsRef: _gridColumns,
+      );
+    }
     final scroll = CustomScrollView(
       physics: pullable ? const AlwaysScrollableScrollPhysics() : null,
       slivers: [
@@ -1111,6 +1254,17 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
                       icon: view.follows.isEmpty
                           ? Icons.bookmark_border_rounded
                           : Icons.search_off_rounded,
+                      action:
+                          view.follows.isEmpty &&
+                              AppScope.tvLayoutOf(context)
+                          ? tr('返回')
+                          : null,
+                      actionFocusNode:
+                          view.follows.isEmpty &&
+                              AppScope.tvLayoutOf(context)
+                          ? _entry
+                          : null,
+                      onAction: _emptyBack,
                     ),
                   ),
           )
@@ -1176,7 +1330,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
                         context,
                         entry,
                         view.selection,
-                        focusNode: entry == first ? widget.entryFocus : null,
+                        focusNode: entry == first ? _entry : null,
                       ),
                     ),
                   );
@@ -1187,7 +1341,7 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
           SliverPadding(
             padding: EdgeInsets.only(
               // 手机悬浮底栏压在内容上，底部留白避开胶囊栏+搜索圆钮。
-              bottom: AppScope.of(context).television
+              bottom: AppScope.tvLayoutOf(context)
                   ? 27
                   : AppScope.formFactorOf(context) == FormFactor.phone && _v3
                   ? 110 + ShellTabBar.bottomInsetOf(context)
@@ -1264,6 +1418,23 @@ class _FollowPageState extends State<FollowPage> with ShellTabBarHider {
       onMore: selection == null
           ? () => setState(() => _selection = {entry.key})
           : null,
+      // PC 右键菜单（编辑态不摆，右键走原编辑入口）。
+      contextActions: selection == null
+          ? dramaContextActions(
+              context,
+              widget.store,
+              drama,
+              onDetail: () => _open(entry),
+              onPlay: () => openPage<void>(
+                context,
+                (_) => DetailPage(
+                  store: widget.store,
+                  drama: drama,
+                  autoplay: true,
+                ),
+              ),
+            )
+          : const [],
     );
   }
 }

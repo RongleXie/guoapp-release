@@ -113,6 +113,7 @@ class _DownloadDialogState extends State<_DownloadDialog> {
       ),
       actions: [
         TextButton(
+          autofocus: true,
           onPressed: () => Navigator.pop(context),
           child: Text(tr('后台下载')),
         ),

@@ -35,12 +35,17 @@ class PlayerInputController {
     this.onFullscreen,
     this.onHint,
     this.seekStep = 5,
+    this.forceDesktop = false,
   });
   final PlaybackSession Function() session;
   final PlayerInputScope scope;
   final VoidCallback? onFullscreen;
   final ValueChanged<String>? onHint;
   final int seekStep;
+
+  /// PC A 方案播放面显式启用桌面绑定（形态已由 pcTvLayout
+  /// 判定，不再只看平台；真 TV/手机不传、行为不变）。
+  final bool forceDesktop;
   final _wheelClock = Stopwatch()..start();
   Duration? _lastWheelEpisode;
 
@@ -53,7 +58,7 @@ class PlayerInputController {
             now - previous >= const Duration(milliseconds: 700));
   }
 
-  DesktopPlayerBindings get bindings => desktopPlatform
+  DesktopPlayerBindings get bindings => desktopPlatform || forceDesktop
       ? session().preferences.desktopBindings
       : const DesktopPlayerBindings();
 
@@ -119,7 +124,7 @@ class PlayerInputController {
   }
 
   bool wheel(PointerSignalEvent event, BuildContext context) {
-    if (!desktopPlatform ||
+    if (!desktopPlatform && !forceDesktop ||
         event is! PointerScrollEvent ||
         event.scrollDelta.dy == 0) {
       return false;
@@ -139,7 +144,10 @@ class PlayerInputController {
   }
 
   bool pointerDown(PointerDownEvent event, BuildContext context) {
-    if (!desktopPlatform || PlayerPointerClaim.isClaimed(event)) return false;
+    if (!desktopPlatform && !forceDesktop ||
+        PlayerPointerClaim.isClaimed(event)) {
+      return false;
+    }
     final input = PlayerPointerInput.fromButtons(event.buttons);
     if (input == null) return false;
     final action = bindings.resolvePointer(input, scope);

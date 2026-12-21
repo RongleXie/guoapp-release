@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../app_scope.dart';
 import '../theme/app_skin.dart';
 import '../theme/glass_surface.dart';
 import '../v3/v3_tokens.dart';
@@ -28,6 +29,7 @@ class PillButton extends StatelessWidget {
     this.dense = false,
     this.expand = false,
     this.autofocus = false,
+    this.focusNode,
   });
 
   final String label;
@@ -40,6 +42,9 @@ class PillButton extends StatelessWidget {
   final bool dense;
   final bool expand;
   final bool autofocus;
+
+  /// 外层显式焦点链（TV 页脚重试钮等）指定落点；不传走 InkWell 自带节点。
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -96,6 +101,7 @@ class PillButton extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onPressed,
+          focusNode: focusNode,
           autofocus: autofocus,
           focusColor: foreground.withValues(alpha: 0.14),
           hoverColor: foreground.withValues(alpha: 0.08),
@@ -222,17 +228,21 @@ class GlassChip extends StatelessWidget {
     this.onTap,
     this.television = false,
     this.showCheck = false,
+    this.focusNode,
   });
   final String label;
   final bool selected;
   final VoidCallback? onTap;
   final bool television;
   final bool showCheck;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
     final skin = appSkinOf(context);
     final dark = glassDarkOf(context);
+    // PC 全套照 TV：胶囊尺寸认 tvLayout（调用方漏传也对齐）。
+    final television = this.television || AppScope.tvLayoutOf(context);
     final brightness = dark ? Brightness.dark : Brightness.light;
     final bg = selected
         ? GlassButtonTokens.primaryFill(brightness)
@@ -286,7 +296,10 @@ class GlassChip extends StatelessWidget {
           : Material(
               color: Colors.transparent,
               child: InkWell(
+                focusNode: focusNode,
                 borderRadius: BorderRadius.circular(999),
+                // hover 只提亮不抢键盘焦点（PC 双模）。
+                hoverColor: Colors.white.withValues(alpha: 0.10),
                 onTap: onTap,
                 child: chip,
               ),
