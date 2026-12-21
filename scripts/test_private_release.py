@@ -33,9 +33,28 @@ class PrivateReleaseTest(unittest.TestCase):
     def source_git(self, *args):
         if args[0] == 'rev-parse':
             return SHA
-        if args[-1] == 'HEAD:pubspec.yaml':
+        if args[-1] == SHA + ':pubspec.yaml':
             return f'version: {VERSION}'
+        if args[-1] == SHA + ':CHANGELOG.md':
+            return f'## {VERSION}\n- verified changelog item\n## 2.5.66+260\nold'
         return json.dumps(dict(upstream=release.UPSTREAM, version=VERSION, commit=UPSTREAM))
+
+    def test_changelog_selects_exact_version_section(self):
+        text = 'header\n## 2.5.66+260\nold\n## 2.5.67+261\n- TV focus fixes\n- desktop layout\n## 2.5.68+262\nnew'
+        self.assertEqual(release.changelog(text, VERSION), '- TV focus fixes\n- desktop layout')
+        self.assertIn(VERSION, release.changelog('## 2.5.66+260\nold', VERSION))
+
+    def test_release_notes_include_changes_platforms_and_trace(self):
+        info = dict(version='2.5.67+261', upstream='c' * 40,
+                    private_sha='b' * 40, sha='a' * 40)
+        meta = {'android_cert': 'd' * 64}
+        notes = release.release_notes(info, meta, '- TV focus fixes', '12345')
+        self.assertIn('## 更新内容', notes)
+        self.assertIn('- TV focus fixes', notes)
+        self.assertIn('## 平台与验证', notes)
+        self.assertIn('## 构建追溯', notes)
+        self.assertIn('https://github.com/RongleXie/guoapp-release/actions/runs/12345', notes)
+        self.assertIn('## 安装与签名限制', notes)
 
     def test_context_version_target_and_guards(self):
         with patch.object(release, 'git', side_effect=self.source_git):
@@ -201,6 +220,7 @@ class PrivateReleaseTest(unittest.TestCase):
                      for name, value in digests.items()])
         final = {**draft, 'draft': False}
         with patch.object(release, 'private_source'), \
+                patch.object(release, 'git', side_effect=self.source_git), \
                 patch.object(release, 'existing', side_effect=[None, draft, final]), \
                 patch.object(release, 'releases', return_value=[dict(
                     tag_name='v2.5.68-262', draft=False, prerelease=False)]), \
@@ -212,6 +232,7 @@ class PrivateReleaseTest(unittest.TestCase):
             self.assertIn(release.PRIVATE, create)
             self.assertIn('--draft', create)
             self.assertIn('d' * 64, create[create.index('--notes') + 1])
+            self.assertIn('verified changelog item', create[create.index('--notes') + 1])
             self.assertIn('draft=false', publish)
             self.assertIn('prerelease=false', publish)
             self.assertIn('make_latest=false', publish)
@@ -259,6 +280,12 @@ class PrivateReleaseTest(unittest.TestCase):
         data = yaml.load(workflow.read_text('utf-8'), Loader=yaml.BaseLoader)
         self.assertEqual(set(data['jobs']['assemble']['needs']), {'plan', 'clients', 'harmonyos'})
         self.assertIn('success()', data['jobs']['publish']['if'])
+        self.assertIn("inputs.publish_release == true", data['jobs']['publish']['if'])
+        self.assertIn('reuse_publish', data['jobs'])
+        reuse = data['jobs']['reuse_publish']
+        self.assertIn('actions/download-artifact@v4', json.dumps(reuse))
+        self.assertIn('run-id', json.dumps(reuse))
+        self.assertEqual(data['permissions']['actions'], 'read')
         self.assertEqual(set(data['jobs']['publish']['needs']), {'plan', 'clients', 'harmonyos', 'assemble'})
         for job in ('clients', 'harmonyos', 'assemble'):
             self.assertNotIn('PRIVATE_RELEASE_TOKEN', json.dumps(data['jobs'][job]))
