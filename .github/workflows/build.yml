@@ -430,7 +430,7 @@ jobs:
   ios:
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       PACKAGE_VERSION_SUFFIX: ${{ needs.prepare.outputs.suffix }}
