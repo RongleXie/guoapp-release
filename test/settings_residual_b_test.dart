@@ -293,7 +293,7 @@ void main() {
     // 点一次 tile，再有界等待输入框；不要重复 tap。子页打开后
     // 底层 tile 仍可能在元素树中可见，重复 tap 会把刚打开的
     // 子页关回去（shard3 两次复现 EditableText 为 0）。
-    final tile = find.text('WebDAV 云同步').hitTestable();
+    final tile = find.byKey(const ValueKey('sync-webdav')).hitTestable();
     if (tile.evaluate().isNotEmpty) {
       await tester.ensureVisible(tile.first);
       await tester.pump();
