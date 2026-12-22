@@ -293,8 +293,11 @@ void main() {
     // 只点一次再有界轮询输入框；每 250ms 重点会点中转场中
     // 的子页/遮罩把子页关回去（CI shard2 实测 EditableText
     // 找不到）。2 秒仍无输入框且 tile 仍可点才补点一次。
-    for (var i = 0; i < 40 && find.byType(EditableText).evaluate().isEmpty; i++) {
-      if (i % 8 == 0) {
+    // CI 负载下 2 秒仍可能不够：子页路由转场最长约 300ms，但
+    // 旧页退出和懒加载可叠加。延长到 6 秒，并只在第 0/24/48 次
+    // 补点，减少转场窗口内重复 tap 导致子页被关回的风险。
+    for (var i = 0; i < 120 && find.byType(EditableText).evaluate().isEmpty; i++) {
+      if (i == 0 || i == 24 || i == 48) {
         final tile = find.text('WebDAV 云同步').hitTestable();
         if (tile.evaluate().isNotEmpty) {
           await tester.ensureVisible(tile.first);
@@ -302,7 +305,7 @@ void main() {
           await tester.tap(tile.first, warnIfMissed: false);
         }
       }
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 50));
     }
     expect(find.byType(EditableText), findsWidgets, reason: '子页输入框出现');
     await tester.enterText(
