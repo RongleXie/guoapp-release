@@ -28,13 +28,11 @@ class StageLifecycleTest(unittest.TestCase):
         target = self.root / 'stage/entry/src/main/ets/entryability'
         source.mkdir()
         target.mkdir(parents=True)
-        for name in ['EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets']:
+        names = ['EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets']
+        for name in names:
             (source / name).write_text(name, encoding='utf-8')
         build.copy_app_ets(source, target)
-        self.assertEqual(
-            {path.name for path in target.iterdir()},
-            {'EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets'},
-        )
+        self.assertEqual({path.name for path in target.iterdir()}, set(names))
 
     def test_default_removes_only_its_own_stage(self):
         existing = self.root / 'guoapp_existing'

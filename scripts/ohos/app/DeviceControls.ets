@@ -56,7 +56,10 @@ export class DeviceControls implements MethodCallHandler {
     // A window value of -1 follows the system. Seed the gesture from the
     // persisted system slider instead of letting Dart clamp -1 to zero.
     try {
-      const raw = await settings.getValue(this.context, settings.display.SCREEN_BRIGHTNESS_STATUS);
+      const raw = await settings.getValue(
+        this.context,
+        settings.display.SCREEN_BRIGHTNESS_STATUS
+      );
       const systemValue = Number(raw);
       if (Number.isFinite(systemValue)) {
         return Math.min(Math.max(systemValue / 255, 0.01), 1);

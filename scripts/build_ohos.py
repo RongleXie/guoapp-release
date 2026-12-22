@@ -118,7 +118,12 @@ def read_json5(path):
     return json.loads(re.sub(r',\s*([}\]])', r'\1', source))
 
 
-APP_ETS_FILES = ('EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets')
+APP_ETS_FILES = (
+    'EntryAbility.ets',
+    'DeviceControls.ets',
+    'MediaControls.ets',
+    'VideoWindow.ets',
+)
 
 
 def copy_app_ets(source, target):
