@@ -22,6 +22,7 @@ AVPlayer 与 MPV 对照仅用于 `scripts/ohos/media_probe/` 生成的独立 Deb
 ### 1. Scope / Trigger
 
 - 横屏全屏播放启用了 `swipeLevels` 时，左侧纵向拖动调节窗口亮度，右侧纵向拖动调节当前播放器音量。
+- HarmonyOS 非 TV 形态显示移动端播放“手势与操作”设置，可以关闭亮度/音量手势或启用上下滑动切集；TV 形态不显示移动端手势选项。
 - Android/iOS 保留系统音量与既有亮度处理；HarmonyOS 单独走 `Platform.operatingSystem == 'ohos'` 分支。桌面平台与电视形态不启用触屏滑动层。
 
 ### 2. Signatures
@@ -36,6 +37,7 @@ AVPlayer 与 MPV 对照仅用于 `scripts/ohos/media_probe/` 生成的独立 Deb
 - `setBrightness` 接收 `{brightness: number}`，限制在 0.01–1 并应用到当前 Stage 窗口。退出播放页面调用 `resetBrightness`，以 `-1` 恢复系统亮度。
 - HarmonyOS 没有本应用注册的系统音量 MethodChannel。音量手势起始值从 `_session.player.state.volume` 取得，拖动时通过 `_session.setVolume` 调整当前媒体播放器。
 - 音量增强开启时，玩家音量 100–200 对应手势值 1–2；关闭增强时显示和应用值限制在 0–1。
+- 音量通道差异需要明确：Android/iOS 的左右侧手势控制系统媒体音量，HarmonyOS 控制当前播放器音量。HarmonyOS 外部音量键仍控制系统音量，不能把播放器音量手势描述为系统音量。
 - 新增 ArkTS 文件必须加入 `scripts/build_ohos.py` 的 `APP_ETS_FILES` Stage 复制清单，否则生成工程的 `EntryAbility.ets` 会找不到实现类。
 
 ### 4. Validation & Error Matrix
@@ -58,6 +60,7 @@ AVPlayer 与 MPV 对照仅用于 `scripts/ohos/media_probe/` 生成的独立 Deb
 
 - `test/swipe_controls_test.dart` 断言 HarmonyOS 与 Android/iOS 启用滑动层，桌面平台默认不启用。
 - 音量纯逻辑测试断言普通值和增强区分别从播放器音量映射到 0–1 和 1–2。
+- `test/settings_batch292c_test.dart` 断言非 TV HarmonyOS 可见移动端手势设置，TV 形态保持隐藏，搜索筛选与实际设置组一致。
 - `scripts/test_ohos_stage.py` 断言 `DeviceControls.ets` 与其他正式入口 ArkTS 文件一同复制到 Stage。
 - 修改 ArkTS 桥接后运行 `python -B scripts/test_ohos_stage.py`、`flutter test --no-pub test/swipe_controls_test.dart`，并执行实际 HarmonyOS Stage/HAP 构建和真机亮度、音量调节验证。
 

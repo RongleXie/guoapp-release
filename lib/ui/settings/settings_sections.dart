@@ -367,6 +367,7 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
 bool settingsSearchEntryVisible(
   SettingsSearchEntry entry, {
   required bool television,
+  bool? harmonyOSOverride,
   // 测试注入：englishActive 是全局语言态、翻译可用性走
   // dart:io 平台判据，测试宿主上凑不齐真值组合。生产不传。
   bool? englishActiveOverride,
@@ -431,9 +432,22 @@ bool settingsSearchEntryVisible(
       matches('竖屏自动隐藏播控') ||
       matches('状态栏跟随播控隐藏') ||
       matches('横屏底部进度线')) {
-    return (Platform.isAndroid || Platform.isIOS) && !television;
+    return mobilePlaybackGestureSettingsVisible(
+      television: television,
+      harmonyOSOverride: harmonyOSOverride,
+    );
   }
   return true;
+}
+
+bool mobilePlaybackGestureSettingsVisible({
+  required bool television,
+  bool? harmonyOSOverride,
+}) {
+  if (television) return false;
+  return Platform.isAndroid ||
+      Platform.isIOS ||
+      (harmonyOSOverride ?? Platform.operatingSystem == 'ohos');
 }
 
 typedef OpenSubpage = void Function(String title, WidgetBuilder body);
@@ -792,7 +806,7 @@ class SettingsSection extends StatelessWidget {
             ),
         ],
       ),
-      if ((Platform.isAndroid || Platform.isIOS) && !television) ...[
+      if (mobilePlaybackGestureSettingsVisible(television: television)) ...[
         SectionHeader(
           title: tr('手势与操作'),
           padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
