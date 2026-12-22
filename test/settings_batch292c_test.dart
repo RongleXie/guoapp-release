@@ -14,8 +14,15 @@ SettingsSearchEntry _entry(String title) => settingsSearchIndex.firstWhere(
   orElse: () => throw StateError('索引缺项：$title'),
 );
 
-bool _visible(String title, {required bool television}) =>
-    settingsSearchEntryVisible(_entry(title), television: television);
+bool _visible(
+  String title, {
+  required bool television,
+  bool? harmonyOSOverride,
+}) => settingsSearchEntryVisible(
+  _entry(title),
+  television: television,
+  harmonyOSOverride: harmonyOSOverride,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -78,6 +85,40 @@ void main() {
     // 未列出的普通项恒可见。
     expect(_visible('默认倍速', television: true), isTrue);
     expect(_visible('默认倍速', television: false), isTrue);
+  });
+
+  test('mobile playback gesture settings are visible on HarmonyOS, not TV', () {
+    expect(
+      mobilePlaybackGestureSettingsVisible(
+        television: false,
+        harmonyOSOverride: true,
+      ),
+      isTrue,
+    );
+    expect(
+      mobilePlaybackGestureSettingsVisible(
+        television: true,
+        harmonyOSOverride: true,
+      ),
+      isFalse,
+    );
+    for (final title in [
+      '双击快退/快进',
+      '滑动调节亮度/音量',
+      '上下滑动切换剧集',
+      '竖屏自动隐藏播控',
+    ]) {
+      expect(
+        _visible(title, television: false, harmonyOSOverride: true),
+        isTrue,
+        reason: title,
+      );
+      expect(
+        _visible(title, television: true, harmonyOSOverride: true),
+        isFalse,
+        reason: '$title TV',
+      );
+    }
   });
 
   test('danmaku block flag tolerates malformed json values', () {
