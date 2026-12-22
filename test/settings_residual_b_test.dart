@@ -273,7 +273,7 @@ void main() {
 
   // ---- 3) 手机子页返回未保存确认 ----
 
-  testWidgets('手机子页：干净直退，脏返回弹确认落取消，丢弃才离开', (tester) async {
+  testWidgets('手机子页：干净直退不弹确认', (tester) async {
     await _openSettings(tester, formFactor: FormFactor.phone);
     await tester.tap(find.text('备份'));
     await _pump(tester);
@@ -285,21 +285,17 @@ void main() {
     await _pump(tester);
     expect(find.text('有未保存的内容'), findsNothing, reason: '干净直退不弹窗');
     expect(find.text('WebDAV 云同步'), findsWidgets, reason: '回备份分组页');
-    // 等退出转场走完再点 tile，免得点中退出中的子页。
-    await tester.pump(const Duration(milliseconds: 500));
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  testWidgets('手机子页：脏返回弹确认落取消，丢弃才离开', (tester) async {
+    await _openSettings(tester, formFactor: FormFactor.phone);
+    await tester.tap(find.text('备份'));
     await _pump(tester);
-    // 脏：输入地址后返回弹确认，初始落取消。
-    // CI 负载下路由转场和旧页退出可能超过固定 pump。这里只
-    // 点一次 tile，再有界等待输入框；不要重复 tap。子页打开后
-    // 底层 tile 仍可能在元素树中可见，重复 tap 会把刚打开的
-    // 子页关回去（shard3 两次复现 EditableText 为 0）。
-    final tile = find.byKey(const ValueKey('sync-webdav')).hitTestable();
-    if (tile.evaluate().isNotEmpty) {
-      await tester.ensureVisible(tile.first);
-      await tester.pump();
-      await tester.tap(tile.first, warnIfMissed: false);
-    }
-    for (var i = 0; i < 200 && find.byType(EditableText).evaluate().isEmpty; i++) {
+    await tester.tap(find.text('WebDAV 云同步'));
+    await _pump(tester);
+    expect(find.text('WebDAV 云同步'), findsWidgets, reason: '子页打开');
+    // 每个测试只打开一次子页，避免返回转场与重新点击底层 tile 竞态。
+    for (var i = 0; i < 120 && find.byType(EditableText).evaluate().isEmpty; i++) {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(find.byType(EditableText), findsWidgets, reason: '子页输入框出现');
