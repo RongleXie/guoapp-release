@@ -1,13 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import window from '@ohos.window';
 import settings from '@ohos.settings';
+import { audio } from '@kit.AudioKit';
 import { MethodCall, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
 
-// Device controls used by the Flutter playback gesture layer. HarmonyOS does
-// not expose the Android `duanju/device` implementation, so register this
-// small bridge on the real application engine. Volume remains a player-level
-// control in Dart because changing the system media stream is not available
-// through this app's Stage API.
 export class DeviceControls implements MethodCallHandler {
   private readonly context: common.UIAbilityContext;
   private current?: window.Window;
@@ -23,25 +19,45 @@ export class DeviceControls implements MethodCallHandler {
 
   async onMethodCall(call: MethodCall, result: MethodResult): Promise<void> {
     try {
-      const current = await this.mainWindow();
       switch (call.method) {
-        case 'getBrightness':
+        case 'getBrightness': {
+          const current = await this.mainWindow();
           result.success(await this.gestureBrightness(current));
           return;
+        }
         case 'setBrightness': {
           const value = Number(call.argument('brightness'));
           if (!Number.isFinite(value)) {
             result.error('invalid_arg', 'Missing brightness value', null);
             return;
           }
+          const current = await this.mainWindow();
           await current.setWindowBrightness(Math.min(Math.max(value, 0.01), 1));
           result.success(true);
           return;
         }
-        case 'resetBrightness':
+        case 'resetBrightness': {
+          const current = await this.mainWindow();
           await current.setWindowBrightness(-1);
           result.success(true);
           return;
+        }
+        case 'volume':
+          result.success(this.systemVolumeFraction());
+          return;
+        case 'setVolume': {
+          const value = Number(call.argument('volume'));
+          if (!Number.isFinite(value)) {
+            result.error('invalid_arg', 'Missing volume value', null);
+            return;
+          }
+          this.context.eventHub.emit(
+            'EVENT_SET_SYSTEM_VOLUME',
+            this.volumeLevelFor(Math.min(Math.max(value, 0), 1))
+          );
+          result.success(true);
+          return;
+        }
         default:
           result.notImplemented();
       }
@@ -50,11 +66,32 @@ export class DeviceControls implements MethodCallHandler {
     }
   }
 
+  private volumeManager(): audio.AudioVolumeManager {
+    return audio.getAudioManager().getVolumeManager();
+  }
+
+  private systemVolumeFraction(): number {
+    const manager = this.volumeManager();
+    const usage = audio.StreamUsage.STREAM_USAGE_MOVIE;
+    const min = manager.getMinVolumeByStream(usage);
+    const max = manager.getMaxVolumeByStream(usage);
+    if (max <= min) return 0;
+    const current = manager.getVolumeByStream(usage);
+    return Math.min(Math.max((current - min) / (max - min), 0), 1);
+  }
+
+  private volumeLevelFor(fraction: number): number {
+    const manager = this.volumeManager();
+    const usage = audio.StreamUsage.STREAM_USAGE_MOVIE;
+    const min = manager.getMinVolumeByStream(usage);
+    const max = manager.getMaxVolumeByStream(usage);
+    if (max <= min) return min;
+    return Math.round(min + fraction * (max - min));
+  }
+
   private async gestureBrightness(current: window.Window): Promise<number> {
     const brightness = current.getWindowProperties().brightness;
     if (Number.isFinite(brightness) && brightness >= 0) return brightness;
-    // A window value of -1 follows the system. Seed the gesture from the
-    // persisted system slider instead of letting Dart clamp -1 to zero.
     try {
       const raw = await settings.getValue(
         this.context,
@@ -65,7 +102,6 @@ export class DeviceControls implements MethodCallHandler {
         return Math.min(Math.max(systemValue / 255, 0.01), 1);
       }
     } catch (_) {
-      // Settings may be unavailable while the display is transitioning.
     }
     return 0.5;
   }

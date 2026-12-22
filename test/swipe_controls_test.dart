@@ -36,18 +36,6 @@ void main() {
       );
     });
 
-    test('鸿蒙音量手势从播放器音量回退并保留增强区', () {
-      expect(
-        swipeVolumeValue(playerVolume: 45, volumeBoost: false),
-        closeTo(.45, .0001),
-      );
-      expect(
-        swipeVolumeValue(playerVolume: 150, volumeBoost: true),
-        closeTo(1.5, .0001),
-      );
-      expect(swipeVolumeValue(playerVolume: 150, volumeBoost: false), 1.0);
-    });
-
     test('默认关闭', () {
       expect(const PlaybackPreferences().swipeEpisodes, isFalse);
       expect(PlaybackPreferences.fromJson(const {}).swipeEpisodes, isFalse);

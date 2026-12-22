@@ -28,7 +28,7 @@ class StageLifecycleTest(unittest.TestCase):
         target = self.root / 'stage/entry/src/main/ets/entryability'
         source.mkdir()
         target.mkdir(parents=True)
-        names = ['EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets']
+        names = ['EntryAbility.ets', 'DeviceControls.ets', 'SystemVolumePanel.ets', 'MediaControls.ets', 'VideoWindow.ets']
         for name in names:
             (source / name).write_text(name, encoding='utf-8')
         build.copy_app_ets(source, target)

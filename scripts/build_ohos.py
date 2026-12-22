@@ -121,6 +121,7 @@ def read_json5(path):
 APP_ETS_FILES = (
     'EntryAbility.ets',
     'DeviceControls.ets',
+    'SystemVolumePanel.ets',
     'MediaControls.ets',
     'VideoWindow.ets',
 )

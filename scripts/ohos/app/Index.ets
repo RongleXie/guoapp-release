@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { FlutterPage } from '@ohos/flutter_ohos';
 import { VideoWindow } from '../entryability/VideoWindow';
+import { SystemVolumePanel } from '../entryability/SystemVolumePanel';
 
 const storage = LocalStorage.getShared();
 
@@ -18,6 +19,7 @@ struct Index {
         .onLoad(() => VideoWindow.attach(this.surface))
         .onDestroy(() => VideoWindow.detach(this.surface))
       FlutterPage({ viewId: this.viewId })
+      SystemVolumePanel()
     }.width('100%').height('100%')
   }
 

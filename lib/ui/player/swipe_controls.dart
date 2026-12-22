@@ -56,12 +56,6 @@ bool platformSupportsSwipeControls({
     platform == TargetPlatform.android ||
     platform == TargetPlatform.iOS;
 
-@visibleForTesting
-double swipeVolumeValue({
-  required double playerVolume,
-  required bool volumeBoost,
-}) => (playerVolume / 100).clamp(0.0, volumeBoost ? 2.0 : 1.0);
-
 /// 竖滑落点分工：换集与亮度/音量都开时，画面中间区换集、
 /// 左右两侧调亮度/音量，互不抢手势；只开一个时整屏都是它。
 VerticalSwipeAction verticalSwipeAction({
@@ -211,16 +205,6 @@ class _SwipeControlsState extends State<SwipeControls> {
     // 音量增强开启且已在增强区时，手势值域为 0–2：0–1 是系统音量，
     // 1–2 是播放器增益（100%–200%），从当前增益接着滑。
     final playerVolume = _session.player.state.volume;
-    if (level == _Level.volume && AppDevice.isHarmonyOS) {
-      _boostApplied = _session.volumeBoost && playerVolume > 100;
-      _apply(
-        swipeVolumeValue(
-          playerVolume: playerVolume,
-          volumeBoost: _session.volumeBoost,
-        ),
-      );
-      return;
-    }
     if (level == _Level.volume && _session.volumeBoost && playerVolume > 100) {
       _boostApplied = true;
       _apply(1 + (playerVolume - 100) / 100 + _pending);
@@ -251,16 +235,6 @@ class _SwipeControlsState extends State<SwipeControls> {
     _badgeRevision.value++;
     if (_level == _Level.brightness) {
       unawaited(AppDevice.setBrightness(next));
-    } else if (AppDevice.isHarmonyOS) {
-      // HarmonyOS has no registered system-volume channel in this app. Keep
-      // the gesture useful by changing the active MPV/player volume directly.
-      if (next <= 1) {
-        _boostApplied = false;
-        _session.setVolume(next * 100);
-      } else {
-        _boostApplied = true;
-        _session.setVolume(100 + (next - 1) * 100);
-      }
     } else if (next <= 1) {
       unawaited(AppDevice.setVolume(next));
       if (_boostApplied) {
