@@ -16,6 +16,7 @@ from ohos_release import BUNDLE, HAP, ROOT, sha256
 
 REPO = 'RongleXie/guoapp-release'
 UPSTREAM = 'jiaguoliang2022/guoapp'
+MANUAL_VERIFY_REF = 'refs/heads/verify/ohos-swipe-controls'
 ASSETS = {HAP, 'inventory.json', 'SHA256SUMS', 'LICENSE', 'GO-LICENSE',
           'Flutter-NOTICES.txt', 'Emoji-LICENSE.txt'}
 VERSION = r'[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*'
@@ -53,11 +54,16 @@ def upstream_version(commit):
 
 def snapshot(env):
     commit = env['GITHUB_SHA']
+    event = env.get('GITHUB_EVENT_NAME')
+    ref = env.get('GITHUB_REF')
+    allowed_ref = ref == 'refs/heads/main' or (
+        event == 'workflow_dispatch' and ref == MANUAL_VERIFY_REF
+    )
     if (env.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'push')
-            or env.get('GITHUB_REF') != 'refs/heads/main'
+            or not allowed_ref
             or env.get('GITHUB_REPOSITORY') != REPO or env.get('GH_REPO') != REPO
             or not re.fullmatch('[a-f0-9]{40}', commit) or git('rev-parse', 'HEAD') != commit):
-        raise SystemExit('Expected a manual run on main at the workflow commit')
+        raise SystemExit('Expected a manual run on main or the permitted verification branch at its workflow commit')
     repo = api('')
     if (repo.get('full_name') != REPO or repo.get('private') is not False
             or repo.get('visibility') != 'public'):

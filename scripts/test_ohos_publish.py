@@ -4,6 +4,7 @@ from unittest.mock import patch
 import ohos_publish as publish
 CURRENT='2.5.67+261'; COMMIT='a'*40; UPSTREAM='5e2d430f2d23806739fae308854d63b5e40d4451'; DIGEST='c'*64
 ENV={'GITHUB_EVENT_NAME':'workflow_dispatch','GITHUB_REF':'refs/heads/main','GITHUB_SHA':COMMIT,'GH_REPO':publish.REPO,'GITHUB_REPOSITORY':publish.REPO}
+VERIFY_ENV={**ENV,'GITHUB_REF':publish.MANUAL_VERIFY_REF}
 class SnapshotTest(unittest.TestCase):
     def setUp(self):
         self.git=patch.object(publish,'git',side_effect=lambda *a: COMMIT if a[0]=='rev-parse' else (f'version: {CURRENT}' if 'pubspec.yaml' in a[0] else '{"upstream":"jiaguoliang2022/guoapp","commit":"'+UPSTREAM+'","version":"'+CURRENT+'"}')); self.git.start(); self.addCleanup(self.git.stop)
@@ -11,10 +12,12 @@ class SnapshotTest(unittest.TestCase):
         self.up=patch.object(publish,'upstream_version',return_value=CURRENT); self.up.start(); self.addCleanup(self.up.stop)
     def test_snapshot_and_tag(self):
         self.assertEqual(publish.snapshot(ENV),(COMMIT,CURRENT,UPSTREAM))
+        self.assertEqual(publish.snapshot(VERIFY_ENV),(COMMIT,CURRENT,UPSTREAM))
         self.assertTrue(publish.snapshot(ENV)[1]=='2.5.67+261')
     def test_guards(self):
         for k,v in [('GITHUB_EVENT_NAME','schedule'),('GITHUB_REF','refs/heads/feat/ohos-poc'),('GH_REPO','another/repo')]:
             with self.subTest(k=k), self.assertRaises(SystemExit): publish.snapshot({**ENV,k:v})
+        with self.assertRaises(SystemExit): publish.snapshot({**VERIFY_ENV,'GITHUB_EVENT_NAME':'push'})
         with patch.object(publish,'api',return_value={'full_name':publish.REPO,'private':True,'visibility':'private'}):
             with self.assertRaises(SystemExit): publish.snapshot(ENV)
     def test_confirmation(self):
