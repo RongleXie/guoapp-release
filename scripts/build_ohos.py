@@ -118,6 +118,14 @@ def read_json5(path):
     return json.loads(re.sub(r',\s*([}\]])', r'\1', source))
 
 
+APP_ETS_FILES = ('EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets')
+
+
+def copy_app_ets(source, target):
+    for filename in APP_ETS_FILES:
+        shutil.copyfile(source / filename, target / filename)
+
+
 def configure(project, source, bundle):
     import yaml
     version = yaml.safe_load((ROOT / 'pubspec.yaml').read_text('utf-8'))['version']
@@ -157,8 +165,7 @@ def configure(project, source, bundle):
             permissions.append({'name': permission})
     entry.write_text(json.dumps(module, indent=2), 'utf-8')
     ets = ohos / 'entry/src/main/ets'
-    for filename in ['EntryAbility.ets', 'MediaControls.ets', 'VideoWindow.ets']:
-        shutil.copyfile(APP / filename, ets / 'entryability' / filename)
+    copy_app_ets(APP, ets / 'entryability')
     shutil.copyfile(APP / 'Index.ets', ets / 'pages/Index.ets')
     target = ohos / 'entry' / CORE
     target.parent.mkdir(exist_ok=True, parents=True)

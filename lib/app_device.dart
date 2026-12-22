@@ -46,6 +46,7 @@ class AppDevice {
   /// 安卓包签名证书 SHA-256 指纹（小写 hex）；非安卓/调试包/读不到为空。
   final String signatureSha256;
   static const channel = MethodChannel('duanju/device');
+  static bool get isHarmonyOS => Platform.operatingSystem == 'ohos';
   static var _televisionMode = false;
 
   /// 当前是否电视形态（壳层按形态判定后同步进来）：

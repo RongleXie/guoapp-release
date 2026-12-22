@@ -13,8 +13,71 @@ AVPlayer 与 MPV 对照仅用于 `scripts/ohos/media_probe/` 生成的独立 Deb
 | `guoapp/ohos/documents` | `select({multiple: bool, suffixes: List<String>}) → List<String>` 和 `save({name: String, bytes: Uint8List}) → String?` |
 | `duanju/media` | Dart 调用 `update`、`clear`，ArkTS 回调 `command` |
 | `guoapp/ohos/pip` | 回调 `pictureInPicturePending`、`pictureInPictureChanged`、`pictureInPictureAction`，Dart 调用 `OhosVideoSurface.switchTo(NativePlayer? player, String? surface)` |
+| `duanju/device` | Dart 调用 `getBrightness() → double`、`setBrightness({brightness: double}) → void`、`resetBrightness() → void`；ArkTS 使用当前 Stage 窗口读写亮度。HarmonyOS 音量手势直接使用 `PlaybackSession` 播放器音量，不通过系统设备音量通道 |
 
 对照应用独占 `guoapp/media_probe`。无参调用依次为 `path() → String`、`prepare() → int`、`play() → void`、`release() → void`。MPV 仅调用 path，播放器与输出面由 media-kit 管理。
+
+## Scenario: HarmonyOS 播放页亮度与音量手势
+
+### 1. Scope / Trigger
+
+- 横屏全屏播放启用了 `swipeLevels` 时，左侧纵向拖动调节窗口亮度，右侧纵向拖动调节当前播放器音量。
+- Android/iOS 保留系统音量与既有亮度处理；HarmonyOS 单独走 `Platform.operatingSystem == 'ohos'` 分支。桌面平台与电视形态不启用触屏滑动层。
+
+### 2. Signatures
+
+- Flutter `AppDevice.brightness() → Future<double?>`、`setBrightness(double) → Future<void>`、`resetBrightness() → Future<void>`。
+- Flutter `PlaybackSession.setVolume(double)` 的输入范围为百分比，普通范围 0–100，启用音量增强时最高 200。
+- ArkTS `DeviceControls.onMethodCall` 通过 `MethodChannel('duanju/device')` 处理 `getBrightness`、`setBrightness`、`resetBrightness`。
+
+### 3. Contracts
+
+- `getBrightness` 返回 0–1 的窗口亮度。若窗口亮度为 `-1`（跟随系统），先读取系统 `SCREEN_BRIGHTNESS_STATUS` 并按 255 归一化；读取失败时返回 0.5 作为手势初值，不能将 `-1` 直接传到 Dart 后夹为 0。
+- `setBrightness` 接收 `{brightness: number}`，限制在 0.01–1 并应用到当前 Stage 窗口。退出播放页面调用 `resetBrightness`，以 `-1` 恢复系统亮度。
+- HarmonyOS 没有本应用注册的系统音量 MethodChannel。音量手势起始值从 `_session.player.state.volume` 取得，拖动时通过 `_session.setVolume` 调整当前媒体播放器。
+- 音量增强开启时，玩家音量 100–200 对应手势值 1–2；关闭增强时显示和应用值限制在 0–1。
+- 新增 ArkTS 文件必须加入 `scripts/build_ohos.py` 的 `APP_ETS_FILES` Stage 复制清单，否则生成工程的 `EntryAbility.ets` 会找不到实现类。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 预期行为 |
+| --- | --- |
+| 目标平台为 Android/iOS | 保持既有系统亮度/音量处理 |
+| 目标平台为 HarmonyOS | 竖向手势回调已注册，亮度走 `duanju/device`，音量走播放器会话 |
+| 窗口亮度跟随系统 | 用系统亮度设置作为初值；读取失败时用 0.5，释放时恢复 `-1` |
+| ArkTS 通道不存在或窗口 API 报错 | Dart 保持安全失败，不崩溃；HAP 构建和设备验收不能宣称通过 |
+| 新 ArkTS 文件未加入 Stage 清单 | Stage 合成测试失败，阻止发布 |
+
+### 5. Good / Base / Bad Cases
+
+- Good: 从亮度 0.7 起手，短距离上滑后亮度在当前位置继续上升，退出播放页恢复系统亮度。
+- Base: 系统亮度设置不可读时从 0.5 起调，仍能平滑工作；音量从当前播放器状态起调。
+- Bad: 把窗口亮度 `-1` 直接传入 Dart，或在 HarmonyOS 上调用未注册的系统音量通道，都会造成亮度骤降或手势悄然失效。
+
+### 6. Tests Required
+
+- `test/swipe_controls_test.dart` 断言 HarmonyOS 与 Android/iOS 启用滑动层，桌面平台默认不启用。
+- 音量纯逻辑测试断言普通值和增强区分别从播放器音量映射到 0–1 和 1–2。
+- `scripts/test_ohos_stage.py` 断言 `DeviceControls.ets` 与其他正式入口 ArkTS 文件一同复制到 Stage。
+- 修改 ArkTS 桥接后运行 `python -B scripts/test_ohos_stage.py`、`flutter test --no-pub test/swipe_controls_test.dart`，并执行实际 HarmonyOS Stage/HAP 构建和真机亮度、音量调节验证。
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```dart
+final current = await AppDevice.volume(); // HarmonyOS 没有注册这个系统音量通道
+if (current == null) return;
+```
+
+#### Correct
+
+```dart
+if (AppDevice.isHarmonyOS) {
+  final next = (playerVolume / 100 + delta).clamp(0.0, volumeBoost ? 2.0 : 1.0);
+  _session.setVolume(next * 100);
+}
+```
 
 ## 3. 数据契约
 

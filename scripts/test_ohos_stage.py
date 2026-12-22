@@ -23,6 +23,19 @@ class StageLifecycleTest(unittest.TestCase):
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.errors = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
 
+    def test_device_controls_arkts_is_included_in_generated_stage(self):
+        source = self.root / 'app'
+        target = self.root / 'stage/entry/src/main/ets/entryability'
+        source.mkdir()
+        target.mkdir(parents=True)
+        for name in ['EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets']:
+            (source / name).write_text(name, encoding='utf-8')
+        build.copy_app_ets(source, target)
+        self.assertEqual(
+            {path.name for path in target.iterdir()},
+            {'EntryAbility.ets', 'DeviceControls.ets', 'MediaControls.ets', 'VideoWindow.ets'},
+        )
+
     def test_default_removes_only_its_own_stage(self):
         existing = self.root / 'guoapp_existing'
         existing.mkdir()

@@ -4,6 +4,7 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
 import { MediaControls } from './MediaControls';
 import { VideoWindow } from './VideoWindow';
+import { DeviceControls } from './DeviceControls';
 
 class Documents implements MethodCallHandler {
   private busy: boolean = false;
@@ -98,6 +99,7 @@ export default class EntryAbility extends FlutterAbility {
   private documents?: MethodChannel;
   private media?: MediaControls;
   private pip?: VideoWindow;
+  private device?: MethodChannel;
 
   configureFlutterEngine(engine: FlutterEngine): void {
     super.configureFlutterEngine(engine);
@@ -106,12 +108,15 @@ export default class EntryAbility extends FlutterAbility {
     this.documents.setMethodCallHandler(new Documents(this.context));
     this.media = new MediaControls(this.context, engine);
     this.pip = new VideoWindow(this.context, engine);
+    this.device = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), 'duanju/device');
+    this.device.setMethodCallHandler(new DeviceControls(this.context));
   }
 
   cleanUpFlutterEngine(engine: FlutterEngine): void {
     this.pip?.dispose();
     this.media?.dispose();
     this.documents?.setMethodCallHandler(null);
+    this.device?.setMethodCallHandler(null);
     super.cleanUpFlutterEngine(engine);
   }
 }
