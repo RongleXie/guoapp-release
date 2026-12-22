@@ -1228,7 +1228,9 @@ class _ModulesPageState extends State<ModulesPage>
             ? tr(
                 '这里集中管理已安装的站源模块：开关禁用后站源从列表隐藏（记录保留），卸载后需重新安装才能用。FongMi 接口的站点在「模块 › 仓库与接口」里管，不在这里。',
               )
-            : tr('内置红果站源，不能删除。'),
+            : tr(
+                '内置红果站源，不能删除。模块功能未开启，所以这里只有红果：在设置「关于」页连点版本号 7 次开启并重启后，出现运行时/仓库与接口/热加载，可安装其他站源模块。',
+              ),
       ),
       if (_store.transformed && installed.isNotEmpty)
         SettingsCard(
@@ -1262,7 +1264,9 @@ class _ModulesPageState extends State<ModulesPage>
         _Note(
           _store.transformed
               ? tr('还没有已安装的站源模块，在仓库与接口输入地址载入，或去热加载里装。')
-              : tr('还没有已安装的站源模块。'),
+              : tr(
+                  '还没有已安装的站源模块。模块功能未开启：在设置「关于」页连点版本号 7 次开启并重启后，这里会出现仓库与接口/热加载可安装。',
+                ),
         )
       else ...[
         if (installed.length > 1) _installedSortRow(),
@@ -1674,9 +1678,13 @@ class _ModulesPageState extends State<ModulesPage>
     final installedCount = _modules?.length;
     return _list([
       _Note(
-        tr(
-          '这里扫描整个 Candy 目录里的 .zip 模块包，进这个页签会自动扫描；老包放在 Candy 根目录、py/js 或其它子目录哪一层都能找到，新包请统一放下面这个 modules 目录。Python/JS 爬虫放进 Candy 根目录的 py、js 文件夹，在「模块 › 仓库与接口」点「本地资源」载入。已安装的站点在应用内部目录里，不会出现在这里。',
-        ),
+        Platform.isAndroid
+            ? tr(
+                '这里扫描整个 Candy 目录里的 .zip 模块包，进这个页签会自动扫描；老包放在 Candy 根目录、py/js 或其它子目录哪一层都能找到，新包请统一放下面这个 modules 目录。Python/JS 爬虫放进 Candy 根目录的 py、js 文件夹，在「模块 › 仓库与接口」点「本地资源」载入。已安装的站点在应用内部目录里，不会出现在这里。',
+              )
+            : tr(
+                '这里扫描 Candy 文件夹里的 .zip 模块包（下载文件夹与文档文件夹下的 Candy 两个位置都扫，老包不丢），进这个页签会自动扫描；老包放在 Candy 文件夹、py/js 或其它子目录哪一层都能找到，新包请统一放下面这个 modules 文件夹。Python/JS 爬虫放进 Candy 文件夹的 py、js 子文件夹，在「模块 › 仓库与接口」点「本地资源」载入。已安装的站点在应用内部目录里，不会出现在这里。',
+              ),
       ),
       GroupCard(
         children: [
@@ -1733,10 +1741,16 @@ class _ModulesPageState extends State<ModulesPage>
             title: Platform.isAndroid
                 ? tr('默认扫描目录（点按复制完整路径）')
                 : tr('热加载扫描目录（点按复制完整路径）'),
-            // 只保留这一个地址，完整显示、整行点按即复制。
-            subtitle:
-                directories?.archivePath ??
-                (Platform.isAndroid ? androidModuleArchivePath : tr('正在读取…')),
+            // 完整磁盘路径显示、整行点按即复制主目录；
+            // PC 双目录时第二行明示旧落点也扫描。
+            subtitle: directories == null
+                ? (Platform.isAndroid ? androidModuleArchivePath : tr('正在读取…'))
+                : directories.scanPaths.length > 1
+                ? tr('{0}\n旧位置 {1} 也会扫描', [
+                    directories.archivePath,
+                    directories.scanPaths.last,
+                  ])
+                : directories.archivePath,
             onTap: directories == null && !Platform.isAndroid
                 ? null
                 : () => _copyPath(
@@ -1765,6 +1779,8 @@ class _ModulesPageState extends State<ModulesPage>
                 busy: _busy,
                 title: file.name,
                 subtitle: [
+                  // PC 双目录同名包靠完整路径区分。
+                  if (!Platform.isAndroid) file.location,
                   if (file.inCandyRoot)
                     tr('Candy 根目录（兼容老包）')
                   else if (file.directoryLabel.isNotEmpty)

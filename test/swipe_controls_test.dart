@@ -1,9 +1,41 @@
 import 'package:duanju_app/playback_preferences.dart';
 import 'package:duanju_app/ui/player/swipe_controls.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 
 void main() {
   group('上下滑换集防误触', () {
+    test('鸿蒙与 Android/iOS 都启用滑动层', () {
+      expect(
+        platformSupportsSwipeControls(
+          platform: TargetPlatform.android,
+          harmonyOS: false,
+        ),
+        isTrue,
+      );
+      expect(
+        platformSupportsSwipeControls(
+          platform: TargetPlatform.iOS,
+          harmonyOS: false,
+        ),
+        isTrue,
+      );
+      expect(
+        platformSupportsSwipeControls(
+          platform: TargetPlatform.linux,
+          harmonyOS: true,
+        ),
+        isTrue,
+      );
+      expect(
+        platformSupportsSwipeControls(
+          platform: TargetPlatform.linux,
+          harmonyOS: false,
+        ),
+        isFalse,
+      );
+    });
+
     test('默认关闭', () {
       expect(const PlaybackPreferences().swipeEpisodes, isFalse);
       expect(PlaybackPreferences.fromJson(const {}).swipeEpisodes, isFalse);

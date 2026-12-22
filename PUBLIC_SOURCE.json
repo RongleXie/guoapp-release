@@ -1,11 +1,11 @@
 {
-  "commit": "8f68cafeea39d66e7911ebeac0104d455969e0a5",
+  "commit": "a742a4fa9fd99c82188c7c53734f0de7daac64f8",
   "upstream": "jiaguoliang2022/guoapp",
   "private": {
     "branch": "feat/ohos-poc",
-    "commit": "f06f29ee313ea1f2589810af937ca8585c4546cd",
+    "commit": "c0d2a72496f525b94de581a9a8b60e592f8c6f1f",
     "patch": null,
     "repository": "RongleXie/guoapp"
   },
-  "version": "2.6.10+304"
+  "version": "2.6.13+307"
 }

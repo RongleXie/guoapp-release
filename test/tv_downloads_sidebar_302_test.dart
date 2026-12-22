@@ -127,17 +127,21 @@ void main() {
       await _key(tester, LogicalKeyboardKey.enter);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
-      // 五入口齐（发现/推荐/我的/下载/设置），首焦内容页签。
-      for (final text in ['发现', '推荐', '我的', '下载', '设置']) {
+      // 七入口齐（发现/推荐/追剧/历史/我的/下载/设置），首焦内容页签。
+      for (final text in ['发现', '推荐', '追剧', '历史', '我的', '下载', '设置']) {
         expect(find.text(text), findsWidgets, reason: text);
       }
       expect(_label(), 'tv-downloads-tab-all');
       // 内容左边缘回侧栏下载项。
       await _key(tester, LogicalKeyboardKey.arrowLeft);
       expect(_label(), 'push-side-downloads');
-      // 上下只移焦不切页：下载→我的→推荐→发现→推荐。
+      // 上下只移焦不切页：下载→我的→历史→追剧→推荐→发现。
       await _key(tester, LogicalKeyboardKey.arrowUp);
       expect(_label(), 'push-nav-mine');
+      await _key(tester, LogicalKeyboardKey.arrowUp);
+      expect(_label(), 'push-nav-history');
+      await _key(tester, LogicalKeyboardKey.arrowUp);
+      expect(_label(), 'push-nav-follow');
       await _key(tester, LogicalKeyboardKey.arrowUp);
       expect(_label(), 'push-side-recommend');
       await _key(tester, LogicalKeyboardKey.arrowUp);
@@ -146,7 +150,7 @@ void main() {
       // 左边缘停住；下回下载，右键进内容页签。
       await _key(tester, LogicalKeyboardKey.arrowLeft);
       expect(_label(), 'push-nav-explore');
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; i < 5; i++) {
         await _key(tester, LogicalKeyboardKey.arrowDown);
       }
       expect(_label(), 'push-side-downloads');
@@ -160,7 +164,7 @@ void main() {
       expect(popped, isFalse);
       // 回栏上到发现 OK：以 result 切页，不叠栈。
       await _key(tester, LogicalKeyboardKey.arrowLeft);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; i < 5; i++) {
         await _key(tester, LogicalKeyboardKey.arrowUp);
       }
       expect(_label(), 'push-nav-explore');
@@ -390,7 +394,7 @@ void main() {
       await _key(tester, LogicalKeyboardKey.enter);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump();
-      // 进批量选转换剧，下到底栏暂停钮 OK：不发 pause 不假成功。
+      // 进批量选转换剧：暂停灰钮跳过焦点链，不发 pause 不假成功。
       await _key(tester, LogicalKeyboardKey.arrowUp);
       await _key(tester, LogicalKeyboardKey.arrowRight);
       expect(_label(), 'tv-downloads-batch');
@@ -402,38 +406,44 @@ void main() {
       for (var i = 0; i < 3; i++) {
         await _key(tester, LogicalKeyboardKey.arrowDown);
       }
-      expect(_label(), startsWith('tv-downloads-bar-'));
-      // 底栏左到导出再右到暂停（bar-1）。
-      for (var i = 0; i < 4 && _label() != 'tv-downloads-bar-0'; i++) {
-        await _key(tester, LogicalKeyboardKey.arrowLeft);
-      }
+      // converting 无可暂停/可继续/已完成集：底栏只有删除
+      // 可用，暂停等灰钮跳过焦点链（305），下键直落删除，
+      // 右边缘停住，不发 pause 不假成功。
+      expect(_label(), 'tv-downloads-bar-4', reason: '禁用钮跳过只落删除');
       await _key(tester, LogicalKeyboardKey.arrowRight);
-      expect(_label(), 'tv-downloads-bar-1');
-      await _key(tester, LogicalKeyboardKey.enter);
-      await tester.pump();
+      expect(_label(), 'tv-downloads-bar-4', reason: '右边缘停删除不落灰钮');
       expect(repo.controls, isEmpty, reason: 'converting 不发 pause');
-      expect(find.text('所选剧没有可执行此操作的集'), findsWidgets);
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pump();
-      // 幽灵剪枝：转换剧任务消失后勾选计数归零。
+      // 幽灵剪枝：转换剧任务消失后勾选计数归零，删除钮
+      // 变禁用后焦点落回首行不困灰钮。
       repo.jobs = [
         job(keepA, 'completed', created: 2),
         job(keepB, 'completed', created: 1),
       ];
       await tester.runAsync(() => overview.refresh());
       await tester.pump();
+      await tester.pump();
       expect(find.text('已选 0 项'), findsOneWidget, reason: '幽灵勾选剪枝');
+      expect(_label(), 'tv-downloads-${keepA.id}', reason: '底栏全禁用落回首行');
       // 全选两部保留：乙失败保留勾选（已选1），甲成功清掉。
       await tester.tap(find.text('全选'));
       await tester.pump();
       expect(find.text('已选 2 项'), findsOneWidget);
+      // 下到底栏（可用导出/保留/删除），左到导出，
+      // 右跳过禁用暂停/继续直落保留（bar-3）。
+      for (
+        var i = 0;
+        i < 6 && !(_label()?.startsWith('tv-downloads-bar-') ?? false);
+        i++
+      ) {
+        await _key(tester, LogicalKeyboardKey.arrowDown);
+      }
+      expect(_label(), startsWith('tv-downloads-bar-'));
       for (var i = 0; i < 4 && _label() != 'tv-downloads-bar-0'; i++) {
         await _key(tester, LogicalKeyboardKey.arrowLeft);
       }
-      for (var i = 0; i < 3; i++) {
-        await _key(tester, LogicalKeyboardKey.arrowRight);
-      }
-      expect(_label(), 'tv-downloads-bar-3');
+      expect(_label(), 'tv-downloads-bar-0', reason: '左到导出已选');
+      await _key(tester, LogicalKeyboardKey.arrowRight);
+      expect(_label(), 'tv-downloads-bar-3', reason: '右跳禁用钮落保留视频');
       await _key(tester, LogicalKeyboardKey.enter);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
@@ -449,6 +459,14 @@ void main() {
       await tester.tap(find.text('保留甲'));
       await tester.pump();
       expect(find.text('已选 1 项'), findsOneWidget);
+      // 点选后焦点在任务行：下到底栏再右到删除。
+      for (
+        var i = 0;
+        i < 4 && !(_label()?.startsWith('tv-downloads-bar-') ?? false);
+        i++
+      ) {
+        await _key(tester, LogicalKeyboardKey.arrowDown);
+      }
       for (var i = 0; i < 5 && _label() != 'tv-downloads-bar-4'; i++) {
         await _key(tester, LogicalKeyboardKey.arrowRight);
       }

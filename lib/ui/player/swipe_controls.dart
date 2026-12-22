@@ -47,6 +47,15 @@ int episodeSwipeStep(double rawOffset) {
 
 enum VerticalSwipeAction { none, brightness, volume, episode }
 
+@visibleForTesting
+bool platformSupportsSwipeControls({
+  required TargetPlatform platform,
+  required bool harmonyOS,
+}) =>
+    harmonyOS ||
+    platform == TargetPlatform.android ||
+    platform == TargetPlatform.iOS;
+
 /// 竖滑落点分工：换集与亮度/音量都开时，画面中间区换集、
 /// 左右两侧调亮度/音量，互不抢手势；只开一个时整屏都是它。
 VerticalSwipeAction verticalSwipeAction({
@@ -396,8 +405,10 @@ class _SwipeControlsState extends State<SwipeControls> {
   Widget build(BuildContext context) {
     final seek =
         widget.enabled &&
-        (defaultTargetPlatform == TargetPlatform.android ||
-            defaultTargetPlatform == TargetPlatform.iOS);
+        platformSupportsSwipeControls(
+          platform: defaultTargetPlatform,
+          harmonyOS: AppDevice.isHarmonyOS,
+        );
     final vertical = seek && (widget.levels || widget.episodes);
     return Stack(
       fit: StackFit.expand,

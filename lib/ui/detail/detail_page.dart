@@ -242,6 +242,13 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       widget.store.playbackPreferences.directPlay;
   late bool _autoplayPending = widget.autoplay || _direct;
   late bool _curtain = widget.autoplay || _direct;
+  Timer? _curtainTimer;
+  int _syncedFreshRevision = 0;
+
+  /// 幕布超时：无缓存且详情 8 秒还没回来（或缓存 id
+  /// 已失效刷新挂住）时落回详情页看加载/错误与重试，
+  /// 不让用户对着幕布无限等；三形态同一口径。
+  static const _curtainTimeout = Duration(seconds: 8);
 
   @override
   void didChangeDependencies() {
@@ -253,6 +260,15 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     )..addListener(_detailsChanged);
     // 选集顺序切换也要重建详情（分组/分页/网格映射随之翻转）。
     _buildListenable ??= Listenable.merge([_details!, EpisodeOrder.reversed]);
+    if (_curtain && _curtainTimer == null) {
+      _curtainTimer = Timer(_curtainTimeout, () {
+        if (!mounted || !_curtain || _watching) return;
+        // 超时后不再自动跳播放页：详情回来由用户点播放/
+        // 重试，避免读详情时被突然拽进播放器。
+        _autoplayPending = false;
+        setState(() => _curtain = false);
+      });
+    }
     _scheduleProbe();
   }
 
@@ -354,6 +370,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _curtainTimer?.cancel();
     _probeTimer?.cancel();
     _handle?.dispose();
     _details?.dispose();
@@ -368,7 +385,9 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       AppScope.of(context).repository.supportsDownloads &&
       widget.store.canDownload;
 
-  bool get _ready => !_details!.loading && _details!.episodes.isNotEmpty;
+  /// 有选集即可播：缓存命中秒开时后台 SWR 还在刷新
+  /// （refreshing）也不挡起播。
+  bool get _ready => _details!.episodes.isNotEmpty;
 
   Future<void> _refresh() async {
     final details = _details!;
@@ -444,14 +463,25 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     final seasons = _details!.seasons;
     _handle?.session.syncSeasons(seasons);
     _watched?.session.syncSeasons(seasons);
+    // SWR 新选集表无感同步进已起播/预开会话：后续集用
+    // 新表，缓存 id 过期且正报错/解析中时会话自动重试。
+    if (_details!.seededFromCache &&
+        _details!.freshRevision != _syncedFreshRevision) {
+      _syncedFreshRevision = _details!.freshRevision;
+      _handle?.session.syncRefreshedDetail(_detail);
+      _watched?.session.syncRefreshedDetail(_detail);
+    }
     _preopen();
-    if (_playWhenReady && !_details!.loading) {
+    if (_playWhenReady && _ready) {
       _playWhenReady = false;
       _autoplayPending = false;
-      if (_ready && _details!.allowed) {
+      if (_details!.allowed) {
         unawaited(_play(_initialIndex, resume: widget.initialEpisode == null));
         return;
       }
+    } else if (_playWhenReady && !_details!.loading && !_details!.refreshing) {
+      // 加载失败/空选集：清待播标记落详情页看错误与重试。
+      _playWhenReady = false;
     }
     unawaited(_autoplay());
   }
@@ -469,9 +499,19 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
 
   Future<void> _autoplay() async {
     final details = _details!;
-    if (!_autoplayPending || !mounted || details.loading) return;
+    if (!_autoplayPending || !mounted) return;
+    if (!_ready) {
+      // 还在首屏加载/后台刷新就等下一次通知；加载已
+      // 结束仍无选集（失败/下架）落详情页看错误与重试，
+      // 不挂幕布。缓存命中时 _ready 立即为真、秒起播。
+      if (!details.loading && !details.refreshing && _curtain) {
+        _autoplayPending = false;
+        setState(() => _curtain = false);
+      }
+      return;
+    }
     _autoplayPending = false;
-    if (_ready && details.allowed) {
+    if (details.allowed) {
       if (_direct) await _awaitVideoSize();
       if (!mounted) return;
       // 入口统一：所有入口点播放都跳播放页（无悬浮窗）。
@@ -487,8 +527,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     }
     if (_curtain) {
       setState(() => _curtain = false);
-    } else if (AppScope.tvLayoutOf(context) &&
-        details.currentIndex == null) {
+    } else if (AppScope.tvLayoutOf(context) && details.currentIndex == null) {
       _televisionDetail.currentState?.focusPlayIfIdle();
     }
   }
@@ -705,17 +744,14 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   /// TV「更多功能→下载选集」要等选集页返回后还焦，故单独
   /// 暴露 Future；手机/PC 调用点仍走上面的 void 入口不变。
   Future<void> _downloadPage() => _coveredByPage(
-    () => openPage<void>(
-      context,
-      (pageContext) {
-        final page = DownloadPickerPage(store: widget.store, detail: _detail);
-        // 下载选集页无 autofocus：TV 形态包一层初始落焦，
-        // 六键进页即有可见焦点环；手机/PC 原样不包。
-        return AppScope.tvLayoutOf(pageContext)
-            ? _TvInitialFocus(child: page)
-            : page;
-      },
-    ),
+    () => openPage<void>(context, (pageContext) {
+      final page = DownloadPickerPage(store: widget.store, detail: _detail);
+      // 下载选集页无 autofocus：TV 形态包一层初始落焦，
+      // 六键进页即有可见焦点环；手机/PC 原样不包。
+      return AppScope.tvLayoutOf(pageContext)
+          ? _TvInitialFocus(child: page)
+          : page;
+    }),
   );
 
   /// 换源播放：其他站源聚搜同名剧，选中后同集自动续播；
@@ -1476,6 +1512,34 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
             details.drama,
           ).whenComplete(() => _televisionDetail.currentState?.refocus()),
         ),
+        onReserve: details.seasons.any((season) => season.upcoming)
+            ? () {
+                final next = details.seasons
+                    .where((season) => season.upcoming)
+                    .firstOrNull;
+                if (next == null) return;
+                unawaited(
+                  _toggleReserve(
+                    details.drama,
+                    expectedDate: DateTime.tryParse(next.drama.onlineDate),
+                  ).whenComplete(
+                    () => _televisionDetail.currentState?.refocus(),
+                  ),
+                );
+              }
+            : null,
+        reserveLabel: details.seasons.any((season) => season.upcoming)
+            ? (_reservations.isReserved(details.drama.id)
+                  ? tr('已预约下一季')
+                  : tr('预约下一季'))
+            : null,
+        onRefresh: details.loading
+            ? null
+            : () => unawaited(
+                _refresh().whenComplete(
+                  () => _televisionDetail.currentState?.refocus(),
+                ),
+              ),
         onRelated: _relatedItems.isNotEmpty
             ? () => unawaited(
                 _openRelatedDialog(
@@ -2793,8 +2857,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                         subtitle: Text(
                           [
                             if (item.category.isNotEmpty) item.category,
-                            if (item.episodeLabel.isNotEmpty)
-                              item.episodeLabel,
+                            if (item.episodeLabel.isNotEmpty) item.episodeLabel,
                             SourceSite.byId(item.source).name,
                           ].join(' · '),
                           maxLines: 1,
@@ -2956,102 +3019,103 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
                               ? null
                               : () => Navigator.pop(sheet, season),
                           child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
-                          child: Row(
-                            spacing: 12,
-                            children: [
-                              SizedBox(
-                                width: 42,
-                                height: 58,
-                                child: DramaCover(
-                                  drama: season.drama,
-                                  radius: 8,
+                            padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+                            child: Row(
+                              spacing: 12,
+                              children: [
+                                SizedBox(
+                                  width: 42,
+                                  height: 58,
+                                  child: DramaCover(
+                                    drama: season.drama,
+                                    radius: 8,
+                                  ),
                                 ),
-                              ),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  spacing: 5,
-                                  children: [
-                                    Row(
-                                      spacing: 8,
-                                      children: [
-                                        DecoratedBox(
-                                          decoration: BoxDecoration(
-                                            color: V3.pillWhite,
-                                            borderRadius: BorderRadius.circular(
-                                              999,
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    spacing: 5,
+                                    children: [
+                                      Row(
+                                        spacing: 8,
+                                        children: [
+                                          DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              color: V3.pillWhite,
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
                                             ),
-                                          ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 9,
-                                              vertical: 2,
-                                            ),
-                                            child: Text(
-                                              tr('第 {0} 季', [season.number]),
-                                              style: const TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w700,
-                                                color: V3.onPillWhite,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 9,
+                                                    vertical: 2,
+                                                  ),
+                                              child: Text(
+                                                tr('第 {0} 季', [season.number]),
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: V3.onPillWhite,
+                                                ),
                                               ),
                                             ),
                                           ),
-                                        ),
-                                        if (status.isNotEmpty)
-                                          Text(
-                                            status,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              color: V3.textPrimary,
+                                          if (status.isNotEmpty)
+                                            Text(
+                                              status,
+                                              style: const TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: V3.textPrimary,
+                                              ),
                                             ),
-                                          ),
-                                      ],
-                                    ),
-                                    Text(
-                                      season.drama.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: V3.textPrimary,
+                                        ],
                                       ),
-                                    ),
-                                    Text(
-                                      [
-                                        SourceSite.byId(
-                                          season.drama.source,
-                                        ).name,
-                                        if (season
-                                            .drama
-                                            .episodeLabel
-                                            .isNotEmpty)
-                                          season.drama.episodeLabel,
-                                        if (season.onlineLabel
-                                            case final label?)
-                                          label,
-                                      ].join(' · '),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: V3.textTertiary,
+                                      Text(
+                                        season.drama.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: V3.textPrimary,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                      Text(
+                                        [
+                                          SourceSite.byId(
+                                            season.drama.source,
+                                          ).name,
+                                          if (season
+                                              .drama
+                                              .episodeLabel
+                                              .isNotEmpty)
+                                            season.drama.episodeLabel,
+                                          if (season.onlineLabel
+                                              case final label?)
+                                            label,
+                                        ].join(' · '),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: V3.textTertiary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              if (current)
-                                const Icon(
-                                  Icons.check_circle_rounded,
-                                  size: 23,
-                                  color: Colors.white,
-                                ),
-                            ],
+                                if (current)
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 23,
+                                    color: Colors.white,
+                                  ),
+                              ],
+                            ),
                           ),
-                        ),
                         ),
                       ),
                     );
@@ -4101,8 +4165,7 @@ class _OtherFollowsDialogState extends State<_OtherFollowsDialog> {
           primary != _doneFocus) {
         return;
       }
-      if (_firstRowFocus.canRequestFocus &&
-          _firstRowFocus.context != null) {
+      if (_firstRowFocus.canRequestFocus && _firstRowFocus.context != null) {
         _firstRowFocus.requestFocus();
       }
     });

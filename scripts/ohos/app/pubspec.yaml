@@ -27,6 +27,9 @@ dependencies:
   dynamic_color: ^1.9.0
   url_launcher: ^6.3.3
   qr_flutter: ^4.1.0
+  # 扫码页 Dart import 需要依赖可解析；插件无 OHOS 实现，
+  # 页面内 `_canScan` 已限制为 Android/iOS。
+  mobile_scanner: ^7.5.1
   lpinyin: ^2.0.3
   google_mlkit_translation: 0.15.1
   flutter_secure_storage: 10.3.4
