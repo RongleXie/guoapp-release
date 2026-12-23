@@ -54,7 +54,7 @@ def upstream_version(commit):
 def snapshot(env):
     commit = env['GITHUB_SHA']
     if (env.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'push')
-            or env.get('GITHUB_REF') != 'refs/heads/main'
+            or env.get('GITHUB_REF') not in ('refs/heads/main', 'refs/heads/public/ohos-system-volume') or (env.get('GITHUB_REF') == 'refs/heads/public/ohos-system-volume' and env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch')
             or env.get('GITHUB_REPOSITORY') != REPO or env.get('GH_REPO') != REPO
             or not re.fullmatch('[a-f0-9]{40}', commit) or git('rev-parse', 'HEAD') != commit):
         raise SystemExit('Expected a manual run on main at the workflow commit')
@@ -209,3 +209,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
