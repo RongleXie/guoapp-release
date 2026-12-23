@@ -2,6 +2,7 @@ import { FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResu
 import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { audio } from '@kit.AudioKit';
 
 // PlaybackSession and MusicPlayer own playback. AVSession only publishes their
 // state and routes transport commands back through the existing Flutter channel.
@@ -15,11 +16,87 @@ export class MediaControls implements MethodCallHandler {
   private next: boolean = false;
   private disposed: boolean = false;
   private pending: Promise<void> = Promise.resolve();
+  private commandPending: Promise<void> = Promise.resolve();
+  private audioSession?: audio.AudioSessionManager;
+  private routingManager?: audio.AudioRoutingManager;
+  private playing: boolean = false;
+  private resumeAfterInterrupt: boolean = false;
+  private readonly audioStateListener = (event: audio.AudioSessionStateChangedEvent): void => {
+    if (this.disposed || !this.session || (!this.playing && !this.resumeAfterInterrupt)) return;
+    switch (event.stateChangeHint) {
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE:
+        this.resumeAfterInterrupt = true;
+        this.command(this.session, 'pause');
+        break;
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_STOP:
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_TIME_OUT_STOP:
+        this.resumeAfterInterrupt = false;
+        this.command(this.session, 'pause');
+        void this.deactivateAudioSession();
+        break;
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_RESUME:
+        if (this.resumeAfterInterrupt) {
+          this.resumeAfterInterrupt = false;
+          this.command(this.session, 'play');
+        }
+        break;
+      default:
+        break;
+    }
+  };
+  private readonly outputDeviceListener = (event: audio.DeviceChangeAction): void => {
+    if (this.disposed || !this.playing || event.type !== audio.DeviceChangeType.DISCONNECT || !this.session) return;
+    // A media output disappearing is the HarmonyOS equivalent of
+    // Android AUDIO_BECOMING_NOISY and iOS routeChange removal.
+    this.resumeAfterInterrupt = false;
+    this.command(this.session, 'pause');
+  };
 
   constructor(context: common.UIAbilityContext, engine: FlutterEngine) {
     this.context = context;
     this.channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), 'duanju/media');
     this.channel.setMethodCallHandler(this);
+    this.installAudioObservers();
+  }
+
+  private installAudioObservers(): void {
+    try {
+      const manager = audio.getAudioManager();
+      this.audioSession = manager.getSessionManager();
+      this.routingManager = manager.getRoutingManager();
+      this.audioSession.on('audioSessionStateChanged', this.audioStateListener);
+      this.routingManager.on(
+        'availableDeviceChange',
+        audio.DeviceUsage.MEDIA_OUTPUT_DEVICES,
+        this.outputDeviceListener
+      );
+    } catch (error) {
+      this.audioSession = undefined;
+      this.routingManager = undefined;
+      console.warn('HarmonyOS audio observers unavailable');
+    }
+  }
+
+  private async activateAudioSession(): Promise<void> {
+    const manager = this.audioSession;
+    if (!manager || manager.isAudioSessionActivated()) return;
+    try {
+      await manager.activateAudioSession({
+        concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_DEFAULT
+      });
+    } catch (error) {
+      console.warn('HarmonyOS audio session activation unavailable');
+    }
+  }
+
+  private async deactivateAudioSession(): Promise<void> {
+    const manager = this.audioSession;
+    if (!manager || !manager.isAudioSessionActivated()) return;
+    try {
+      await manager.deactivateAudioSession();
+    } catch (error) {
+      console.warn('HarmonyOS audio session deactivation unavailable');
+    }
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
@@ -49,7 +126,16 @@ export class MediaControls implements MethodCallHandler {
     const args = new Map<string, Object>();
     args.set('command', name);
     if (position !== undefined) args.set('positionMs', position);
-    this.channel.invokeMethod('command', args);
+    this.commandPending = this.commandPending
+      .then(async () => {
+        if (this.disposed || this.session !== session) return;
+        try {
+          await this.channel.invokeMethod('command', args);
+        } catch (error) {
+          console.warn('HarmonyOS media command failed');
+        }
+      })
+      .catch(() => undefined);
   }
 
   private async create(): Promise<avSession.AVSession> {
@@ -73,6 +159,13 @@ export class MediaControls implements MethodCallHandler {
 
   private async update(call: MethodCall): Promise<void> {
     const playing = call.argument('active') === true && call.argument('playing') === true;
+    this.playing = playing;
+    if (playing) {
+      this.resumeAfterInterrupt = false;
+      await this.activateAudioSession();
+    } else if (!this.resumeAfterInterrupt) {
+      await this.deactivateAudioSession();
+    }
     const background = playing && call.argument('remote') === false;
     if (!background) await this.stop();
     const session = this.session ?? await this.create();
@@ -122,6 +215,9 @@ export class MediaControls implements MethodCallHandler {
 
   private async clear(): Promise<void> {
     try {
+      this.playing = false;
+      this.resumeAfterInterrupt = false;
+      await this.deactivateAudioSession();
       await this.stop();
     } finally {
       const session = this.session;
@@ -147,6 +243,12 @@ export class MediaControls implements MethodCallHandler {
     if (this.disposed) return;
     this.disposed = true;
     this.channel.setMethodCallHandler(null);
+    try {
+      this.audioSession?.off('audioSessionStateChanged', this.audioStateListener);
+      this.routingManager?.off('availableDeviceChange', this.outputDeviceListener);
+    } catch (error) {
+      console.warn('HarmonyOS audio observer cleanup unavailable');
+    }
     this.pending = this.pending.then(() => this.releaseSafely());
   }
 }
