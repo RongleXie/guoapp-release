@@ -1,1 +1,1 @@
-{"private":{"repository":"RongleXie/guoapp","branch":"fix/ohos-platform-parity","patch":null,"commit":"0375cd917897b3d6265a729e5a8e61409b73293b"},"upstream":"jiaguoliang2022/guoapp","version":"2.6.13+307","commit":"a742a4fa9fd99c82188c7c53734f0de7daac64f8"}
+{"upstream":"jiaguoliang2022/guoapp","commit":"a742a4fa9fd99c82188c7c53734f0de7daac64f8","private":{"repository":"RongleXie/guoapp","branch":"fix/ohos-platform-parity","commit":"1bd4dc47d25dcc07366340bfa6f0a5b100871ba5","patch":null},"version":"2.6.13+307"}
