@@ -17,6 +17,8 @@ export class MediaControls implements MethodCallHandler {
   private disposed: boolean = false;
   private pending: Promise<void> = Promise.resolve();
   private commandPending: Promise<void> = Promise.resolve();
+  private audioSessionPending: Promise<void> = Promise.resolve();
+  private deactivateTimer?: number;
   private audioSession?: audio.AudioSessionManager;
   private routingManager?: audio.AudioRoutingManager;
   private playing: boolean = false;
@@ -32,7 +34,7 @@ export class MediaControls implements MethodCallHandler {
       case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_TIME_OUT_STOP:
         this.resumeAfterInterrupt = false;
         this.command(this.session, 'pause');
-        void this.deactivateAudioSession();
+        void this.deactivateAudioSession(true);
         break;
       case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_RESUME:
         if (this.resumeAfterInterrupt) {
@@ -78,25 +80,51 @@ export class MediaControls implements MethodCallHandler {
   }
 
   private async activateAudioSession(): Promise<void> {
+    this.cancelScheduledDeactivation();
     const manager = this.audioSession;
-    if (!manager || manager.isAudioSessionActivated()) return;
-    try {
-      await manager.activateAudioSession({
-        concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_DEFAULT
-      });
-    } catch (error) {
-      console.warn('HarmonyOS audio session activation unavailable');
-    }
+    if (!manager) return;
+    this.audioSessionPending = this.audioSessionPending.then(async () => {
+      if (this.disposed || !this.playing || manager.isAudioSessionActivated()) return;
+      try {
+        await manager.activateAudioSession({
+          concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_DEFAULT
+        });
+      } catch (error) {
+        console.warn('HarmonyOS audio session activation unavailable');
+      }
+    }).catch(() => undefined);
+    await this.audioSessionPending;
   }
 
-  private async deactivateAudioSession(): Promise<void> {
+  private cancelScheduledDeactivation(): void {
+    if (this.deactivateTimer === undefined) return;
+    clearTimeout(this.deactivateTimer);
+    this.deactivateTimer = undefined;
+  }
+
+  private scheduleAudioSessionDeactivation(): void {
+    this.cancelScheduledDeactivation();
+    this.deactivateTimer = setTimeout(() => {
+      this.deactivateTimer = undefined;
+      if (this.disposed || this.playing || this.resumeAfterInterrupt) return;
+      void this.deactivateAudioSession();
+    }, 750);
+  }
+
+  private async deactivateAudioSession(immediate: boolean = false): Promise<void> {
+    this.cancelScheduledDeactivation();
     const manager = this.audioSession;
-    if (!manager || !manager.isAudioSessionActivated()) return;
-    try {
-      await manager.deactivateAudioSession();
-    } catch (error) {
-      console.warn('HarmonyOS audio session deactivation unavailable');
-    }
+    if (!manager) return;
+    this.audioSessionPending = this.audioSessionPending.then(async () => {
+      if (!immediate && (this.playing || this.resumeAfterInterrupt)) return;
+      if (!manager.isAudioSessionActivated()) return;
+      try {
+        await manager.deactivateAudioSession();
+      } catch (error) {
+        console.warn('HarmonyOS audio session deactivation unavailable');
+      }
+    }).catch(() => undefined);
+    await this.audioSessionPending;
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
@@ -164,7 +192,7 @@ export class MediaControls implements MethodCallHandler {
       this.resumeAfterInterrupt = false;
       await this.activateAudioSession();
     } else if (!this.resumeAfterInterrupt) {
-      await this.deactivateAudioSession();
+      this.scheduleAudioSessionDeactivation();
     }
     const background = playing && call.argument('remote') === false;
     if (!background) await this.stop();
@@ -217,7 +245,7 @@ export class MediaControls implements MethodCallHandler {
     try {
       this.playing = false;
       this.resumeAfterInterrupt = false;
-      await this.deactivateAudioSession();
+      await this.deactivateAudioSession(true);
       await this.stop();
     } finally {
       const session = this.session;

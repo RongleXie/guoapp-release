@@ -89,7 +89,14 @@ class PlaybackHandle {
       standby = null;
     } else {
       main = _mpv(decoder);
-      standby = preopen && !AppDevice.lowMemory && !Platform.isIOS
+      // HarmonyOS keeps URL preloading in PlaybackPreloader, but avoids a
+      // second MPV/Surface producer. Concurrent standby output increases
+      // BufferQueue pressure during episode transitions.
+      standby =
+          preopen &&
+              !AppDevice.lowMemory &&
+              !Platform.isIOS &&
+              !AppDevice.isHarmonyOS
           ? _mpv(decoder)
           : null;
     }

@@ -424,6 +424,10 @@ class _VideoOutput {
   }
 
   void _apply() {
+    // On HarmonyOS the native VideoController already owns texture sizing.
+    // A second layout-driven resize races the NativeImage buffer queue during
+    // episode transitions and rotations.
+    if (Platform.operatingSystem == 'ohos') return;
     final params = controller.player.state.videoParams;
     final width = params.dw ?? params.w ?? 0;
     final height = params.dh ?? params.h ?? 0;

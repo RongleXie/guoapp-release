@@ -502,6 +502,7 @@ class PlaybackSession extends ChangeNotifier {
   bool _sleepAtEpisodeEnd = false;
   bool _advancingSeason = false;
   Future<void> _operations = Future<void>.value();
+  Future<void> _standbyStop = Future<void>.value();
   Future<void> _rates = Future<void>.value();
   Future<void> _speedWrites = Future<void>.value();
   int _index;
@@ -2634,6 +2635,8 @@ class PlaybackSession extends ChangeNotifier {
         unawaited(saveProgress());
         _openedIndex = -1;
         await player.stop();
+        await _standbyStop;
+        if (!_current(ticket)) return;
         final previous = _plan;
         _plan = null;
         if (recovery == PlaybackRecoveryAction.alternative) {
@@ -2753,6 +2756,10 @@ class PlaybackSession extends ChangeNotifier {
     unawaited(saveProgress());
     _preloader.pause();
     final ticket = ++_generation;
+    await _standbyStop;
+    if (!_current(ticket)) return;
+    await previous.stop().catchError((Object _) {});
+    if (!_current(ticket)) return;
     _seekSequence++;
     _seekWatchdog?.cancel();
     _pendingError = false;
@@ -2786,7 +2793,6 @@ class PlaybackSession extends ChangeNotifier {
     _openedIndex = index;
     _acceptErrors = true;
     _applyIntroNotice(introSeconds);
-    final stopping = previous.stop().catchError((Object _) {});
     if (previousPlan != null) unawaited(_release(previousPlan.session));
     danmaku.setPlan(plan);
     _notify();
@@ -2796,7 +2802,6 @@ class PlaybackSession extends ChangeNotifier {
       await _prepareVolumeMax(next);
       await next.setVolume(clampVolume(volume, boost: volumeBoost));
       await _setRate(_rate);
-      await stopping;
       await _selectAudio(next, true);
       await _applySubtitles(next, plan);
       if (_current(ticket) && _foreground && _playIntent) await next.play();
@@ -3313,7 +3318,14 @@ class PlaybackSession extends ChangeNotifier {
     _standbyIndex = -1;
     _standbyIntroSeconds = 0;
     _standbyOpen = false;
-    if (opened) unawaited(_standby?.stop().catchError((Object _) {}));
+    if (opened) {
+      final target = _standby;
+      if (target != null) {
+        _standbyStop = _standbyStop.then((_) async {
+          await target.stop().catchError((Object _) {});
+        });
+      }
+    }
     if (plan != null) unawaited(_release(plan.session));
   }
 
@@ -4306,6 +4318,7 @@ class PlaybackSession extends ChangeNotifier {
     try {
       await _operations.catchError((Object _) {});
       await _rates.catchError((Object _) {});
+      await _standbyStop.catchError((Object _) {});
       try {
         await player.dispose().catchError((Object _) {});
       } finally {
