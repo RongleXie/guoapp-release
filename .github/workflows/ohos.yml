@@ -21,7 +21,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
       github.repository == 'RongleXie/guoapp-release' &&
       github.event.repository.visibility == 'public' &&
-      github.ref == 'refs/heads/main'
+      (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/public/ohos-system-volume' && github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -61,3 +61,5 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+
