@@ -2,6 +2,9 @@ import { common } from '@kit.AbilityKit';
 import window from '@ohos.window';
 import settings from '@ohos.settings';
 import { audio } from '@kit.AudioKit';
+import batteryInfo from '@ohos.batteryInfo';
+import hidebug from '@ohos.hidebug';
+import connection from '@ohos.net.connection';
 import { MethodCall, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
 
 export class DeviceControls implements MethodCallHandler {
@@ -58,6 +61,26 @@ export class DeviceControls implements MethodCallHandler {
           result.success(true);
           return;
         }
+        case 'battery': {
+          const batteryLevel = Number(batteryInfo.batterySOC);
+          result.success({
+            level: Number.isFinite(batteryLevel)
+              ? Math.min(Math.max(Math.round(batteryLevel), 0), 100)
+              : 0,
+            charging: batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.ENABLE ||
+              batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.FULL
+          });
+          return;
+        }
+        case 'deviceMemory':
+          result.success(this.systemMemoryBytes());
+          return;
+        case 'lowMemoryDevice':
+          result.success(this.isLowMemoryDevice());
+          return;
+        case 'systemProxy':
+          result.success(await this.systemProxy());
+          return;
         default:
           result.notImplemented();
       }
@@ -104,5 +127,40 @@ export class DeviceControls implements MethodCallHandler {
     } catch (_) {
     }
     return 0.5;
+  }
+
+  private systemMemoryBytes(): number {
+    const memory = hidebug.getSystemMemInfo();
+    const total = Number(memory.totalMem) * 1024;
+    return Number.isFinite(total) && total > 0 ? total : 0;
+  }
+
+  private isLowMemoryDevice(): boolean {
+    const memory = hidebug.getSystemMemInfo();
+    const total = Number(memory.totalMem) * 1024;
+    return total > 0 && total <= 3 * 1024 * 1024 * 1024;
+  }
+
+  private async systemProxy(): Promise<Record<string, Object>> {
+    const proxy = await connection.getDefaultHttpProxy();
+    const host = String(proxy.host ?? '').trim();
+    const port = Number(proxy.port);
+    const formattedHost = host.includes(':') && !host.startsWith('[')
+      ? '[' + host + ']'
+      : host;
+    const address = host.length > 0 && Number.isFinite(port) && port > 0
+      ? 'http://' + formattedHost + ':' + Math.trunc(port)
+      : '';
+    let pac = false;
+    try {
+      pac = connection.getPacFileUrl().trim().length > 0;
+    } catch (_) {
+    }
+    return {
+      http: address,
+      https: address,
+      bypass: proxy.exclusionList ?? [],
+      pac: pac
+    };
   }
 }
