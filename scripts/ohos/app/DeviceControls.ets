@@ -7,6 +7,13 @@ import hidebug from '@ohos.hidebug';
 import connection from '@ohos.net.connection';
 import { MethodCall, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
 
+interface SystemProxyResult {
+  http: string;
+  https: string;
+  bypass: Array<string>;
+  pac: boolean;
+}
+
 export class DeviceControls implements MethodCallHandler {
   private readonly context: common.UIAbilityContext;
   private current?: window.Window;
@@ -141,7 +148,7 @@ export class DeviceControls implements MethodCallHandler {
     return total > 0 && total <= 3 * 1024 * 1024 * 1024;
   }
 
-  private async systemProxy(): Promise<Record<string, Object>> {
+  private async systemProxy(): Promise<SystemProxyResult> {
     const proxy = await connection.getDefaultHttpProxy();
     const host = String(proxy.host ?? '').trim();
     const port = Number(proxy.port);
