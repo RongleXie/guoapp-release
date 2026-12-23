@@ -13,6 +13,10 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(publish.snapshot(ENV),(COMMIT,CURRENT,UPSTREAM))
         self.assertTrue(publish.snapshot(ENV)[1]=='2.5.67+261')
     def test_guards(self):
+        parity = {**ENV, 'GITHUB_REF': 'refs/heads/public/ohos-device-parity'}
+        self.assertEqual(publish.snapshot(parity), (COMMIT, CURRENT, UPSTREAM))
+        with self.assertRaises(SystemExit):
+            publish.snapshot({**parity, 'GITHUB_EVENT_NAME': 'push'})
         for k,v in [('GITHUB_EVENT_NAME','schedule'),('GITHUB_REF','refs/heads/feat/ohos-poc'),('GH_REPO','another/repo')]:
             with self.subTest(k=k), self.assertRaises(SystemExit): publish.snapshot({**ENV,k:v})
         with patch.object(publish,'api',return_value={'full_name':publish.REPO,'private':True,'visibility':'private'}):

@@ -326,6 +326,66 @@ void main() {
       );
     });
 
+    test('鸿蒙电量通道保持统一返回契约', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
+        if (call.method == 'battery') {
+          return {'level': 87, 'charging': true};
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
+      );
+
+      expect(await AppDevice.battery(), (level: 87, charging: true));
+    });
+
+    test('鸿蒙启动探测读取设备内存和低内存状态', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
+        switch (call.method) {
+          case 'deviceMemory':
+            return 8 * 1024 * 1024 * 1024;
+          case 'lowMemoryDevice':
+            return false;
+          default:
+            return null;
+        }
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
+      );
+
+      final device = await AppDevice.detect(
+        operatingSystem: 'ohos',
+        readVersion: () async => '2.6.13',
+      );
+      expect(device.totalMemoryBytes, 8 * 1024 * 1024 * 1024);
+      expect(device.lowMemoryDevice, isFalse);
+    });
+
+    test('鸿蒙电量通道未知值保持空结果', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
+        if (call.method == 'battery') {
+          return null;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
+      );
+
+      expect(await AppDevice.battery(), isNull);
+    });
+
     test('鸿蒙读取版本失败时保留触屏标记和已有版本', () async {
       final device = await AppDevice.detect(
         operatingSystem: 'ohos',

@@ -73,7 +73,21 @@ class AppDevice {
       // 方向键也不应被当作盒子遥控器，触发并保存电视模式。
       final touchscreen = ohos || defaultTargetPlatform == TargetPlatform.iOS;
       var memory = fallback.totalMemoryBytes;
-      if (!ohos) {
+      var lowMemory = fallback.lowMemoryDevice;
+      if (ohos) {
+        try {
+          final value = await channel
+              .invokeMethod<int>('deviceMemory')
+              .timeout(const Duration(seconds: 2));
+          if (value != null && value > 0) memory = value;
+        } catch (_) {}
+        try {
+          final value = await channel
+              .invokeMethod<bool>('lowMemoryDevice')
+              .timeout(const Duration(seconds: 2));
+          if (value != null) lowMemory = value;
+        } catch (_) {}
+      } else {
         try {
           final value = await channel
               .invokeMethod<int>('deviceMemory')
@@ -89,7 +103,7 @@ class AppDevice {
           version: version,
           touchscreen: touchscreen,
           totalMemoryBytes: memory,
-          lowMemoryDevice: fallback.lowMemoryDevice,
+          lowMemoryDevice: lowMemory,
         );
       } catch (_) {
         return AppDevice(
@@ -97,7 +111,7 @@ class AppDevice {
           touchscreen: touchscreen,
           usesCompatibleRendering: fallback.usesCompatibleRendering,
           totalMemoryBytes: memory,
-          lowMemoryDevice: fallback.lowMemoryDevice,
+          lowMemoryDevice: lowMemory,
         );
       }
     }

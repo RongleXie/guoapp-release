@@ -113,7 +113,12 @@ class SystemProxyMonitor with WidgetsBindingObserver {
       ).invokeMapMethod<String, dynamic>('systemProxy');
 
   static void start(Future<void> Function(Map<String, dynamic>) update) {
-    if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) return;
+    if (!Platform.isAndroid &&
+        !Platform.isIOS &&
+        !Platform.isMacOS &&
+        Platform.operatingSystem != 'ohos') {
+      return;
+    }
     _start(update);
   }
 

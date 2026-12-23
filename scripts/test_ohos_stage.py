@@ -34,6 +34,16 @@ class StageLifecycleTest(unittest.TestCase):
         build.copy_app_ets(source, target)
         self.assertEqual({path.name for path in target.iterdir()}, set(names))
 
+    def test_device_controls_contains_platform_parity_channels(self):
+        source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')
+        for method in ['battery', 'deviceMemory', 'lowMemoryDevice', 'systemProxy']:
+            with self.subTest(method=method):
+                self.assertIn("case '%s'" % method, source)
+        for module in ['@ohos.batteryInfo', '@ohos.hidebug', '@ohos.net.connection']:
+            with self.subTest(module=module):
+                self.assertIn(module, source)
+        self.assertIn('result.success(null)', source)
+
     def test_default_removes_only_its_own_stage(self):
         existing = self.root / 'guoapp_existing'
         existing.mkdir()
