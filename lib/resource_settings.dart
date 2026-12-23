@@ -100,17 +100,29 @@ class SystemProxyMonitor with WidgetsBindingObserver {
   }) : _readProxy = readProxy ?? _defaultReadProxy;
 
   static const _defaultInterval = Duration(seconds: 60);
+  static const _readTimeout = Duration(seconds: 3);
   final Future<void> Function(Map<String, dynamic>) update;
   final Duration interval;
   final Future<Map<String, dynamic>?> Function() _readProxy;
   static SystemProxyMonitor? _current;
   Timer? _timer;
-  bool _reading = false;
+  Object? _pending;
 
-  static Future<Map<String, dynamic>?> _defaultReadProxy() =>
-      const MethodChannel(
-        'duanju/device',
-      ).invokeMapMethod<String, dynamic>('systemProxy');
+  static Future<Map<String, dynamic>?> _defaultReadProxy() async {
+    final snapshot = await const MethodChannel(
+      'duanju/device',
+    ).invokeMapMethod<String, dynamic>('systemProxy');
+    // An incomplete response must not silently clear the last working route.
+    final bypass = snapshot?['bypass'];
+    if (snapshot?['http'] is! String ||
+        snapshot?['https'] is! String ||
+        snapshot?['pac'] is! bool ||
+        bypass is! List ||
+        bypass.any((entry) => entry is! String)) {
+      throw const FormatException('Invalid system proxy snapshot');
+    }
+    return snapshot;
+  }
 
   static void start(Future<void> Function(Map<String, dynamic>) update) {
     if (!Platform.isAndroid &&
@@ -145,8 +157,8 @@ class SystemProxyMonitor with WidgetsBindingObserver {
     final state = WidgetsBinding.instance.lifecycleState;
     if (state == null || state == AppLifecycleState.resumed) {
       monitor._startTimer();
+      unawaited(monitor.refresh());
     }
-    unawaited(monitor.refresh());
     return monitor;
   }
 
@@ -168,17 +180,24 @@ class SystemProxyMonitor with WidgetsBindingObserver {
   void _stopTimer() {
     _timer?.cancel();
     _timer = null;
+    _pending = null;
   }
 
   Future<void> refresh() async {
-    if (_reading) return;
-    _reading = true;
+    if (_timer == null || _pending != null) return;
+    final request = _pending = Object();
     try {
-      final result = await _readProxy();
-      if (result != null) await update(result);
-    } catch (_) {
+      final result = await _readProxy().timeout(_readTimeout);
+      if (_pending != request) return;
+      if (result == null) throw StateError('Missing system proxy snapshot');
+      await update(result);
+    } catch (error) {
+      // Keep the last known route. Raw platform errors can contain proxy URLs.
+      if (_pending == request) {
+        debugPrint('System proxy refresh failed (${error.runtimeType})');
+      }
     } finally {
-      _reading = false;
+      if (_pending == request) _pending = null;
     }
   }
 

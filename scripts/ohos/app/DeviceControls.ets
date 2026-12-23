@@ -17,6 +17,7 @@ interface SystemProxyResult {
 export class DeviceControls implements MethodCallHandler {
   private readonly context: common.UIAbilityContext;
   private current?: window.Window;
+  private totalMemoryBytes: number = 0;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -74,10 +75,11 @@ export class DeviceControls implements MethodCallHandler {
             result.success(null);
             return;
           }
+          const chargeState = batteryInfo.chargingStatus;
           result.success({
             level: Math.round(batteryLevel),
-            charging: batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.ENABLE ||
-              batteryInfo.chargingStatus === batteryInfo.BatteryChargeState.FULL
+            charging: chargeState === batteryInfo.BatteryChargeState.ENABLE ||
+              chargeState === batteryInfo.BatteryChargeState.FULL
           });
           return;
         }
@@ -139,14 +141,15 @@ export class DeviceControls implements MethodCallHandler {
   }
 
   private systemMemoryBytes(): number {
+    if (this.totalMemoryBytes > 0) return this.totalMemoryBytes;
     const memory = hidebug.getSystemMemInfo();
     const total = Number(memory.totalMem) * 1024;
-    return Number.isFinite(total) && total > 0 ? total : 0;
+    if (Number.isFinite(total) && total > 0) this.totalMemoryBytes = total;
+    return this.totalMemoryBytes;
   }
 
   private isLowMemoryDevice(): boolean {
-    const memory = hidebug.getSystemMemInfo();
-    const total = Number(memory.totalMem) * 1024;
+    const total = this.systemMemoryBytes();
     return total > 0 && total <= 3 * 1024 * 1024 * 1024;
   }
 

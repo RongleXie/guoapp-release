@@ -343,47 +343,67 @@ void main() {
       expect(await AppDevice.battery(), (level: 87, charging: true));
     });
 
-    test('鸿蒙启动探测读取设备内存和低内存状态', () async {
+    test('鸿蒙启动探测按同一次内存读数确定 3 GiB 分档，未知时保留回退值', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
-        switch (call.method) {
-          case 'deviceMemory':
-            return 8 * 1024 * 1024 * 1024;
-          case 'lowMemoryDevice':
-            return false;
-          default:
-            return null;
-        }
-      });
       addTearDown(
         () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
       );
 
-      final device = await AppDevice.detect(
-        operatingSystem: 'ohos',
-        readVersion: () async => '2.6.13',
-      );
-      expect(device.totalMemoryBytes, 8 * 1024 * 1024 * 1024);
-      expect(device.lowMemoryDevice, isFalse);
+      const gib = 1024 * 1024 * 1024;
+      for (final (value, expected, lowMemory) in [
+        (3 * gib, 3 * gib, true),
+        (3 * gib + 1, 3 * gib + 1, false),
+        (8 * gib, 8 * gib, false),
+        (0, 2 * gib, true),
+        (-1, 2 * gib, true),
+        (null, 2 * gib, true),
+        ('invalid', 2 * gib, true),
+        (PlatformException(code: 'device'), 2 * gib, true),
+      ]) {
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
+          calls.add(call.method);
+          if (value is PlatformException) throw value;
+          return value;
+        });
+        final device = await AppDevice.detect(
+          operatingSystem: 'ohos',
+          readVersion: () async => '2.6.13',
+          fallback: value == 3 * gib
+              ? const AppDevice()
+              : const AppDevice(
+                  totalMemoryBytes: 2 * gib,
+                  lowMemoryDevice: true,
+                ),
+        );
+        expect(calls, ['deviceMemory']);
+        expect(device.totalMemoryBytes, expected, reason: '通道返回 $value');
+        expect(device.lowMemoryDevice, lowMemory, reason: '通道返回 $value');
+      }
     });
 
     test('鸿蒙电量通道未知值保持空结果', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
-        if (call.method == 'battery') {
-          return null;
-        }
-        return null;
-      });
       addTearDown(
         () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
       );
 
-      expect(await AppDevice.battery(), isNull);
+      for (final input in [
+        null,
+        {'level': -1},
+        {'level': 101},
+        {'level': '42'},
+      ]) {
+        messenger.setMockMethodCallHandler(
+          AppDevice.channel,
+          (_) async => input,
+        );
+        expect(await AppDevice.battery(), isNull, reason: '通道返回 $input');
+      }
     });
 
     test('鸿蒙读取版本失败时保留触屏标记和已有版本', () async {
@@ -438,7 +458,6 @@ void main() {
           reason: '$key 文本框',
         );
       }
-
     });
 
     test('touchscreen 未知默认 false，不堵死方向键自救', () {

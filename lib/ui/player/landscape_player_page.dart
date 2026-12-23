@@ -1035,9 +1035,10 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
                 const SizedBox(width: 12),
               ],
-              _FullSystemStatus(
-                active: visible,
+              PlayerSystemStatus(
+                active: visible && widget.videoVisible,
                 showClock: preferences.showClock,
+                isHarmonyOS: AppDevice.isHarmonyOS,
               ),
               const SizedBox(width: 4),
               // 弹幕/设置/选集统一在底胶囊，顶栏右侧只留小窗与锁定，
@@ -1825,85 +1826,90 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
 String _two(int value) => value.toString().padLeft(2, '0');
 
-class _FullSystemStatus extends StatefulWidget {
-  const _FullSystemStatus({required this.active, required this.showClock});
+class PlayerSystemStatus extends StatefulWidget {
+  const PlayerSystemStatus({
+    super.key,
+    required this.active,
+    required this.showClock,
+    required this.isHarmonyOS,
+  });
   final bool active;
   final bool showClock;
+  final bool isHarmonyOS;
 
   @override
-  State<_FullSystemStatus> createState() => _FullSystemStatusState();
+  State<PlayerSystemStatus> createState() => _PlayerSystemStatusState();
 }
 
-class _FullSystemStatusState extends State<_FullSystemStatus> {
-  static const _interval = Duration(seconds: 20);
-  Timer? _clockTimer;
+class _PlayerSystemStatusState extends State<PlayerSystemStatus>
+    with WidgetsBindingObserver {
+  Timer? _refreshTimer;
   DateTime _now = DateTime.now();
-  DateTime? _lastBatteryAt;
-  bool _batteryLoading = false;
+  bool _routeVisible = false;
+  bool _running = false;
+  int _generation = 0;
   ({int level, bool charging})? _battery;
 
   @override
   void initState() {
     super.initState();
-    _sync(fromLifecycle: true);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
-  void didUpdateWidget(_FullSystemStatus oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.active != widget.active) {
-      _sync(fromLifecycle: true);
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeVisible =
+        TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    _sync();
   }
+
+  @override
+  void didUpdateWidget(PlayerSystemStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _sync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _sync();
 
   @override
   void dispose() {
-    _clockTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _refreshTimer?.cancel();
     super.dispose();
   }
 
-  void _sync({required bool fromLifecycle}) {
-    if (!widget.active) {
-      _clockTimer?.cancel();
-      _clockTimer = null;
-      return;
-    }
-    _tick(notify: !fromLifecycle);
-    _clockTimer ??= Timer.periodic(_interval, (_) => _tick(notify: true));
+  void _sync() {
+    final active =
+        widget.active &&
+        _routeVisible &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (_running == active) return;
+    _running = active;
+    _generation++;
+    _refreshTimer?.cancel();
+    if (active) unawaited(_refresh(_generation));
   }
 
-  void _tick({required bool notify}) {
+  Future<void> _refresh(int generation) async {
+    final battery = await AppDevice.battery();
+    if (!mounted || generation != _generation) return;
     final now = DateTime.now();
-    if (now.hour != _now.hour || now.minute != _now.minute) {
-      if (notify && mounted) {
-        setState(() => _now = now);
-      } else {
+    if (battery != _battery ||
+        now.hour != _now.hour ||
+        now.minute != _now.minute) {
+      setState(() {
+        _battery = battery;
         _now = now;
-      }
+      });
     }
-    if (!_batteryLoading &&
-        (_lastBatteryAt == null ||
-            now.difference(_lastBatteryAt!) >= _interval)) {
-      _lastBatteryAt = now;
-      _batteryLoading = true;
-      unawaited(_pollBattery());
-    }
-  }
-
-  Future<void> _pollBattery() async {
-    try {
-      final battery = await AppDevice.battery();
-      if (!mounted) return;
-      if (battery != _battery) {
-        if (widget.active) {
-          setState(() => _battery = battery);
-        } else {
-          _battery = battery;
-        }
-      }
-    } finally {
-      _batteryLoading = false;
-    }
+    // 菜单短暂显示时也能捕捉充拔电。上次读取完成后才安排下一次。
+    final interval = widget.isHarmonyOS
+        ? const Duration(seconds: 2)
+        : const Duration(seconds: 20);
+    _refreshTimer = Timer(interval, () => unawaited(_refresh(generation)));
   }
 
   Widget _batteryMark(({int level, bool charging}) battery) {

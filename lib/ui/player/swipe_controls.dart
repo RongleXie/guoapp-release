@@ -74,6 +74,17 @@ VerticalSwipeAction verticalSwipeAction({
 
 enum _Level { brightness, volume }
 
+// 同侧连续滑动也必须区分请求。读数返回前保留每步位移，以便在边界立即反向。
+class _LevelDrag {
+  _LevelDrag(this.level);
+
+  final _Level level;
+  final pending = <double>[];
+  double? value;
+  bool boosted = false;
+  bool released = false;
+}
+
 /// 横滑快进给系统边缘返回留的边（逻辑像素）：iOS 左缘返回手势
 /// 区约 20，留 28 让快进拖动根本不进手势竞技场；Android 预测式
 /// 返回左右缘都能滑，两边都留。边缘起滑归返回，稍靠里起滑归快进，
@@ -127,10 +138,7 @@ class SwipeControls extends StatefulWidget {
 class _SwipeControlsState extends State<SwipeControls> {
   int? _seekFrom;
   double _seekOffset = 0;
-  _Level? _level;
-  double? _value;
-  double _pending = 0;
-  bool _boostApplied = false;
+  _LevelDrag? _levelDrag;
   double? _episodeOffset;
   VerticalSwipeAction _verticalAction = VerticalSwipeAction.none;
   DateTime? _episodeSwitchedAt;
@@ -154,13 +162,13 @@ class _SwipeControlsState extends State<SwipeControls> {
     super.didUpdateWidget(oldWidget);
     if (!widget.enabled) {
       _seekCancel();
-      _levelEnd();
+      _levelCancel();
       _episodeCancel();
       return;
     }
     // 设置中途关掉对应手势，正在进行的那一路立即取消，不留半截状态。
     if (!widget.episodes) _episodeCancel();
-    if (!widget.levels) _levelEnd();
+    if (!widget.levels || oldWidget.session != widget.session) _levelCancel();
   }
 
   int get _duration => _session.player.state.duration.inMilliseconds;
@@ -196,60 +204,84 @@ class _SwipeControlsState extends State<SwipeControls> {
   }
 
   Future<void> _levelStart(_Level level) async {
-    setState(() {
-      _level = level;
-      _value = null;
-      _pending = 0;
-      _boostApplied = false;
-    });
-    // 音量增强开启且已在增强区时，手势值域为 0–2：0–1 是系统音量，
-    // 1–2 是播放器增益（100%–200%），从当前增益接着滑。
-    final playerVolume = _session.player.state.volume;
-    if (level == _Level.volume && _session.volumeBoost && playerVolume > 100) {
-      _boostApplied = true;
-      _apply(1 + (playerVolume - 100) / 100 + _pending);
+    final drag = _levelDrag = _LevelDrag(level);
+    final reading = level == _Level.brightness
+        ? AppDevice.brightness()
+        : AppDevice.volume();
+    final value = await reading.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () => null,
+    );
+    if (!mounted || _levelDrag != drag) return;
+    if (value == null) return _levelCancel();
+    var initial = value.clamp(0.0, 1.0);
+    if (level == _Level.volume) {
+      // 实体键可能已调低系统音量。只有系统仍在满档时才从播放器增益接着滑。
+      final gain = _session.player.state.volume;
+      drag.boosted = gain > 100;
+      if (_session.volumeBoost && drag.boosted && initial == 1) {
+        initial = (gain / 100).clamp(1.0, 2.0);
+      }
+    }
+    drag.value = initial;
+    if (drag.pending.isEmpty) {
+      _badgeRevision.value++;
       return;
     }
-    final value = await (level == _Level.brightness
-        ? AppDevice.brightness()
-        : AppDevice.volume());
-    if (!mounted || _level != level || _value != null) return;
-    if (value == null) return setState(() => _level = null);
-    _apply(value + _pending);
+    final limit = _levelLimit(drag);
+    for (final delta in drag.pending) {
+      initial = (initial + delta).clamp(0.0, limit);
+    }
+    drag.pending.clear();
+    _apply(drag, initial);
+    if (drag.released) _levelCancel();
   }
 
+  double _levelLimit(_LevelDrag drag) =>
+      drag.level == _Level.volume && _session.volumeBoost ? 2.0 : 1.0;
+
   void _levelUpdate(DragUpdateDetails details) {
-    if (_level == null) return;
+    final drag = _levelDrag;
+    if (drag == null) return;
     final delta = -details.delta.dy / context.size!.height;
-    if (_value case final value?) {
-      _apply(value + delta);
+    if (drag.value case final value?) {
+      _apply(drag, (value + delta).clamp(0.0, _levelLimit(drag)));
     } else {
-      _pending += delta;
+      drag.pending.add(delta);
     }
   }
 
-  void _apply(double value) {
-    final boost = _level == _Level.volume && _session.volumeBoost;
-    final next = value.clamp(0.0, boost ? 2.0 : 1.0);
-    _value = next;
+  void _apply(_LevelDrag drag, double next) {
+    final previous = drag.value!;
+    drag.value = next;
     _badgeRevision.value++;
-    if (_level == _Level.brightness) {
+    if (drag.level == _Level.brightness) {
       unawaited(AppDevice.setBrightness(next));
     } else if (next <= 1) {
       unawaited(AppDevice.setVolume(next));
-      if (_boostApplied) {
-        _boostApplied = false;
+      if (drag.boosted) {
+        drag.boosted = false;
         _session.setVolume(100);
       }
     } else {
-      unawaited(AppDevice.setVolume(1));
-      _boostApplied = true;
-      _session.setVolume(100 + (next - 1) * 100);
+      if (previous < 1) unawaited(AppDevice.setVolume(1));
+      drag.boosted = true;
+      _session.setVolume(next * 100);
     }
   }
 
   void _levelEnd() {
-    if (_level != null) setState(() => _level = null);
+    final drag = _levelDrag;
+    if (drag != null && drag.pending.isNotEmpty) {
+      // 短滑已松手，读数返回后只写一次。新触点、取消或离开播放页都会作废它。
+      drag.released = true;
+      return;
+    }
+    _levelCancel();
+  }
+
+  void _levelCancel() {
+    if (_levelDrag != null) setState(() => _levelDrag = null);
   }
 
   int get _episodeStep => episodeSwipeStep(_episodeOffset ?? 0);
@@ -314,7 +346,7 @@ class _SwipeControlsState extends State<SwipeControls> {
 
   void _verticalCancel() {
     _verticalAction = VerticalSwipeAction.none;
-    _levelEnd();
+    _levelCancel();
     _episodeCancel();
   }
 
@@ -439,15 +471,22 @@ class _SwipeControlsState extends State<SwipeControls> {
             onVerticalDragUpdate: vertical ? _verticalUpdate : null,
             onVerticalDragEnd: vertical ? _verticalEnd : null,
             onVerticalDragCancel: vertical ? _verticalCancel : null,
-            child: widget.child,
+            // 已经赢得手势竞技场的拖动收到 PointerCancel 也可能触发 onEnd。
+            child: Listener(
+              onPointerDown: (_) {
+                if (_levelDrag?.released == true) _levelCancel();
+              },
+              onPointerCancel: (_) => _levelCancel(),
+              child: widget.child,
+            ),
           ),
         ),
         ValueListenableBuilder<int>(
           valueListenable: _badgeRevision,
           builder: (context, _, _) {
             final episodeBadge = _episodeBadge();
-            final level = _level;
-            final value = _value;
+            final level = _levelDrag?.level;
+            final value = _levelDrag?.value;
             return FadePresence(
               child: _seekFrom != null
                   ? _badge(_seekLabel())
