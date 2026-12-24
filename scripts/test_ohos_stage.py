@@ -53,6 +53,16 @@ class StageLifecycleTest(unittest.TestCase):
         self.assertIn('.width(0)', source)
         self.assertIn('.height(0)', source)
 
+    def test_pip_prefers_background_auto_start_with_manual_fallback(self):
+        source = (build.APP / 'VideoWindow.ets').read_text(encoding='utf-8')
+        self.assertIn('controller.setAutoStartEnabled(true)', source)
+        self.assertIn('this.context.moveAbilityToBackground()', source)
+        self.assertIn('backgroundRequested', source)
+        self.assertIn('using manual start', source)
+        self.assertIn('await controller.startPiP()', source)
+        self.assertIn('Settings can disable automatic PiP', source)
+        self.assertIn('setTimeout(() =>', source)
+
     def test_device_memory_uses_one_total_memory_source(self):
         source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')
         self.assertEqual(source.count('hidebug.getSystemMemInfo()'), 1)

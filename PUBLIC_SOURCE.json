@@ -2,8 +2,8 @@
   "commit": "64b24ed44722cd63a7197988f4e8807c1ac0aec1",
   "upstream": "jiaguoliang2022/guoapp",
   "private": {
-    "branch": "feat/ohos-poc",
-    "commit": "02a5723d7c83edd38ae60f48055fb161d5c622f6",
+    "branch": "fix/ohos-pip-background-entry",
+    "commit": "4231bf6f9a7c891c7c203115b4c26bac48806b34",
     "patch": null,
     "repository": "RongleXie/guoapp"
   },

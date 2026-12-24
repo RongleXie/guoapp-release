@@ -486,9 +486,9 @@ class PictureInPicture extends ChangeNotifier {
   }
 
   Future<void> _enterSystem(double aspectRatio) async {
-    if (_ios || _ohos) {
+    if (_ios) {
       _setPending();
-    } else {
+    } else if (!_ohos) {
       _timer?.cancel();
       _pending = true;
       notifyListeners();

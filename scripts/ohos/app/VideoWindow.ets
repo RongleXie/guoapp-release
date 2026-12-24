@@ -11,6 +11,7 @@ export class VideoWindow implements MethodCallHandler {
   private controller?: PiPWindow.PiPController;
   private active: boolean = false;
   private pending: Promise<void> = Promise.resolve();
+  private autoStartTimer?: number;
 
   constructor(context: common.UIAbilityContext, engine: FlutterEngine) {
     this.context = context;
@@ -84,13 +85,40 @@ export class VideoWindow implements MethodCallHandler {
     const controller = this.controller;
     controller.updateContentSize(width, height);
     if (call.method === 'enterPictureInPicture') {
-      await controller.startPiP();
+      // Prefer the mobile path: the UIAbility leaves foreground and the
+      // system starts PiP automatically. Keep explicit start as fallback for
+      // devices or settings that reject background transitions.
+      let backgroundRequested = false;
+      try {
+        controller.setAutoStartEnabled(true);
+        await this.context.moveAbilityToBackground();
+        backgroundRequested = true;
+        this.autoStartTimer = setTimeout(() => {
+          this.autoStartTimer = undefined;
+          if (controller !== this.controller || this.active) return;
+          // Settings can disable automatic PiP without rejecting the
+          // background transition. Recover with the explicit path.
+          controller.setAutoStartEnabled(false);
+          controller.startPiP().catch((error: Error) => {
+            console.warn('PiP auto start did not produce a window', error);
+          });
+        }, 1500);
+      } catch (error) {
+        if (this.autoStartTimer !== undefined) {
+          clearTimeout(this.autoStartTimer);
+          this.autoStartTimer = undefined;
+        }
+        controller.setAutoStartEnabled(false);
+        console.warn('PiP auto background start unavailable, using manual start', error);
+        await controller.startPiP();
+      }
       if (controller !== this.controller) {
         await controller.stopPiP().catch(() => {});
         result.error('pip', 'PiP surface detached', null);
         return;
       }
       status.set('requested', true);
+      status.set('backgroundRequested', backgroundRequested);
       result.success(status);
     } else if (call.method === 'updatePictureInPicture') {
       controller.setAutoStartEnabled(call.argument('autoEnter') === true);
@@ -108,6 +136,10 @@ export class VideoWindow implements MethodCallHandler {
     controller.on('stateChange', (state: PiPWindow.PiPState) => {
       if (controller !== this.controller) return;
       if (state === PiPWindow.PiPState.ABOUT_TO_START) {
+        if (this.autoStartTimer !== undefined) {
+          clearTimeout(this.autoStartTimer);
+          this.autoStartTimer = undefined;
+        }
         this.channel.invokeMethod('pictureInPicturePending', null);
       } else if (state === PiPWindow.PiPState.STARTED) {
         this.changed(true, surface.getXComponentSurfaceId());
@@ -140,6 +172,10 @@ export class VideoWindow implements MethodCallHandler {
   }
 
   private async release(): Promise<void> {
+    if (this.autoStartTimer !== undefined) {
+      clearTimeout(this.autoStartTimer);
+      this.autoStartTimer = undefined;
+    }
     const controller = this.controller;
     this.controller = undefined;
     if (!controller) return;
