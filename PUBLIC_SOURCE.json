@@ -4,7 +4,7 @@
   "private": {
     "repository": "RongleXie/guoapp",
     "branch": "fix/ohos-device-parity",
-    "commit": "14d25ef90d01bddd75f557dd4f19f6124bead544",
+    "commit": "2cc5988adccb76e35782a17984b48edcf45caf6f",
     "patch": null
   },
   "version": "2.6.13+307"
