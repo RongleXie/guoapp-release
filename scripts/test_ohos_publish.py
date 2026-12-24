@@ -13,8 +13,12 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(publish.snapshot(ENV),(COMMIT,CURRENT,UPSTREAM))
         self.assertTrue(publish.snapshot(ENV)[1]=='2.5.67+261')
     def test_guards(self):
-        for k,v in [('GITHUB_EVENT_NAME','schedule'),('GITHUB_REF','refs/heads/feat/ohos-poc'),('GH_REPO','another/repo')]:
+        branch_env = {**ENV,'GITHUB_REF':'refs/heads/ohos-preview'}
+        self.assertEqual(publish.snapshot(branch_env),(COMMIT,CURRENT,UPSTREAM))
+        for k,v in [('GITHUB_EVENT_NAME','schedule'),('GH_REPO','another/repo')]:
             with self.subTest(k=k), self.assertRaises(SystemExit): publish.snapshot({**ENV,k:v})
+        with self.assertRaises(SystemExit):
+            publish.snapshot({**ENV,'GITHUB_EVENT_NAME':'push','GITHUB_REF':'refs/heads/ohos-preview'})
         with patch.object(publish,'api',return_value={'full_name':publish.REPO,'private':True,'visibility':'private'}):
             with self.assertRaises(SystemExit): publish.snapshot(ENV)
     def test_confirmation(self):

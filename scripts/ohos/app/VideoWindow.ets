@@ -48,6 +48,9 @@ export class VideoWindow implements MethodCallHandler {
     const status = new Map<string, Object>();
     status.set('supported', supported);
     status.set('active', this.active);
+    if (this.active && surface !== undefined) {
+      status.set('surface', surface.getXComponentSurfaceId());
+    }
     if (call.method === 'pictureInPictureStatus') {
       result.success(status);
       return;
@@ -140,7 +143,6 @@ export class VideoWindow implements MethodCallHandler {
     const controller = this.controller;
     this.controller = undefined;
     if (!controller) return;
-    if (this.active) this.changed(false, '');
     try {
       controller.setAutoStartEnabled(false);
       controller.off('stateChange');
@@ -149,6 +151,7 @@ export class VideoWindow implements MethodCallHandler {
       console.warn('PiP window already closed');
     }
     await controller.stopPiP().catch(() => {});
+    if (this.active) this.changed(false, '');
   }
 
   dispose(): void {

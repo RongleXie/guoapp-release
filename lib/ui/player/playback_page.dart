@@ -978,6 +978,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget build(BuildContext context) {
     final live = MediaQuery.of(context);
     final ios = Platform.isIOS;
+    final ohos = Platform.operatingSystem == 'ohos';
     final shown = ios
         ? _pip.systemWindowActive
         : _pip.shown || _pip.leaving && live.size != _media?.size;
@@ -1011,25 +1012,32 @@ class _PlaybackPageState extends State<PlaybackPage> {
           ),
         ),
         if (!shown) _infiniteOverlay(),
-        if (ios && shown)
-          Scaffold(
-            body: Center(
-              child: OutlinedButton(
-                onPressed: () => unawaited(_enterMini()),
-                child: Text(tr('返回播放器')),
-              ),
-            ),
-          )
-        else if (shown)
-          _pip.window
-              ? MiniWindowView(
-                  handle: widget.handle,
-                  onRestore: () => unawaited(_restore()),
-                  onClose: () => unawaited(_close()),
-                )
-              : PictureInPictureView(handle: widget.handle),
+        if (shown) _pipOverlay(ios: ios, ohos: ohos),
       ],
     );
+  }
+
+  Widget _pipOverlay({required bool ios, required bool ohos}) {
+    if (ios) {
+      return Scaffold(
+        body: Center(
+          child: OutlinedButton(
+            onPressed: () => unawaited(_enterMini()),
+            child: Text(tr('返回播放器')),
+          ),
+        ),
+      );
+    }
+    if (_pip.shouldRenderFlutterPipOverlay(shown: true, harmonyOS: ohos)) {
+      return _pip.window
+          ? MiniWindowView(
+              handle: widget.handle,
+              onRestore: () => unawaited(_restore()),
+              onClose: () => unawaited(_close()),
+            )
+          : PictureInPictureView(handle: widget.handle);
+    }
+    return const ColoredBox(color: Colors.black);
   }
 
   Widget _page(BuildContext context, {required bool videoVisible}) {

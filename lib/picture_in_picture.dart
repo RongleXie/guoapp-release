@@ -87,6 +87,8 @@ class PictureInPicture extends ChangeNotifier {
   bool _windowPassthrough = false;
   double? _windowRatio;
   Timer? _timer;
+  Timer? _ohosPendingTimer;
+  DateTime? _ohosPendingSince;
   Map<String, Object>? _sent;
   IOSPictureInPicturePlayback? _iosSent;
   DateTime? _iosSentAt;
@@ -112,6 +114,14 @@ class PictureInPicture extends ChangeNotifier {
   bool get active => _active || _ios && _pending;
   bool get systemWindowActive => _active;
 
+  bool get isHarmonyOS => _ohos;
+
+  /// The Flutter PiP video view is only used by platforms whose system PiP
+  /// consumes the Flutter video surface. HarmonyOS owns the video through the
+  /// ArkUI XComponent Surface instead.
+  bool shouldRenderFlutterPipOverlay({required bool shown, bool? harmonyOS}) =>
+      shown && !(harmonyOS ?? _ohos);
+
   Future<void> _status() async {
     final revision = _surfaceRevision;
     try {
@@ -120,6 +130,15 @@ class PictureInPicture extends ChangeNotifier {
       );
       _supported = status?['supported'] == true;
       _iosPossible = status?['possible'] == true;
+      if (_ohos && status?['active'] == true) {
+        final surface = status?['surface'];
+        if (surface is String && surface.isNotEmpty) {
+          _surfaceId = surface;
+          if (_nativePlayer != null && !_active) {
+            await _switchSurface(surface);
+          }
+        }
+      }
       // 回前台对账：系统展开画中画后若状态回调丢失，
       // 以原生真实状态为准退出小窗视图，别停在无控件画面。
       if (!_ios &&
@@ -193,12 +212,10 @@ class PictureInPicture extends ChangeNotifier {
           onAction?.call(action);
         }
       case 'pictureInPictureSeek':
-        if (arguments
-            case {
-              'generation': final int generation,
-              'offset': final int offset,
-            }
-            when _ios) {
+        if (arguments case {
+          'generation': final int generation,
+          'offset': final int offset,
+        } when _ios) {
           final position = await onSeek?.call(
             generation,
             Duration(microseconds: offset),
@@ -224,16 +241,38 @@ class PictureInPicture extends ChangeNotifier {
   void _setPending() {
     _pending = true;
     _timer?.cancel();
-    _timer = Timer(const Duration(seconds: 2), () {
-      if (!_pending) return;
-      _pending = false;
-      notifyListeners();
-    });
+    _ohosPendingSince ??= DateTime.now();
+    _ohosPendingTimer?.cancel();
+    if (_ohos) {
+      _ohosPendingTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        unawaited(_status());
+        final since = _ohosPendingSince;
+        if (since != null &&
+            DateTime.now().difference(since) >= const Duration(seconds: 15) &&
+            _pending &&
+            !_active) {
+          _ohosPendingTimer?.cancel();
+          _ohosPendingTimer = null;
+          _ohosPendingSince = null;
+          _pending = false;
+          notifyListeners();
+        }
+      });
+    } else {
+      _timer = Timer(const Duration(seconds: 2), () {
+        if (!_pending) return;
+        _pending = false;
+        notifyListeners();
+      });
+    }
     notifyListeners();
   }
 
   void _setActive(bool active) {
     _timer?.cancel();
+    _ohosPendingTimer?.cancel();
+    _ohosPendingTimer = null;
+    _ohosPendingSince = null;
     _leaving = _active && !active;
     _active = active;
     _pending = false;
@@ -248,6 +287,10 @@ class PictureInPicture extends ChangeNotifier {
 
   void _lifecycleChanged(AppLifecycleState state) {
     if (_ios || state == AppLifecycleState.inactive) return;
+    if (_ohos) {
+      if (state == AppLifecycleState.resumed) unawaited(_status());
+      return;
+    }
     if (state == AppLifecycleState.resumed && _active) {
       // 已回前台却还记着小窗：向原生对账，展开后恢复播放页控件。
       unawaited(_status());
@@ -366,6 +409,11 @@ class PictureInPicture extends ChangeNotifier {
   }
 
   void clear() {
+    _timer?.cancel();
+    _ohosPendingTimer?.cancel();
+    _ohosPendingTimer = null;
+    _ohosPendingSince = null;
+    _pending = false;
     if (_ohos) {
       if (_nativePlayer == null && _sent == null && _surfaceId == null) return;
       _nativePlayer = null;
