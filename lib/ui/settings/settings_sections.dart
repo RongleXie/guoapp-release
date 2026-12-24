@@ -30,7 +30,12 @@ import '../app_scope.dart';
 import '../player/custom_speed_slider.dart';
 import '../player/danmaku_settings.dart';
 import '../modules/module_hotload.dart';
+import '../../listen/listen_page.dart';
+import '../../remote/scan_push_page.dart';
+import '../../reserve/reserve_page.dart';
+import '../../stats/watch_stats_page.dart';
 import '../modules/modules_page.dart';
+import '../music/music_page.dart';
 import '../player/direct_play_page.dart';
 import '../shell/app_shell.dart' show openPage;
 import '../update_prompt.dart';
@@ -46,25 +51,31 @@ import 'mihomo_settings.dart';
 import 'settings_rows.dart';
 import 'player_bindings_settings.dart';
 import 'storage_view.dart';
+import 'lan_merge_card.dart';
 import 'sync_settings.dart';
 
-/// 分组按使用频率排：播放/外观/弹幕/下载在前，备份与站源相关居中，
-/// 低频与危险项（代理、控制、用户、重置）收进后面与「高级」。
-/// 只留新版界面，设置只有一套。
+/// 分组按使用频率分两层（309 Jordan 拍板）：常用组前置
+/// （播放/外观/模块/数据中心/下载/弹幕/用户），低频与危险
+/// 组（存储/网络与代理/控制/高级/关于）收进「高级设置」
+/// 折叠，默认折叠、展开后逐组可达，搜索与深链直达时自动
+/// 展开，不留死路。枚举顺序即分组列顺序；枚举名保留旧名
+/// （backup 即数据中心），深链与既有引用不断。只留新版界面。
 enum SettingsGroup {
   playback('播放', Icons.play_arrow_rounded, Color(0xFFFF375F)),
   appearance('外观', Icons.palette_rounded, Color(0xFFFF9500)),
-  danmaku('弹幕', Icons.subtitles_rounded, Color(0xFF64D2FF)),
-  download('下载', Icons.download_rounded, Color(0xFF0A84FF)),
-  backup('备份', Icons.backup_rounded, Color(0xFFBF5AF2)),
-  storage('存储', Icons.folder_rounded, Color(0xFFFFD60A)),
-  // 307：模块入口进设置侧栏（此前只在「我的」管理员瓷砖，
-  // PC 用户在设置里找不到）。入口常显，内容显隐仍按定版：
+  // 模块入口常显（307 起进设置侧栏），内容显隐仍按定版：
   // 未开启模块功能时只露已安装，开启方法在组内明示。
   modules('模块', Icons.extension_rounded, Color(0xFF6366F1)),
+  // 数据中心（309）：备份导出/恢复、WebDAV 自动同步、
+  // 6 位换机码、扫码推送合成一页一个入口，功能不删只整合。
+  backup('数据中心', Icons.backup_rounded, Color(0xFFBF5AF2)),
+  download('下载', Icons.download_rounded, Color(0xFF0A84FF)),
+  danmaku('弹幕', Icons.subtitles_rounded, Color(0xFF64D2FF)),
+  users('用户', Icons.manage_accounts_rounded, Color(0xFFFF6482)),
+  // 以下为高级折叠层：默认折叠在「高级设置」展开行之后。
+  storage('存储', Icons.folder_rounded, Color(0xFFFFD60A)),
   proxy('网络与代理', Icons.language_rounded, Color(0xFF64D2FF)),
   bindings('控制', Icons.keyboard_rounded, Color(0xFF5E5CE6)),
-  users('用户', Icons.manage_accounts_rounded, Color(0xFFFF6482)),
   advanced('高级', Icons.tune_rounded, Color(0xFF8E8E93)),
   about('关于', Icons.info_rounded, Color(0xFF8E8E93));
 
@@ -75,6 +86,12 @@ enum SettingsGroup {
 
   /// 分组彩色圆图标色（手机列表与分栏左栏共用）。
   final Color color;
+
+  /// 是否在高级折叠层（默认折叠，见设置页展开行）。
+  bool get advancedTier => switch (this) {
+    storage || proxy || bindings || advanced || about => true,
+    _ => false,
+  };
 
   bool visibleFor({required bool television}) => switch (this) {
     bindings => desktopPlatform && !television,
@@ -191,19 +208,26 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
     keywords: '诊断 日志 崩溃 闪退 播放诊断 diagnostic log crash',
     group: SettingsGroup.about,
   ),
+  // 数据中心整合入口（309）：旧习惯搜「备份」同样直达本组，
+  // 备份/同步/换机/扫码四件事一页齐，不再分散找入口。
+  (
+    title: tr('数据中心'),
+    keywords: '数据中心 备份 同步 换机 扫码推送 迁移 还原',
+    group: SettingsGroup.backup,
+  ),
   (
     title: tr('导出与恢复备份'),
-    keywords: '备份 导出 恢复 导入 还原',
+    keywords: '备份 导出 恢复 导入 还原 数据中心',
     group: SettingsGroup.backup,
   ),
   (
     title: tr('WebDAV 云同步'),
-    keywords: '同步 webdav 坚果云 云端 自动同步 冲突',
+    keywords: '同步 webdav 坚果云 云端 自动同步 冲突 数据中心',
     group: SettingsGroup.backup,
   ),
   (
     title: tr('换机迁移'),
-    keywords: '换机 迁移 配对码 新设备 转移',
+    keywords: '换机 迁移 配对码 新设备 转移 数据中心 同步码',
     group: SettingsGroup.backup,
   ),
   (
@@ -311,6 +335,29 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
     keywords: '模块 站源 接口 仓库 热加载 py js 爬虫 安装 卸载',
     group: SettingsGroup.modules,
   ),
+  // 308「我的」并入设置：原瓷砖入口逐项进索引，搜得到直达组内行。
+  (
+    title: tr('听歌'),
+    keywords: '听歌 音乐 落雪 音源 歌单 歌词',
+    group: SettingsGroup.playback,
+  ),
+  (title: tr('听剧'), keywords: '听剧 只留声音 后台继续', group: SettingsGroup.playback),
+  (
+    title: tr('扫码推送'),
+    keywords: '扫码 推送 二维码 配置 记录 脚本 同步 数据中心',
+    group: SettingsGroup.backup,
+  ),
+  (title: tr('预约'), keywords: '预约 下一季 更新提醒 新季', group: SettingsGroup.about),
+  (
+    title: tr('观看统计'),
+    keywords: '观看统计 时长 统计 偏爱 日历',
+    group: SettingsGroup.advanced,
+  ),
+  (
+    title: tr('切换用户'),
+    keywords: '我的 切换用户 管理员 普通用户 访客 账号',
+    group: SettingsGroup.users,
+  ),
   (title: tr('崩溃上报'), keywords: '崩溃 上报 闪退 堆栈', group: SettingsGroup.about),
   (
     title: tr('兼容渲染模式'),
@@ -382,13 +429,22 @@ bool settingsSearchEntryVisible(
   SettingsSearchEntry entry, {
   required bool television,
   bool? harmonyOSOverride,
-  // PC 照 TV 版式：七入口历史独立侧栏、播放走 TV 骨架，
+  // PC 照 TV 版式：六入口历史独立侧栏、播放走 TV 骨架，
   // 历史导航/竖屏样式/直达播放三项不渲染也不搜出。
   bool pcTvLayout = false,
   // 测试注入：englishActive 是全局语言态、翻译可用性走
   // dart:io 平台判据，测试宿主上凑不齐真值组合。生产不传。
   bool? englishActiveOverride,
   bool? translationSupportedOverride,
+  // 以下为运行时状态幽灵项（310）：对应行条件渲染，搜索
+  // 结果必须同条件过滤，否则搜得到点进去找不到。生产由
+  // 设置页传真值；不传时按「未知」保守处理（见各分支）。
+  bool? androidExoEngine,
+  bool? platformIsIosOverride,
+  bool? platformIsAndroidOverride,
+  String? proxyMode,
+  bool? canDownload,
+  bool? profileProtected,
 }) {
   final title = entry.title;
   bool matches(String source) => title == tr(source);
@@ -456,6 +512,21 @@ bool settingsSearchEntryVisible(
       harmonyOSOverride: harmonyOSOverride,
     );
   }
+  // 预开下一集：iOS 不渲染；Android 选 ExoPlayer 时不渲染
+  // （standby 播放器只在 mpv 路径，见 _playback 条件）。
+  if (matches('预开下一集')) {
+    return !(platformIsIosOverride ?? Platform.isIOS) &&
+        !((platformIsAndroidOverride ?? Platform.isAndroid) &&
+            (androidExoEngine ?? false));
+  }
+  // 代理地址行只在连接方式=手动时渲染；非手动搜「代理」
+  // 仍有「连接方式」结果可达，不留幽灵行。
+  if (matches('代理地址')) return proxyMode == 'manual';
+  // 下载目录只在有下载权限时渲染（StorageView 条件）；
+  // 清理缓存/删除全部数据恒渲染，不在此过滤。
+  if (matches('下载目录')) return canDownload ?? true;
+  // 锁定当前用户只在当前用户设了密码时渲染（UsersView 条件）。
+  if (matches('锁定当前用户')) return profileProtected ?? false;
   return true;
 }
 
@@ -601,7 +672,7 @@ class SettingsSection extends StatelessWidget {
             SettingsTile(
               title: tr('怎么开启模块功能'),
               subtitle: tr(
-                '在「关于」页连点版本号 7 次开启并重启，模块页会出现仓库与接口/热加载；载入你的配置地址后站源模块才显示，未载入时只有红果',
+                '在「高级设置」展开后的「关于」页连点版本号 7 次开启并重启，模块页会出现仓库与接口/热加载；载入你的配置地址后站源模块才显示，未载入时只有红果',
               ),
               icon: Icons.key_rounded,
             ),
@@ -764,6 +835,32 @@ class SettingsSection extends StatelessWidget {
             icon: Icons.folder_open_rounded,
             onTap: () =>
                 open(tr('本地 / 网址播放'), (_) => DirectPlayView(store: store)),
+          ),
+        ],
+      ),
+      // 308 原「我的」听歌/听剧并入播放组（手机「我的」
+      // 娱乐组同入口，打开同一批页面）。
+      SectionHeader(
+        title: tr('听歌与听剧'),
+        padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
+      ),
+      SettingsCard(
+        children: [
+          SettingsTile(
+            title: tr('听歌'),
+            subtitle: tr('落雪音源 · 歌单与歌词'),
+            icon: Icons.music_note_outlined,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () =>
+                openPage<void>(context, (_) => MusicPage(store: store)),
+          ),
+          SettingsTile(
+            title: tr('听剧'),
+            subtitle: tr('只留声音 · 后台继续'),
+            icon: Icons.headphones_outlined,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () =>
+                openPage<void>(context, (_) => ListenPage(store: store)),
           ),
         ],
       ),
@@ -1347,8 +1444,49 @@ class SettingsSection extends StatelessWidget {
     StorageView(store: store),
   ];
 
+  /// 数据中心一页聚合（309）：备份导出/恢复、WebDAV 自动
+  /// 同步、6 位换机码、扫码推送四件事只留这一个入口，
+  /// 分段明示、流程一句话说清；底层功能与老备份格式不动，
+  /// 数据不丢。原「我的」扫码推送直达入口已改指本页，
+  /// 影视配置页的扫码接收是配置上下文入口、保留。
   List<Widget> _backup(BuildContext context) => [
+    _Note(
+      tr(
+        '换设备或保数据都在这一页：两台同 Wi-Fi 打开本页，智能互联点设备一次双向合并；'
+        '不在同一 Wi-Fi 可导出备份、开启 WebDAV 自动同步，或用换机迁移、扫码推送直接传。',
+      ),
+    ),
+    SectionHeader(
+      title: tr('智能互联'),
+      padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
+    ),
+    LanMergeCard(store: store),
+    SectionHeader(
+      title: tr('手机与电视互传'),
+      padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
+    ),
+    SettingsCard(
+      children: [
+        SettingsTile(
+          title: tr('扫码推送'),
+          subtitle: tr('收配置/记录/脚本 · 推配置/记录'),
+          icon: Icons.qr_code_2_rounded,
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () =>
+              openPage<void>(context, (_) => ScanPushPage(store: store)),
+        ),
+      ],
+    ),
+    SectionHeader(
+      title: tr('备份与恢复'),
+      padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
+    ),
     _BackupCard(store: store),
+    if (Platform.operatingSystem != 'ohos')
+      SectionHeader(
+        title: tr('同步与换机'),
+        padding: const EdgeInsets.fromLTRB(14, 7, 0, 2),
+      ),
     if (Platform.operatingSystem != 'ohos')
       SyncSettingsCard(store: store, open: open),
   ];
@@ -1493,8 +1631,10 @@ class SettingsSection extends StatelessWidget {
   ) async {
     final address = await showDialog<String>(
       context: context,
-      builder: (_) =>
-          _ProxyDialog(initial: settings.sourceProxies[group]?.url ?? ''),
+      builder: (_) => _ProxyDialog(
+        initial: settings.sourceProxies[group]?.url ?? '',
+        store: store,
+      ),
     );
     if (address == null || !context.mounted) return;
     // 清空保存 = 解除该站源单独代理（296 P2 清空输入
@@ -1514,7 +1654,7 @@ class SettingsSection extends StatelessWidget {
   ) async {
     final address = await showDialog<String>(
       context: context,
-      builder: (_) => _ProxyDialog(initial: settings.proxyUrl),
+      builder: (_) => _ProxyDialog(initial: settings.proxyUrl, store: store),
     );
     if (address == null || !context.mounted) return;
     await _saveResource(
@@ -1526,6 +1666,19 @@ class SettingsSection extends StatelessWidget {
   }
 
   List<Widget> _advanced(BuildContext context) => [
+    // 308 原「我的」观看统计并入高级组首卡。
+    SettingsCard(
+      children: [
+        SettingsTile(
+          title: tr('观看统计'),
+          subtitle: tr('时长 · 偏爱 · 日历'),
+          icon: Icons.bar_chart_rounded,
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () =>
+              openPage<void>(context, (_) => WatchStatsPage(store: store)),
+        ),
+      ],
+    ),
     SettingsCard(
       children: [
         SettingsTile(
@@ -1699,6 +1852,16 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
+          // 308 原「我的」预约并入关于组通知段，与追剧
+          // 更新提醒同段（预约下一季、更新时提醒）。
+          SettingsTile(
+            title: tr('预约'),
+            subtitle: tr('下一季 · 更新提醒'),
+            icon: Icons.notifications_active_outlined,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () =>
+                openPage<void>(context, (_) => ReservePage(store: store)),
+          ),
           SwitchTile(
             title: tr('追剧更新提醒'),
             subtitle: tr('追的剧更新新集或上线新季时发系统通知提醒，同一集只提醒一次'),
@@ -1824,12 +1987,17 @@ class _AnnouncementTileState extends State<_AnnouncementTile> {
   Future<void> _open() async {
     setState(() => _busy = true);
     try {
-      final latest = await Announcements.fetchLatest();
+      final result = await Announcements.fetchLatestChecked();
       if (!mounted) return;
+      final latest = result.announcement;
       if (latest == null || latest.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(tr('暂无公告'))));
+        // 失败与暂无公告分开明说（310）：网络拉不到不说成
+        // 「暂无公告」，免得用户以为作者没发、也不知道重试。
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.failed ? tr('公告加载失败，请检查网络后重试') : tr('暂无公告')),
+          ),
+        );
         return;
       }
       await showAnnouncementDialog(context, latest);
@@ -1913,6 +2081,10 @@ class _IgnoredUpdateTileState extends State<_IgnoredUpdateTile> {
   }
 }
 
+/// 红果模块手动检查（310）：副标题常显当前模块版本与上次
+/// 检查时间/结论（自动检查也刷新，native 落盘回读），点按
+/// 结果区分已更新/已是最新/检查失败原因/探活回滚，不再
+/// 把已最新与失败混成一句。
 class _HongguoUpdateTile extends StatefulWidget {
   const _HongguoUpdateTile();
 
@@ -1922,17 +2094,71 @@ class _HongguoUpdateTile extends StatefulWidget {
 
 class _HongguoUpdateTileState extends State<_HongguoUpdateTile> {
   var _busy = false;
+  var _loaded = false;
+  BundledModuleUpdateResult? _result;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loaded) return;
+    _loaded = true;
+    AppScope.of(context).repository.bundledModuleUpdateStatus().then((result) {
+      if (mounted) setState(() => _result = result);
+    }, onError: (_) {});
+  }
+
+  String _statusText(BundledModuleUpdateResult result) =>
+      switch (result.status) {
+        BundledModuleUpdateStatus.updated => tr('已更新'),
+        BundledModuleUpdateStatus.latest => tr('已是最新'),
+        BundledModuleUpdateStatus.failed => tr('检查失败'),
+        BundledModuleUpdateStatus.rolledBack => tr('新版不可用，已保留上一版'),
+        BundledModuleUpdateStatus.skipped => tr('未检查'),
+        BundledModuleUpdateStatus.never => tr('未检查'),
+      };
+
+  String get _subtitle {
+    final result = _result;
+    if (result == null) return tr('点按检查内置红果站源新版');
+    final version = result.currentVersion.isEmpty
+        ? tr('当前版本未知')
+        : tr('当前版本 {0}', [result.currentVersion]);
+    final checkedAt = result.checkedAt;
+    if (checkedAt == null) return '$version · ${tr('尚未检查过')}';
+    String two(int value) => value.toString().padLeft(2, '0');
+    final time =
+        '${checkedAt.year}-${two(checkedAt.month)}-${two(checkedAt.day)} '
+        '${two(checkedAt.hour)}:${two(checkedAt.minute)}';
+    return '$version · ${tr('上次检查 {0}', [time])} · ${_statusText(result)}';
+  }
 
   Future<void> _check() async {
     setState(() => _busy = true);
     String message;
     try {
-      final version = await AppScope.of(
+      final result = await AppScope.of(
         context,
       ).repository.updateBundledModules();
-      message = version.isEmpty
-          ? tr('红果模块已是最新，或检查失败已保留当前版本')
-          : tr('红果模块已更新到 {0}', [version]);
+      if (mounted) setState(() => _result = result);
+      message = switch (result.status) {
+        BundledModuleUpdateStatus.updated => tr('红果模块已更新到 {0}', [
+          result.currentVersion,
+        ]),
+        BundledModuleUpdateStatus.latest => tr('红果模块已是最新（当前版本 {0}）', [
+          result.currentVersion,
+        ]),
+        BundledModuleUpdateStatus.rolledBack => tr('红果模块更新未生效：{0}', [
+          result.message,
+        ]),
+        BundledModuleUpdateStatus.failed => tr('红果模块检查失败，已保留当前版本 {0}：{1}', [
+          result.currentVersion,
+          result.message,
+        ]),
+        BundledModuleUpdateStatus.skipped || BundledModuleUpdateStatus.never =>
+          result.message.isEmpty
+              ? tr('红果模块未检查更新')
+              : tr('红果模块未检查更新：{0}', [result.message]),
+      };
     } catch (failure) {
       message = tr('红果模块检查失败：{0}', [failure]);
     } finally {
@@ -1948,6 +2174,7 @@ class _HongguoUpdateTileState extends State<_HongguoUpdateTile> {
   @override
   Widget build(BuildContext context) => SettingsTile(
     title: tr('检查红果模块更新'),
+    subtitle: _subtitle,
     value: _busy ? tr('检查中') : null,
     busy: _busy,
     onTap: _check,
@@ -2230,8 +2457,9 @@ class _Note extends StatelessWidget {
 }
 
 class _ProxyDialog extends StatefulWidget {
-  const _ProxyDialog({required this.initial});
+  const _ProxyDialog({required this.initial, required this.store});
   final String initial;
+  final LocalStore store;
 
   @override
   State<_ProxyDialog> createState() => _ProxyDialogState();
@@ -2270,6 +2498,15 @@ class _ProxyDialogState extends State<_ProxyDialog> {
         controller: _address,
         autofocus: true,
         url: true,
+        // 309 TV 代理长地址手动输入+扫码钮；手机提交
+        // 回填走确定逻辑直接保存。
+        scanStore: widget.store,
+        scanTitle: tr('发送代理地址到糖果'),
+        scanHint: tr('粘贴代理地址（http/https/socks5），点发送后填入电视并保存。'),
+        scanPlaceholder: 'http://127.0.0.1:7890',
+        scanValidate: (text) =>
+            RegExp(r'^(https?|socks5)://[^/\s]+').hasMatch(text),
+        scanInvalidMessage: tr('代理地址不对，填 http、https 或 socks5 开头的地址'),
         onSubmitted: (_) => _submit(),
         decoration: InputDecoration(
           hintText: 'http://127.0.0.1:7890',

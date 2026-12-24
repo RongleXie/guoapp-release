@@ -51,16 +51,58 @@ func (router *proxyRouter) reportPACFailure(host string, err error) {
 	}
 }
 
-func (proxy nativeSystemProxy) resolve(request *http.Request) (*url.URL, error) {
-	host := strings.ToLower(request.URL.Hostname())
+// HarmonyOS exclusionList matches DNS labels, not shell patterns. A wildcard
+// only applies when the list contains no other kind of entry.
+func harmonyProxyBypass(host string, exceptions []string) bool {
+	if len(exceptions) == 0 {
+		return false
+	}
+	host = strings.TrimSuffix(host, ".")
+	ip := net.ParseIP(host)
+	starsOnly := true
+	for _, entry := range exceptions {
+		rule := strings.ToLower(strings.TrimSpace(entry))
+		if rule == "*" {
+			continue
+		}
+		starsOnly = false
+		if _, name, ok := strings.Cut(rule, "://"); ok {
+			rule = strings.TrimSuffix(name, "/")
+		}
+		rule = strings.TrimSuffix(rule, ".")
+		if ip != nil {
+			if strings.HasPrefix(rule, "[") && strings.HasSuffix(rule, "]") {
+				rule = rule[1 : len(rule)-1]
+			}
+			if ip.Equal(net.ParseIP(rule)) {
+				return true
+			}
+		} else if rule != "" && (host == rule || (strings.HasSuffix(host, "."+rule) && net.ParseIP(rule) == nil)) {
+			return true
+		}
+	}
+	return starsOnly
+}
+
+func (proxy nativeSystemProxy) bypasses(host string) bool {
+	if AppPlatform == "ohos" {
+		return harmonyProxyBypass(host, proxy.Bypass)
+	}
 	for _, exception := range proxy.Bypass {
 		exception = strings.ToLower(strings.TrimSpace(exception))
 		if exception == "<local>" && !strings.Contains(host, ".") && net.ParseIP(host) == nil {
-			return nil, nil
+			return true
 		}
 		if matched, _ := path.Match(exception, host); exception != "" && matched {
-			return nil, nil
+			return true
 		}
+	}
+	return false
+}
+
+func (proxy nativeSystemProxy) resolve(request *http.Request) (*url.URL, error) {
+	if proxy.bypasses(strings.ToLower(request.URL.Hostname())) {
+		return nil, nil
 	}
 	address := proxy.HTTP
 	if request.URL.Scheme == "https" {

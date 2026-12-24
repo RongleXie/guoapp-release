@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app_language.dart';
 import '../../app_update.dart';
 import '../../local_store.dart';
+import '../../playback_preferences.dart';
 import '../../resource_settings_editor.dart';
 import '../app_scope.dart';
 import '../shell/app_shell.dart';
@@ -293,6 +294,17 @@ class _SettingsPageState extends State<SettingsPage> {
   final _searchFocus = FocusNode(debugLabel: 'settings-search');
   final _clearFocus = FocusNode(debugLabel: 'settings-search-clear');
 
+  /// 高级折叠展开行焦点（309）：进左栏上下链，常用组之后、
+  /// 高级组之前；OK/右键/点按展开或收起高级组。
+  final _advancedToggleFocus = FocusNode(
+    debugLabel: 'settings-advanced-toggle',
+  );
+
+  /// 高级组是否展开：默认折叠；深链直达高级组时初始展开，
+  /// 搜索选中/切到高级组自动展开（见 _commitGroup），
+  /// 不让折叠变成死路。
+  late var _advancedExpanded = widget.initialGroup?.advancedTier ?? false;
+
   /// 搜索结果行焦点节点（按结果序号复用，页销毁时统一释放；
   /// 结果变少时多余节点只是不在树上，不逐个 dispose 免得
   /// 拆掉正挂着的节点）。SettingsTile 不收 focusNode，遥控
@@ -348,6 +360,19 @@ class _SettingsPageState extends State<SettingsPage> {
   String _query = '';
 
   @override
+  void initState() {
+    super.initState();
+    // 深链直达高级组：折叠层已初始展开，但该组行可能在
+    // 左栏屏外未构建、autofocus 落空；首帧滚到该行落焦。
+    if (widget.initialGroup?.advancedTier ?? false) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_keyNav || !settingsSplit(context)) return;
+        _focusLeftNode(_groupFocus[_group.index], _groupChainNodes);
+      });
+    }
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _editor ??= ResourceSettingsEditor(
@@ -371,6 +396,7 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     _searchFocus.dispose();
     _clearFocus.dispose();
+    _advancedToggleFocus.dispose();
     for (final node in _resultFocus) {
       node.dispose();
     }
@@ -406,7 +432,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return switch (group) {
       SettingsGroup.appearance =>
         displayModes[platformDisplayMode(store.displayMode)] ?? '',
-      SettingsGroup.playback => tr('倍速、清晰度、解码与手势'),
+      SettingsGroup.playback => tr('听歌、听剧、倍速、清晰度与解码'),
       SettingsGroup.danmaku => tr('字号、颜色、显示区域与屏蔽词'),
       SettingsGroup.bindings =>
         Platform.isWindows
@@ -418,15 +444,72 @@ class _SettingsPageState extends State<SettingsPage> {
         Platform.isAndroid ? tr('默认画质、同时下载数量、自动导出') : tr('默认画质、VIP 集、同时下载数量'),
       SettingsGroup.storage => tr('下载目录、清理缓存、删除全部数据'),
       SettingsGroup.modules => tr('安装、启用/停用、删除站源模块'),
-      SettingsGroup.backup => tr('备份、WebDAV 同步与换机迁移'),
+      SettingsGroup.backup => tr('备份恢复、WebDAV 同步、换机迁移与扫码推送'),
       SettingsGroup.proxy => tr('连接方式、代理地址'),
       SettingsGroup.users => tr('当前：{0}', [store.profile.name]),
-      SettingsGroup.advanced => tr('重置播放设置、重置全部设置'),
+      SettingsGroup.advanced => tr('观看统计、重置播放设置、重置全部设置'),
       SettingsGroup.about =>
         scope.version.isEmpty
             ? tr('版本未知')
             : tr('版本 {0}', [formatDisplayVersion(scope.version)]),
     };
+  }
+
+  /// 当前形态可见的常用组（折叠层外，顺序即枚举序）。
+  List<SettingsGroup> get _commonGroups => [
+    for (final group in SettingsGroup.values)
+      if (!group.advancedTier &&
+          group.visibleFor(television: AppScope.of(context).television))
+        group,
+  ];
+
+  /// 当前形态可见的高级组（折叠层内；展开后才进分组列）。
+  List<SettingsGroup> get _advancedGroups => [
+    for (final group in SettingsGroup.values)
+      if (group.advancedTier &&
+          group.visibleFor(television: AppScope.of(context).television))
+        group,
+  ];
+
+  /// 左栏链节点序：常用组 -> 高级展开行 ->（展开时）高级组。
+  List<FocusNode> get _groupChainNodes => [
+    for (final group in _commonGroups) _groupFocus[group.index],
+    _advancedToggleFocus,
+    if (_advancedExpanded)
+      for (final group in _advancedGroups) _groupFocus[group.index],
+  ];
+
+  /// 回左栏当前分组的落点：当前组在高级折叠层且已收起时
+  /// 分组行不在树上，落展开行，不悬空、不吞键。
+  FocusNode get _currentGroupNode =>
+      focusNodeAttached(_groupFocus[_group.index])
+      ? _groupFocus[_group.index]
+      : _advancedToggleFocus;
+
+  /// 展开/收起高级组（展开行 OK/右键/点按共用）。收起时
+  /// 取消待切的高级组、高亮回当前组；左栏焦点正停在被
+  /// 收起的高级组上则回展开行，详情焦点不动。
+  void _toggleAdvanced() {
+    final expanding = !_advancedExpanded;
+    if (!expanding) {
+      if (_pendingGroup?.advancedTier ?? false) _cancelPendingGroup();
+      if (_highlight.value.advancedTier) _highlight.value = _group;
+    }
+    setState(() => _advancedExpanded = expanding);
+    if (!expanding) {
+      final primary = FocusManager.instance.primaryFocus;
+      final at = _groupFocus.indexOf(primary ?? _advancedToggleFocus);
+      if (at >= 0 && SettingsGroup.values[at].advancedTier) {
+        _postFrame(() => focusSync(_advancedToggleFocus));
+      }
+    }
+  }
+
+  /// 焦点落展开行：不切组。取消路过分组的待切防抖、高亮
+  /// 回当前组，停在展开行时详情不偷偷换组。
+  void _onAdvancedToggleFocus() {
+    _cancelPendingGroup();
+    _highlight.value = _group;
   }
 
   List<SettingsSearchEntry> get _searchResults {
@@ -448,6 +531,12 @@ class _SettingsPageState extends State<SettingsPage> {
               entry,
               television: television,
               pcTvLayout: AppScope.pcTvLayoutOf(context),
+              androidExoEngine:
+                  widget.store.playbackPreferences.androidEngine ==
+                  AndroidPlayerEngine.exoplayer,
+              proxyMode: _editor?.settings?.proxyMode,
+              canDownload: widget.store.canDownload,
+              profileProtected: widget.store.profile.protected,
             ) &&
             terms.every(
               (term) =>
@@ -686,7 +775,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (focusNodeAttached(opener)) {
         revealFocus(opener!);
       } else {
-        focusSync(_groupFocus[_group.index]);
+        focusSync(_currentGroupNode);
       }
     });
   }
@@ -726,9 +815,17 @@ class _SettingsPageState extends State<SettingsPage> {
     _cancelPendingGroup();
     _suppressGuardGroup = null;
     _highlight.value = group;
-    if (group == _group && _subpage == null) return;
+    // 切到高级组（搜索直达/点按/方向键落定）自动展开折叠
+    // 层，当前组行始终在左栏可见、可回落。
+    if (group == _group && _subpage == null) {
+      if (group.advancedTier && !_advancedExpanded) {
+        setState(() => _advancedExpanded = true);
+      }
+      return;
+    }
     setState(() {
       _group = group;
+      if (group.advancedTier) _advancedExpanded = true;
       _subpage = null;
       _opener = null;
       _subpageSnapshot = null;
@@ -765,7 +862,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _guardedSwitch(SettingsGroup group) async {
     _suppressGuardGroup = group;
-    if (await _confirmDiscardSubpage(restoreFocus: _groupFocus[_group.index])) {
+    if (await _confirmDiscardSubpage(restoreFocus: _currentGroupNode)) {
       if (mounted) _commitGroup(group);
     } else if (mounted) {
       _highlight.value = _group;
@@ -782,7 +879,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _onGroupFocus(group);
       return;
     }
-    unawaited(_selectImmediate(group, restoreFocus: _groupFocus[_group.index]));
+    unawaited(_selectImmediate(group, restoreFocus: _currentGroupNode));
   }
 
   /// 立即切组（点按/搜索选结果）：过未保存拦截才切；
@@ -848,7 +945,7 @@ class _SettingsPageState extends State<SettingsPage> {
           if (focusNodeAttached(restore)) {
             revealFocus(restore!);
           } else {
-            focusSync(_groupFocus[_group.index]);
+            focusSync(_currentGroupNode);
           }
         });
       }
@@ -986,9 +1083,9 @@ class _SettingsPageState extends State<SettingsPage> {
   /// - 用户：当前用户行（不是第一个用户）；
   /// - mihomo 子页：开启/停止代理开关（不是刷新图标钮）。
   /// 其余分组/子页遍历首项本身即当前值或首个有意义动作
-  /// （外观语言、弹幕显示开关、下载默认画质、备份导出、
-  /// 代理连接方式、控制老板键、高级重置播放设置（有确认
-  /// 弹窗）、WebDAV 地址框、换机发送、诊断导出、本地
+  /// （外观语言、弹幕显示开关、下载默认画质、数据中心
+  /// 导出备份、代理连接方式、控制老板键、高级观看统计
+  /// （308 并入）、WebDAV 地址框、换机发送、诊断导出、本地
   /// 播放、用户编辑用户名），不另设偏好。
   FocusNode? _preferredDetailFocus() {
     if (_subpage != null) {
@@ -1015,7 +1112,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ? _preferredDetailFocus() ?? _firstDetailFocus()
         : _enterDetailTarget();
     if (target() case final node?) {
-      revealFocus(node, fallback: () => focusSync(_groupFocus[_group.index]));
+      revealFocus(node, fallback: () => focusSync(_currentGroupNode));
       return;
     }
     // 子页异步加载期无可聚焦项（mihomo 状态等）：焦点已随
@@ -1038,7 +1135,7 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       if (target() case final node?) {
         timer.cancel();
-        revealFocus(node, fallback: () => focusSync(_groupFocus[_group.index]));
+        revealFocus(node, fallback: () => focusSync(_currentGroupNode));
       }
     });
   }
@@ -1060,18 +1157,12 @@ class _SettingsPageState extends State<SettingsPage> {
         return;
       }
       if (_entryFocus(entry) case final target?) {
-        revealFocus(
-          target,
-          fallback: () => focusSync(_groupFocus[_group.index]),
-        );
+        revealFocus(target, fallback: () => focusSync(_currentGroupNode));
         return;
       }
       if (++attempts > 18) {
         if (_enterDetailTarget() case final target?) {
-          revealFocus(
-            target,
-            fallback: () => focusSync(_groupFocus[_group.index]),
-          );
+          revealFocus(target, fallback: () => focusSync(_currentGroupNode));
         }
         return;
       }
@@ -1103,15 +1194,22 @@ class _SettingsPageState extends State<SettingsPage> {
     bool matches(String source) => title == tr(source);
     if (matches('模糊封面')) return [tr('在主页显示模糊封面按钮')];
     if (matches('代理地址')) return [tr('代理地址'), tr('连接方式')];
-    if (matches('用户与密码')) return [widget.store.profile.name];
+    if (matches('用户与密码') || matches('切换用户')) {
+      return [widget.store.profile.name];
+    }
     if (matches('锁定当前用户')) {
       return [tr('锁定当前用户'), widget.store.profile.name];
     }
     if (matches('重置设置')) return [tr('重置播放设置')];
-    if (matches('导出与恢复备份')) return [tr('导出备份')];
+    if (matches('导出与恢复备份') || matches('数据中心')) {
+      return [tr('导出备份')];
+    }
     if (matches('下载目录')) return [tr('更改并迁移目录'), tr('当前下载目录')];
     if (matches('快捷键')) return [tr('播放 / 暂停')];
     if (matches('崩溃记录')) return [tr('诊断')];
+    // 索引名「模块管理」与组内行名「打开模块管理」不一致，
+    // 不映射定位恒落空（310 幽灵定位）。
+    if (matches('模块管理')) return [tr('打开模块管理')];
     return [title];
   }
 
@@ -1242,7 +1340,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 分组绕回目标在 ListView 屏外未构建时先滚分组列到该端
   /// 再落焦。滚动方向按目标所在端定（搜索上键绕末组要滚到
   /// 尾，此前按按键方向滚到头、末组永远构建不出来）。
-  void _focusLeftNode(FocusNode target, List<FocusNode> groupNodes) {
+  void _focusLeftNode(FocusNode target, List<FocusNode> chainNodes) {
     if (focusNodeAttached(target)) {
       focusSync(target);
       return;
@@ -1252,13 +1350,19 @@ class _SettingsPageState extends State<SettingsPage> {
       scrollIntoView: () {
         if (!_groupScroll.hasClients) return;
         final position = _groupScroll.position;
-        position.jumpTo(
-          target == groupNodes.lastOrNull
-              ? position.maxScrollExtent
-              : position.minScrollExtent,
-        );
+        // 分组行等高（52 + 4 上距）：按链内序号滚到目标行
+        // 附近再落焦，绕回首/末组与展开后首个高级组都适用，
+        // 不再只滚到头/尾让中间行永远构建不出来。
+        final at = chainNodes.indexOf(target);
+        final offset = at < 0
+            ? position.minScrollExtent
+            : (at * 56.0 - 112).clamp(
+                position.minScrollExtent,
+                position.maxScrollExtent,
+              );
+        position.jumpTo(offset.toDouble());
       },
-      fallback: () => focusSync(_groupFocus[_group.index]),
+      fallback: () => focusSync(_currentGroupNode),
     );
   }
 
@@ -1274,12 +1378,13 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     final key = event.logicalKey;
     final primary = FocusManager.instance.primaryFocus;
-    // 遥控形态左栏一条链：搜索框 -> 搜索结果逐格 -> 各分组
-    // -> 绕回搜索框。此前上下键只在搜索框+分组循环，下键从
-    // 搜索框跳首分组、结果行根本选不了（283 自审 P0 同类）。
-    // 清除钮不在竖链里：搜索框光标到末尾按右到清除钮，左回
-    // 搜索框，上下同搜索框位置进链。结果行左键回当前分组、
-    // 右键/OK 进该分组详情，BACK 一次退页（见 PopScope）。
+    // 遥控形态左栏一条链：搜索框 -> 搜索结果逐格 -> 常用组
+    // -> 高级展开行 ->（展开时）高级组 -> 绕回搜索框（309
+    // 常用前置、高级折叠；折叠时高级组不在链里，展开行 OK
+    // 展开后逐格可达）。清除钮不在竖链里：搜索框光标到末尾
+    // 按右到清除钮，左回搜索框，上下同搜索框位置进链。
+    // 结果行左键回当前分组、右键/OK 进该分组详情，BACK
+    // 一次退页（见 PopScope）。
     final results = _keyNav && _query.trim().isNotEmpty
         ? _searchResults
         : const <SettingsSearchEntry>[];
@@ -1292,14 +1397,7 @@ class _SettingsPageState extends State<SettingsPage> {
       // 用户主动上下移焦：解除未保存拦截的还焦抑制，下一个
       // 分组获焦该拦还拦。
       _suppressGuardGroup = null;
-      final visible = [
-        for (final group in SettingsGroup.values)
-          if (group.visibleFor(television: AppScope.of(context).television))
-            group,
-      ];
-      final groupNodes = [
-        for (final group in visible) _groupFocus[group.index],
-      ];
+      final groupNodes = _groupChainNodes;
       final down = key == LogicalKeyboardKey.arrowDown;
       if (primary == _clearFocus) {
         final target = down
@@ -1332,7 +1430,7 @@ class _SettingsPageState extends State<SettingsPage> {
         return KeyEventResult.handled;
       }
       if (resultNodes.contains(primary)) {
-        focusSync(_groupFocus[_group.index]);
+        focusSync(_currentGroupNode);
         return KeyEventResult.handled;
       }
       if (primary == _searchFocus) {
@@ -1350,8 +1448,8 @@ class _SettingsPageState extends State<SettingsPage> {
         return KeyEventResult.handled;
       }
       // 分组列最左再按左交壳层侧栏设置钮，不只能靠返回键
-      // 退出（282 审计 P2）。
-      if (_groupFocus.contains(primary)) {
+      // 退出（282 审计 P2）；高级展开行同分组口径。
+      if (_groupFocus.contains(primary) || primary == _advancedToggleFocus) {
         final shell = AppShellState.of(context);
         // TV 侧栏设置钮未挂载（顶栏形态）时退页，不吞键空转；
         // PC 左边缘回窄侧栏设置项，回不去停住不退页。
@@ -1420,6 +1518,12 @@ class _SettingsPageState extends State<SettingsPage> {
             ? KeyEventResult.handled
             : KeyEventResult.ignored;
       }
+      // 高级展开行 OK/右键只展开/收起高级组，不进详情、
+      // 不切组；展开后下键逐格进高级组（六键闭环）。
+      if (primary == _advancedToggleFocus) {
+        _toggleAdvanced();
+        return KeyEventResult.handled;
+      }
       // OK/右键只在分组上进详情。
       if (!_groupFocus.contains(primary)) {
         return KeyEventResult.ignored;
@@ -1437,9 +1541,15 @@ class _SettingsPageState extends State<SettingsPage> {
         return KeyEventResult.handled;
       }
     }
+    // 非遥控形态（PC 窗口键盘）右键落在展开行同样只展开/
+    // 收起，不横跳详情；回车/空格走展开行原生点按。
+    if (primary == _advancedToggleFocus) {
+      _toggleAdvanced();
+      return KeyEventResult.handled;
+    }
     final target = _enterDetailTarget();
     if (target == null) return KeyEventResult.ignored;
-    revealFocus(target, fallback: () => focusSync(_groupFocus[_group.index]));
+    revealFocus(target, fallback: () => focusSync(_currentGroupNode));
     return KeyEventResult.handled;
   }
 
@@ -1459,13 +1569,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final result = tvSectionKey(
       detailContext,
       event,
-      onLeftEdge: () => focusSync(_groupFocus[_group.index]),
+      onLeftEdge: () => focusSync(_currentGroupNode),
     );
     return result == KeyEventResult.ignored
         ? remotePageKey(
             detailContext,
             event,
-            onLeftEdge: () => focusSync(_groupFocus[_group.index]),
+            onLeftEdge: () => focusSync(_currentGroupNode),
           )
         : result;
   }
@@ -1487,8 +1597,6 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       );
     }
-    final scope = AppScope.of(context);
-    final television = scope.television;
     return Theme(
       data: glassOverlayTheme(context),
       child: Scaffold(
@@ -1506,17 +1614,29 @@ class _SettingsPageState extends State<SettingsPage> {
               _searchField(),
               // 手机搜索原样只进分组页（手机不动）。
               _searchResultsCard(onPick: (entry) => _openGroup(entry.group)),
+              // 常用组前置、高级组折叠（309）：展开行点开才露
+              // 存储/网络与代理/控制/高级/关于；搜索直达高级
+              // 组不经折叠（上方结果直接进分组页），不留死路。
               SettingsCard(
                 children: [
-                  for (final group in SettingsGroup.values)
-                    if (group.visibleFor(television: television))
-                      SettingsTile(
-                        icon: group.icon,
-                        iconColor: group.color,
-                        title: group.label,
-                        subtitle: _summary(group),
-                        onTap: () => _openGroup(group),
-                      ),
+                  for (final group in _commonGroups) _phoneGroupTile(group),
+                  SettingsTile(
+                    key: const ValueKey('settings-advanced-toggle'),
+                    icon: Icons.tune_rounded,
+                    iconColor: const Color(0xFF8E8E93),
+                    title: tr('高级设置'),
+                    subtitle: _advancedExpanded
+                        ? tr('收起高级设置')
+                        : tr('存储、网络与代理、控制、高级、关于'),
+                    trailing: Icon(
+                      _advancedExpanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                    ),
+                    onTap: _toggleAdvanced,
+                  ),
+                  if (_advancedExpanded)
+                    for (final group in _advancedGroups) _phoneGroupTile(group),
                 ],
               ),
             ],
@@ -1525,6 +1645,14 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+
+  Widget _phoneGroupTile(SettingsGroup group) => SettingsTile(
+    icon: group.icon,
+    iconColor: group.color,
+    title: group.label,
+    subtitle: _summary(group),
+    onTap: () => _openGroup(group),
+  );
 
   void _openGroup(SettingsGroup group) => openPage<void>(
     context,
@@ -1619,9 +1747,12 @@ class _SettingsPageState extends State<SettingsPage> {
                       }
                     },
                     onKeyEvent: (_, event) => _onDetailKey(event),
-                    child: FocusScope(
-                      node: _detailScope,
-                      child: _detail(tvLayout),
+                    // 段表标记：扫码字段上下/左边缘交本段表（310）。
+                    child: FocusSectionMarker(
+                      child: FocusScope(
+                        node: _detailScope,
+                        child: _detail(tvLayout),
+                      ),
                     ),
                   ),
                 ),
@@ -1701,32 +1832,53 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  // 可见性看真形态：PC 照 TV 版式仍是电脑，控制组（老板键/
+  // 快捷键/贴边）必须鼠标可达；真 TV 才藏（见 _commonGroups/
+  // _advancedGroups）。常用组前置，高级组折叠在展开行之后，
+  // 默认折叠、展开后逐组进左栏链（309）。
   List<Widget> _groupItems(SettingsGroup selected) => [
-    for (final group in SettingsGroup.values)
-      // 可见性看真形态：PC 照 TV 版式仍是电脑，控制组
-      // （老板键/快捷键/贴边）必须鼠标可达；真 TV 才藏。
-      if (group.visibleFor(television: AppScope.of(context).television))
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: SettingsGroupItem(
-            key: ValueKey('settings-${group.name}'),
-            label: group.label,
-            icon: group.icon,
-            iconColor: group.color,
-            selected: group == selected,
-            focusNode: _groupFocus[group.index],
-            autofocus: _keyNav && group == _group,
-            onTap: () => _onGroupTap(group),
-            // PC 鼠标点击获焦只高亮不排队切组（单击立即切，
-            // 见 _onGroupTap）；方向键落组切组在按键链里触发。
-            onFocus: _remote
-                ? () => _onGroupFocus(group)
-                : _pcTv
-                ? () => _highlight.value = group
-                : null,
-          ),
-        ),
+    for (final group in _commonGroups) _groupItem(group, selected),
+    Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: SettingsGroupItem(
+        key: const ValueKey('settings-advanced-toggle'),
+        label: tr('高级设置'),
+        icon: Icons.tune_rounded,
+        iconColor: const Color(0xFF8E8E93),
+        trailingIcon: _advancedExpanded
+            ? Icons.expand_less_rounded
+            : Icons.expand_more_rounded,
+        selected: false,
+        focusNode: _advancedToggleFocus,
+        autofocus: false,
+        onTap: _toggleAdvanced,
+        onFocus: _keyNav ? _onAdvancedToggleFocus : null,
+      ),
+    ),
+    if (_advancedExpanded)
+      for (final group in _advancedGroups) _groupItem(group, selected),
   ];
+
+  Widget _groupItem(SettingsGroup group, SettingsGroup selected) => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: SettingsGroupItem(
+      key: ValueKey('settings-${group.name}'),
+      label: group.label,
+      icon: group.icon,
+      iconColor: group.color,
+      selected: group == selected,
+      focusNode: _groupFocus[group.index],
+      autofocus: _keyNav && group == _group,
+      onTap: () => _onGroupTap(group),
+      // PC 鼠标点击获焦只高亮不排队切组（单击立即切，
+      // 见 _onGroupTap）；方向键落组切组在按键链里触发。
+      onFocus: _remote
+          ? () => _onGroupFocus(group)
+          : _pcTv
+          ? () => _highlight.value = group
+          : null,
+    ),
+  );
 
   Widget _detail(bool tvLayout) {
     final subpage = _subpage;

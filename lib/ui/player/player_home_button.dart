@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../app_device.dart';
 import '../../app_language.dart';
 import '../app_scope.dart';
 
@@ -8,9 +9,11 @@ class PlayerHomeButton extends StatelessWidget {
   const PlayerHomeButton({super.key, this.size = 48});
   final double size;
 
-  static bool available(BuildContext context) =>
-      defaultTargetPlatform == TargetPlatform.android &&
-      AppScope.formFactorOf(context) == FormFactor.phone;
+  static bool available(BuildContext context) => playerHomeButtonAvailable(
+    platform: defaultTargetPlatform,
+    harmonyOS: AppDevice.isHarmonyOS,
+    formFactor: AppScope.formFactorOf(context),
+  );
 
   @override
   Widget build(BuildContext context) => IconButton(
@@ -27,3 +30,12 @@ class PlayerHomeButton extends StatelessWidget {
     ),
   );
 }
+
+@visibleForTesting
+bool playerHomeButtonAvailable({
+  required TargetPlatform platform,
+  required bool harmonyOS,
+  required FormFactor formFactor,
+}) =>
+    formFactor == FormFactor.phone &&
+    (platform == TargetPlatform.android || harmonyOS);

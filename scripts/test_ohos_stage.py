@@ -34,6 +34,31 @@ class StageLifecycleTest(unittest.TestCase):
         build.copy_app_ets(source, target)
         self.assertEqual({path.name for path in target.iterdir()}, set(names))
 
+    def test_device_controls_contains_platform_parity_channels(self):
+        source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')
+        for method in ['battery', 'deviceMemory', 'lowMemoryDevice', 'systemProxy']:
+            with self.subTest(method=method):
+                self.assertIn("case '%s'" % method, source)
+        for module in ['@ohos.batteryInfo', '@ohos.hidebug', '@ohos.net.connection']:
+            with self.subTest(module=module):
+                self.assertIn(module, source)
+        self.assertIn('result.success(null)', source)
+
+    def test_system_volume_panel_is_mounted_before_first_write(self):
+        source = (build.APP / 'SystemVolumePanel.ets').read_text(encoding='utf-8')
+        self.assertIn('@State private level: number = -1', source)
+        self.assertIn('AVVolumePanel({ volumeLevel: this.level })', source)
+        self.assertIn('AVVolumePanel()', source)
+        self.assertIn('if (this.level >= 0)', source)
+        self.assertIn('.width(0)', source)
+        self.assertIn('.height(0)', source)
+
+    def test_device_memory_uses_one_total_memory_source(self):
+        source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')
+        self.assertEqual(source.count('hidebug.getSystemMemInfo()'), 1)
+        self.assertIn('Number(memory.totalMem) * 1024', source)
+        self.assertIn('total > 0 && total <= 3 * 1024 * 1024 * 1024', source)
+
     def test_default_removes_only_its_own_stage(self):
         existing = self.root / 'guoapp_existing'
         existing.mkdir()

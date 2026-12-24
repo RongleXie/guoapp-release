@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import 'app_language.dart';
 import 'diary_service.dart';
@@ -365,6 +366,14 @@ List<int>? _aes128CbcDecrypt(List<int> data, List<int> key, List<int> iv) {
 /// 站点种类：'python'（.py）/ 'java'（csp_*，已不支持，仅用于
 /// 明确报错）/ ''（非 Python 爬虫）。与 Go 核心 catvodSiteKind 对齐。
 String androidSpiderKindOf(Map<String, dynamic> raw) {
+  // 显式 type 优先（与 Go catvodSiteKind 对齐）：type1/type4
+  // 接口站 api 以 .py 结尾也不是 Python 爬虫，type0 同理；
+  // 只有 type3 或 type 缺省才按 api 形态判定。
+  final rawType = raw['type'];
+  final siteType = rawType is num
+      ? rawType.toInt()
+      : int.tryParse('${rawType ?? ''}'.trim());
+  if (siteType != null && siteType != 3) return '';
   final api = '${raw['api'] ?? ''}'.trim();
   if (api.startsWith('csp_')) return 'java';
   // 反斜杠相对路径（py\甲.py）与正斜杠同口径判定种类。
@@ -525,6 +534,28 @@ Object? resolveSpiderExtRelative(Object? ext, Uri base) {
 
 String _text(Object? value) => value == null ? '' : '$value';
 
+/// 311 海报归一化：拆 TVBox @后缀、协议相对补 https；
+/// 相对地址在 coverBytes 按站源基址补全。
+String normalizeCoverUrl(String cover, {String base = ''}) {
+  var value = cover.trim();
+  for (final key in ['@Referer=', '@User-Agent=', '@Cookie=', '@Origin=']) {
+    final at = value.indexOf(key);
+    if (at > 0) {
+      value = value.substring(0, at);
+      break;
+    }
+  }
+  if (value.startsWith('//')) value = 'https:$value';
+  final parsed = Uri.tryParse(value);
+  if (parsed != null && !parsed.hasScheme && base.isNotEmpty) {
+    final baseUri = Uri.tryParse(base);
+    if (baseUri != null && baseUri.hasScheme) {
+      return baseUri.resolveUri(parsed).toString();
+    }
+  }
+  return value;
+}
+
 String _stripHtml(String text) =>
     text.replaceAll(RegExp(r'<[^>]*>'), '').trim();
 
@@ -538,7 +569,9 @@ Drama spiderDrama(String source, Map<String, dynamic> vod) {
     source: source,
     sourceId: sourceId,
     title: _stripHtml(_text(vod['vod_name'] ?? vod['name'] ?? vod['title'])),
-    cover: _text(vod['vod_pic'] ?? vod['pic'] ?? vod['cover']),
+    cover: normalizeCoverUrl(
+      _text(vod['vod_pic'] ?? vod['pic'] ?? vod['cover']),
+    ),
     badge: _text(vod['vod_remarks']),
     category: _text(vod['vod_class']).isNotEmpty
         ? _text(vod['vod_class'])
@@ -854,6 +887,61 @@ PlaybackPlan spiderPlayback(Map<String, dynamic> result) {
   );
 }
 
+/// 脚本路径的文件名部分，两种分隔符都认：Windows 上旧记录是
+/// 混合分隔符（support 目录反斜杠 + 手拼的正斜杠），宿主
+/// p.basename 在 Linux/Android 上不切反斜杠，故纯函数自切，
+/// 与运行平台无关、可在 Linux 上测 Windows 形态。
+String androidSpiderScriptBaseName(String path) {
+  for (final part in path.split(RegExp(r'[\\/]+')).reversed) {
+    if (part.isNotEmpty) return part;
+  }
+  return '';
+}
+
+/// 旧记录 scriptPath 规范化：Windows 绝对路径（盘符/UNC，含
+/// 混合分隔符与全正斜杠旧形态）统一成反斜杠，其余按 POSIX
+/// 规范化。load（fromJson）时调用，旧记录不改写文件也能与
+/// directory.list() 给出的本机路径对齐；下次落盘即持久化。
+String normalizeAndroidSpiderScriptPath(String path) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty) return '';
+  final windowsLike =
+      RegExp(r'^[A-Za-z]:').hasMatch(trimmed) || trimmed.startsWith(r'\\');
+  return windowsLike
+      ? p.windows.normalize(trimmed)
+      : p.posix.normalize(trimmed);
+}
+
+/// 原子落盘 .tmp 超龄回收阈值：崩溃残留 .tmp 不再永久
+/// 累积；7 天内保留（可能是正在写的落盘，不误删）。
+const androidSpiderTmpMaxAge = Duration(days: 7);
+
+/// prune 是否应删该文件：删无人引用的 .py 与超龄 .tmp。
+/// 引用比对用文件名（同目录内文件名含站点 id+摘要、唯一）
+/// 且大小写不敏感——此前全路径字符串全等比对，Windows 上
+/// 记录的混合分隔符路径与 list() 的反斜杠路径对不上，
+/// 已装脚本被整批误删。其余非 .py（备份等）一律保留；
+/// .tmp 无修改时间信息时保留不误删。
+bool shouldPruneAndroidSpiderScriptFile(
+  String entryPath,
+  Iterable<String> referencedScriptPaths, {
+  DateTime? modified,
+  DateTime? now,
+}) {
+  final baseName = androidSpiderScriptBaseName(entryPath).toLowerCase();
+  if (baseName.endsWith('.tmp')) {
+    if (modified == null) return false;
+    return (now ?? DateTime.now()).difference(modified) >
+        androidSpiderTmpMaxAge;
+  }
+  if (!baseName.endsWith('.py')) return false;
+  final referenced = {
+    for (final path in referencedScriptPaths)
+      if (path.isNotEmpty) androidSpiderScriptBaseName(path).toLowerCase(),
+  };
+  return !referenced.contains(baseName);
+}
+
 /// 一个已装（或暂存待确认）的安卓 Python 爬虫站点记录，持久化到
 /// support/android-spiders.json，脚本文件在 support/android-spiders/。
 class AndroidSpiderSite {
@@ -869,6 +957,7 @@ class AndroidSpiderSite {
     this.filterable = 1,
     this.playUrl = '',
     this.categories = const [],
+    this.flags = const [],
     this.scriptPath = '',
     this.configUrl = '',
     this.updatedAt = '',
@@ -891,6 +980,9 @@ class AndroidSpiderSite {
   final int filterable;
   final String playUrl;
   final List<String> categories;
+
+  /// 配置顶层 flags（vip 解析线路名）：playerContent vipFlags。
+  final List<String> flags;
 
   /// 已下载的 .py 本地绝对路径。
   final String scriptPath;
@@ -943,6 +1035,7 @@ class AndroidSpiderSite {
     int? filterable,
     String? playUrl,
     List<String>? categories,
+    List<String>? flags,
     String? scriptPath,
     String? configUrl,
     String? api,
@@ -960,6 +1053,7 @@ class AndroidSpiderSite {
     filterable: filterable ?? this.filterable,
     playUrl: playUrl ?? this.playUrl,
     categories: categories ?? this.categories,
+    flags: flags ?? this.flags,
     scriptPath: scriptPath ?? this.scriptPath,
     configUrl: configUrl ?? this.configUrl,
     updatedAt: updatedAt ?? this.updatedAt,
@@ -978,6 +1072,7 @@ class AndroidSpiderSite {
     'filterable': filterable,
     'playUrl': playUrl,
     'categories': categories,
+    'flags': flags,
     'scriptPath': scriptPath,
     'configUrl': configUrl,
     'updatedAt': updatedAt,
@@ -999,7 +1094,11 @@ class AndroidSpiderSite {
         categories: (json['categories'] as List? ?? const [])
             .whereType<String>()
             .toList(),
-        scriptPath: _text(json['scriptPath']),
+        flags: (json['flags'] as List? ?? const [])
+            .whereType<String>()
+            .toList(),
+        // 旧版混合分隔符记录 load 时规范化（见纯函数注释）。
+        scriptPath: normalizeAndroidSpiderScriptPath(_text(json['scriptPath'])),
         configUrl: _text(json['configUrl']),
         updatedAt: _text(json['updatedAt']),
         failure: _text(json['failure']),
@@ -1024,8 +1123,7 @@ class AndroidSpiderService {
        // _callOnce 均按此门控），故 android 与 desktop 同真
        // 不冲突，也不查桌面运行时。
        _desktop =
-           desktop ??
-           (isDesktopPlatform && !(android ?? Platform.isAndroid)),
+           desktop ?? (isDesktopPlatform && !(android ?? Platform.isAndroid)),
        _desktopHost = desktopHost,
        _downloader = downloader,
        _sniffer = sniffer;
@@ -1085,8 +1183,10 @@ class AndroidSpiderService {
   }
 
   Future<void> load(Directory supportDirectory) async {
-    _file = File('${supportDirectory.path}/android-spiders.json');
-    _directory = Directory('${supportDirectory.path}/android-spiders');
+    // p.join 用本机分隔符：手拼 '/' 在 Windows 上生成混合
+    // 分隔符路径，与 list()/File 给出的反斜杠路径对不上。
+    _file = File(p.join(supportDirectory.path, 'android-spiders.json'));
+    _directory = Directory(p.join(supportDirectory.path, 'android-spiders'));
     // 主记录读坏时回退备份：此前解析失败静默清零，本地 py
     // 站源重启后整批从全部站源消失且无从排查。
     for (final candidate in [_file!, File('${_file!.path}.bak')]) {
@@ -1258,17 +1358,31 @@ class AndroidSpiderService {
     }
   }
 
-  /// 删除不再被任何已装/暂存站点引用的脚本文件（旧版遗留文件一并回收）。
+  /// 删除不再被任何已装/暂存站点引用的 .py 脚本文件。
+  /// 判定见 shouldPruneAndroidSpiderScriptFile（文件名比对、
+  /// 大小写不敏感、删无人引用 .py 与超龄 .tmp），勿改回
+  /// 全路径字符串全等。
   Future<void> _pruneFiles() async {
     final directory = _directory;
     if (directory == null || !await directory.exists()) return;
-    final referenced = <String>{
+    final referenced = [
       for (final site in [..._sites, ..._pending.values])
         if (site.scriptPath.isNotEmpty) site.scriptPath,
-    };
+    ];
     try {
       await for (final entry in directory.list()) {
-        if (entry is File && !referenced.contains(entry.path)) {
+        if (entry is! File) continue;
+        DateTime? modified;
+        if (entry.path.toLowerCase().endsWith('.tmp')) {
+          try {
+            modified = (await entry.stat()).modified;
+          } catch (_) {}
+        }
+        if (shouldPruneAndroidSpiderScriptFile(
+          entry.path,
+          referenced,
+          modified: modified,
+        )) {
           await entry.delete();
         }
       }
@@ -1370,7 +1484,7 @@ class AndroidSpiderService {
       throw AndroidSpiderFailure(tr('该模块为加密形态（secspider），需服务端解密，客户端不能直接安装'));
     }
     final digest = sha256.convert(bytes).toString().substring(0, 32);
-    final file = File('${directory.path}/$id-$digest.py');
+    final file = File(p.join(directory.path, '$id-$digest.py'));
     if (!await file.exists() || await file.length() == 0) {
       // 原子落盘：先写临时文件再改名。直接写最终路径时
       // 并发刷新/校验可能读到半截脚本进解释器，进程被杀
@@ -1400,6 +1514,7 @@ class AndroidSpiderService {
       categories: (raw['categories'] as List? ?? const [])
           .whereType<String>()
           .toList(),
+      flags: (raw['flags'] as List? ?? const []).whereType<String>().toList(),
       scriptPath: file.path,
       configUrl: stripLocalResourceToken(configUrl),
       // updatedAt 是刷新节流戳：缓存命中没真检查过远程，
@@ -2041,7 +2156,8 @@ class AndroidSpiderService {
     final result = await _call(
       site,
       'playerContent',
-      [flag, playId, const <String>[]],
+      // vipFlags 以配置顶层 flags 为准（与 Go shim 对齐）。
+      [flag, playId, site.flags],
       priority: preload
           ? SpiderCallPriority.background
           : SpiderCallPriority.foreground,
@@ -2076,17 +2192,21 @@ class AndroidSpiderService {
 
   /// 封面直链下载（限大小）；非 http(s) 封面直接报错。
   Future<List<int>> coverBytes(Drama drama) async {
-    siteForSource(drama.source);
-    if (isRemovedLocalProxyAddress(drama.cover)) {
+    final site = siteForSource(drama.source);
+    final cover = normalizeCoverUrl(
+      drama.cover,
+      base: site.configUrl.isNotEmpty ? site.configUrl : site.api,
+    );
+    if (isRemovedLocalProxyAddress(cover)) {
       throw AndroidSpiderFailure(tr('海报暂不可用'));
     }
-    final uri = Uri.tryParse(drama.cover);
+    final uri = Uri.tryParse(cover);
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty) {
       throw AndroidSpiderFailure(tr('海报暂不可用'));
     }
-    return _fetch(drama.cover, androidSpiderCoverMaxBytes);
+    return _fetch(cover, androidSpiderCoverMaxBytes);
   }
 
   /// 刷新全部已装安卓爬虫：重拉订阅配置更新 ext/api 并
@@ -2178,6 +2298,10 @@ class AndroidSpiderService {
       throw AndroidSpiderFailure(tr('订阅配置里已没有该站点，保留现有版本'));
     }
     matched['configUrl'] = configUrl;
+    // 顶层 flags 附着（站点自带优先），与 Go 配置解析对齐。
+    if (matched['flags'] is! List && config['flags'] is List) {
+      matched['flags'] = config['flags'];
+    }
     final kind = androidSpiderKindOf(matched);
     if (kind != site.kind) {
       throw AndroidSpiderFailure(tr('订阅里该站点类型已变化，保留现有版本'));
@@ -2198,6 +2322,7 @@ class AndroidSpiderService {
     'filterable': site.filterable,
     'playUrl': site.playUrl,
     'categories': site.categories,
+    'flags': site.flags,
     'configUrl': site.configUrl,
   };
 

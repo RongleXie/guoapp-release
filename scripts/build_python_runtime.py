@@ -17,7 +17,11 @@ json5（pyquery 连带 lxml/cssselect）。
     host/desktop_host.py           子进程宿主
     host/spider_runner.py          与安卓共享同一份
     host/base/spider.py            与安卓共享同一份
-    host/jsonpath.py
+    host/base/htmlParser.py        旧版 base.htmlParser 兼容面
+    host/base/__init__.py
+    host/jsonpath.py               垫片（社区脚本高频 import）
+    host/cachetools.py             垫片
+    host/ujson.py                  垫片
     runtime-manifest.json          版本/平台/依赖清单
 
 用法：
@@ -87,15 +91,19 @@ def download(url, dest):
 def copy_host(runtime_dir):
     host_dir = os.path.join(runtime_dir, "host")
     os.makedirs(os.path.join(host_dir, "base"), exist_ok=True)
-    for name in ("desktop_host.py", "spider_runner.py", "jsonpath.py"):
+    # 308: cachetools/ujson 垫片此前漏拷，PC 上社区脚本
+    # `from cachetools import TTLCache` / `import ujson` 整站
+    # 加载失败（安卓共享源码里有、PC 包里没有）。与安卓同一份。
+    for name in ("desktop_host.py", "spider_runner.py", "jsonpath.py",
+                 "cachetools.py", "ujson.py"):
         shutil.copy2(os.path.join(SHARED, name), os.path.join(host_dir, name))
-    shutil.copy2(
-        os.path.join(SHARED, "base", "spider.py"),
-        os.path.join(host_dir, "base", "spider.py"),
-    )
-    init = os.path.join(host_dir, "base", "__init__.py")
-    if not os.path.exists(init):
-        open(init, "w").close()
+    # base/htmlParser.py 同理漏拷：旧版 `from base.htmlParser
+    # import jsoup` 在 PC 必挂。__init__.py 拷真实文件不造空的。
+    for name in ("spider.py", "htmlParser.py", "__init__.py"):
+        shutil.copy2(
+            os.path.join(SHARED, "base", name),
+            os.path.join(host_dir, "base", name),
+        )
 
 
 def interpreter_in(runtime_dir):
@@ -148,35 +156,142 @@ def install_dependencies_cross(platform, runtime_dir):
     )
 
 
-def slim(runtime_dir):
-    """瘦身：删头文件、测试套件、tk/idle 等爬虫用不到的大块，
-    stripped 包约 140MB -> 约 90MB。保留 ssl/sqlite/ctypes 等标准库扩展。"""
-    import glob
-    patterns = [
-        "include", "share",
-        "lib/python*/test", "lib/python*/idlelib", "lib/python*/tkinter",
-        "lib/python*/turtledemo", "lib/python*/ensurepip",
-        "lib/python*/site-packages/pip", "lib/python*/site-packages/setuptools",
-        "lib/python*/site-packages/lxml/tests",
-        "lib/python*/site-packages/Crypto/SelfTest",
-        # 跨架构 pip --target 生成的入口脚本（shebang 指向构建机）。
-        "lib/python*/site-packages/bin",
+# 瘦身白名单护栏（308 复盘）：host 启动 import 链上的标准库
+# 与 host 文件永不删。Windows 标准库在 Lib/ 且文件系统大小写
+# 不敏感，lib/thread* 曾误删 Lib/threading.py 致 PC 运行时
+# 启动即退出码 1（307 包实锤）；任何瘦身 pattern 命中受保护
+# 路径一律跳过，pattern 写错也不伤必备文件。
+_PROTECTED_BASENAMES = {
+    "threading.py", "os.py", "json", "traceback.py", "tempfile.py",
+    "hashlib.py", "inspect.py", "ast.py", "contextlib.py",
+    "desktop_host.py", "spider_runner.py",
+}
+
+
+def _protected(runtime_dir, path):
+    rel = os.path.relpath(path, runtime_dir).replace(os.sep, "/")
+    parts = rel.split("/")
+    if parts[0] == "host":
+        return True
+    if parts[0].lower() == "lib" and len(parts) > 1 and parts[1].endswith(".py"):
+        return True
+    return os.path.basename(path) in _PROTECTED_BASENAMES
+
+
+def verify_runtime(runtime_dir, platform):
+    """出包前必备文件清单校验（308 防线）：slim 后逐项核，
+    缺任一直接失败拦构建，不等装机才发现。清单与 Dart 侧
+    完整性校验（python_spider_host）+ CI 真 ping import
+    全依赖三处对齐：host import 链标准库 + 预装依赖。"""
+    if platform == "host-only":
+        return
+    major, minor = PBS_PYTHON.split(".")[:2]
+    if platform.startswith("windows"):
+        stdlib = "Lib"
+        site = "Lib/site-packages"
+        required = ["python.exe", f"python{major}{minor}.dll"]
+    else:
+        stdlib = f"lib/python{major}.{minor}"
+        site = f"{stdlib}/site-packages"
+        required = ["bin/python3"]
+    required += [
+        f"{stdlib}/threading.py", f"{stdlib}/os.py",
+        f"{stdlib}/encodings/__init__.py", f"{stdlib}/json/__init__.py",
+        f"{stdlib}/traceback.py", f"{stdlib}/tempfile.py",
+        f"{site}/requests/__init__.py", f"{site}/bs4/__init__.py",
+        f"{site}/Crypto/__init__.py", f"{site}/pyquery/__init__.py",
+        f"{site}/lxml/__init__.py", f"{site}/json5/__init__.py",
+        "host/desktop_host.py", "host/spider_runner.py",
+        "host/base/spider.py", "host/base/htmlParser.py",
+        "host/base/__init__.py", "host/jsonpath.py",
+        "host/cachetools.py", "host/ujson.py",
     ]
-    for pattern in patterns:
-        for path in glob.glob(os.path.join(runtime_dir, pattern)):
+    missing = [r for r in required
+               if not os.path.isfile(os.path.join(runtime_dir, r))]
+    if missing:
+        raise SystemExit(f"python-runtime 必备文件缺失（{platform}）：{missing}")
+    print("runtime required files ok", platform)
+    # 真 import 全依赖链（308 根治）：文件在不等于能导入
+    # （.pyd 缺失/混版同样启动即退）。同架构直接跑目标
+    # 解释器；跨架构跑不起来（OSError）只报跳过，CI 对应
+    # 平台真 ping 仍阻塞兜底。
+    exe = interpreter_in(runtime_dir)
+    if exe is None:
+        raise SystemExit(f"python-runtime 无解释器（{platform}）")
+    code = (
+        "import threading, socket, ssl, sqlite3, ctypes, json, "
+        "asyncio, urllib.request, hashlib; "
+        "import requests, bs4, Crypto, pyquery, lxml, json5; "
+        "print('imports ok')"
+    )
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in ("PYTHONHOME", "PYTHONPATH",
+                                "PYTHONSTARTUP", "PYTHONEXECUTABLE")}
+    env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
+               PYTHONNOUSERSITE="1")
+    try:
+        proc = subprocess.run(
+            [exe, "-s", "-u", "-c", code], capture_output=True,
+            text=True, timeout=120, cwd=runtime_dir, env=env)
+    except OSError as exc:
+        print(f"runtime import check skipped (cross-arch): {exc}")
+        return
+    if proc.returncode != 0 or "imports ok" not in proc.stdout:
+        raise SystemExit(
+            f"python-runtime 真 import 失败（{platform}）"
+            f"exit={proc.returncode}: {proc.stderr[-2000:]}")
+    print("runtime imports ok", platform)
+
+
+def slim(runtime_dir):
+    """瘦身：删头文件、测试套件、tk/idle 等爬虫用不到的大块。
+
+    308 根治：全部精确路径、禁通配符。lib/thread* 通配曾在
+    Windows 大小写不敏感下误删 Lib/threading.py（PC 退出码1
+    根因）；其余 lib/python*/、lib/tcl* 等通配同类风险一并
+    改精确目录名，pattern 不可能跨模块命中。"""
+    major, minor = PBS_PYTHON.split(".")[:2]
+    stdlib = os.path.join(runtime_dir, "lib", f"python{major}.{minor}")
+    exact_dirs = [
+        os.path.join(runtime_dir, "include"),
+        os.path.join(runtime_dir, "share"),
+        os.path.join(stdlib, "test"),
+        os.path.join(stdlib, "idlelib"),
+        os.path.join(stdlib, "tkinter"),
+        os.path.join(stdlib, "turtledemo"),
+        os.path.join(stdlib, "ensurepip"),
+        os.path.join(stdlib, "site-packages", "pip"),
+        os.path.join(stdlib, "site-packages", "setuptools"),
+        os.path.join(stdlib, "site-packages", "lxml", "tests"),
+        os.path.join(stdlib, "site-packages", "Crypto", "SelfTest"),
+        # 跨架构 pip --target 生成的入口脚本（shebang 指向构建机）。
+        os.path.join(stdlib, "site-packages", "bin"),
+    ]
+    # tcl/tk 动态库与数据目录（Unix 布局精确名；Windows 布局
+    # 标准库在 Lib/、tcl 在 tcl/，整组不碰）。thread 目录
+    # 不再删：体积小且名字与 threading.py 相邻，通配即事故。
+    if os.path.isdir(stdlib):
+        for ver in ("8.5", "8.6", "9.0"):
+            exact_dirs += [
+                os.path.join(runtime_dir, "lib", f"tcl{ver}"),
+                os.path.join(runtime_dir, "lib", f"tk{ver}"),
+                os.path.join(runtime_dir, "lib", f"libtcl{ver}.so"),
+                os.path.join(runtime_dir, "lib", f"libtk{ver}.so"),
+                os.path.join(runtime_dir, "lib", f"libtcl{ver}.dylib"),
+                os.path.join(runtime_dir, "lib", f"libtk{ver}.dylib"),
+            ]
+        exact_dirs.append(os.path.join(runtime_dir, "lib", "itcl4.2"))
+    for path in exact_dirs:
+        if _protected(runtime_dir, path):
+            continue
+        if os.path.isdir(path):
             shutil.rmtree(path, ignore_errors=True)
-    for pattern in ("lib/libtk*", "lib/libtcl*", "lib/tcl*", "lib/tk*",
-                    "lib/itcl*", "lib/thread*"):
-        for path in glob.glob(os.path.join(runtime_dir, pattern)):
-            if os.path.isdir(path):
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                os.remove(path)
+        elif os.path.isfile(path):
+            os.remove(path)
     for root, dirs, _ in os.walk(runtime_dir):
         if "__pycache__" in dirs:
             shutil.rmtree(os.path.join(root, "__pycache__"), ignore_errors=True)
             dirs.remove("__pycache__")
-
 
 def build(platform, out_dir, keep_archive=False, name="python-runtime"):
     if not name or os.path.basename(name) != name:
@@ -247,6 +362,7 @@ def build(platform, out_dir, keep_archive=False, name="python-runtime"):
                 )
 
     slim(runtime_dir)
+    verify_runtime(runtime_dir, platform)
     manifest = {
         "python": PBS_PYTHON if platform != "host-only" else sys.version.split()[0],
         "platform": platform,

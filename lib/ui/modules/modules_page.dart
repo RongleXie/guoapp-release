@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -105,6 +106,12 @@ class _ModulesPageState extends State<ModulesPage>
   String? _indexLoadedUrl;
   String? _indexError;
   bool _busy = false;
+  final _pendingSwitches = <String, bool>{};
+
+  /// 默认仓库一键载入中（310）：地址落盘后 _indexUrl 立即
+  /// 非空、合并页中段切目录，正聚焦的一键钮会被拆掉焦；
+  /// 载入期间保留默认仓库段保焦，成功再切目录并落焦。
+  bool _loadingDefaultRepo = false;
   bool _exportCancelled = false;
   final _exportProgress = ValueNotifier<String>('');
   List<ModuleArchiveFile>? _archives;
@@ -340,6 +347,17 @@ class _ModulesPageState extends State<ModulesPage>
   final _exportFocus = FocusNode(debugLabel: 'modules-export');
   final _scanFocus = FocusNode(debugLabel: 'modules-scan');
 
+  /// 默认仓库一键钮与载入后目录首动作焦点（310）：busy
+  /// 保焦、成功整段拆除后落目录「安装全部站源」，无目录
+  /// 动作（空仓/全需登录）落分组列当前签，不悬空。
+  final _defaultRepoOfficialFocus = FocusNode(
+    debugLabel: 'modules-default-repo-official',
+  );
+  final _defaultRepoPersonalFocus = FocusNode(
+    debugLabel: 'modules-default-repo-personal',
+  );
+  final _catalogFocus = FocusNode(debugLabel: 'modules-catalog-install-all');
+
   @override
   void initState() {
     super.initState();
@@ -364,6 +382,9 @@ class _ModulesPageState extends State<ModulesPage>
     _archiveFocus.dispose();
     _exportFocus.dispose();
     _scanFocus.dispose();
+    _defaultRepoOfficialFocus.dispose();
+    _defaultRepoPersonalFocus.dispose();
+    _catalogFocus.dispose();
     super.dispose();
   }
 
@@ -717,7 +738,10 @@ class _ModulesPageState extends State<ModulesPage>
 
   EdgeInsets _listPadding(double width) {
     if (AppScope.of(context).television) {
-      final extra = width - 24 - televisionInset - 680;
+      // 308 审计：限宽 680 在 1080p 详情区右侧空近 900，
+      // 与「我的」大面积空白同类；放宽到 980，行尾开关
+      // 仍在一屏视线内，720p 详情区约 900 不受影响。
+      final extra = width - 24 - televisionInset - 980;
       return EdgeInsets.fromLTRB(
         24,
         8,
@@ -725,7 +749,9 @@ class _ModulesPageState extends State<ModulesPage>
         27,
       );
     }
-    final side = ((width - 640) / 2).clamp(16.0, double.infinity);
+    // PC/平板同理：640 窄列居中两侧大片空白，放宽 860；
+    // 手机宽不足时 side 钳 16，版式不变。
+    final side = ((width - 860) / 2).clamp(16.0, double.infinity);
     // 最后一行模块不被虚拟键/手势条遮住。
     return EdgeInsets.fromLTRB(
       side,
@@ -1232,7 +1258,7 @@ class _ModulesPageState extends State<ModulesPage>
                 '内置红果站源，不能删除。模块功能未开启，所以这里只有红果：在设置「关于」页连点版本号 7 次开启并重启后，出现运行时/仓库与接口/热加载，可安装其他站源模块。',
               ),
       ),
-      if (_store.transformed && installed.isNotEmpty)
+      if (installed.isNotEmpty)
         SettingsCard(
           children: [
             SettingsTile(
@@ -1240,20 +1266,23 @@ class _ModulesPageState extends State<ModulesPage>
               busy: _busy,
               icon: Icons.archive_rounded,
               title: tr('一键导出全部'),
-              subtitle: tr('已安装 {0} 个模块打成一个整包，落热加载目录，重装换机自动恢复', [
+              subtitle: tr('含内置红果本地兜底：已安装 {0} 个模块打成整包落热加载目录，上游坏时热加载导入恢复', [
                 installed.length,
               ]),
               enabled: canManage,
               onTap: canManage ? () => _exportInstalled(installed) : null,
             ),
-            SettingsTile(
-              busy: _busy,
-              icon: Icons.delete_sweep_rounded,
-              title: tr('一键卸载全部'),
-              subtitle: tr('卸载全部已安装模块（内置红果保留），追剧、历史、收藏与下载记录保留'),
-              enabled: canManage,
-              onTap: canManage ? () => _uninstallAllInstalled(installed) : null,
-            ),
+            if (_store.transformed)
+              SettingsTile(
+                busy: _busy,
+                icon: Icons.delete_sweep_rounded,
+                title: tr('一键卸载全部'),
+                subtitle: tr('卸载全部已安装模块（内置红果保留），追剧、历史、收藏与下载记录保留'),
+                enabled: canManage,
+                onTap: canManage
+                    ? () => _uninstallAllInstalled(installed)
+                    : null,
+              ),
           ],
         ),
       if (_error case final error?)
@@ -1288,7 +1317,8 @@ class _ModulesPageState extends State<ModulesPage>
     required List<SourceModule> ordered,
   }) {
     final (icon, iconColor) = _moduleIcon(module, module.name);
-    final enabled = _store.sourceEnabled(module.id);
+    final enabled =
+        _pendingSwitches[module.id] ?? _store.sourceEnabled(module.id);
     return _ModuleCard(
       // 排序/启禁后列表重排，key 让焦点与控件跟着模块走，不串行。
       key: ValueKey('installed-${module.id}'),
@@ -1371,15 +1401,24 @@ class _ModulesPageState extends State<ModulesPage>
     );
   }
 
-  Future<void> _toggleInstalled(SourceModule module, bool value) {
+  Future<void> _toggleInstalled(SourceModule module, bool value) async {
     final repository = _repository;
-    return saveSetting(context, () async {
-      await _store.setSourceEnabled(module.id, value);
-      if (!value && repository.supportsDownloads) {
-        await repository.controlDownloads('pauseSource', id: module.id);
-      }
-      if (mounted) setState(() {});
-    });
+    // 311 乐观更新：拇指立刻动，落盘失败回滚；暂停下载后台走不阻塞。
+    setState(() => _pendingSwitches[module.id] = value);
+    try {
+      await saveSetting(context, () async {
+        await _store.setSourceEnabled(module.id, value);
+      });
+    } finally {
+      if (mounted) setState(() => _pendingSwitches.remove(module.id));
+    }
+    if (!value && repository.supportsDownloads) {
+      unawaited(
+        repository
+            .controlDownloads('pauseSource', id: module.id)
+            .catchError((_) {}),
+      );
+    }
   }
 
   Future<void> _uninstallInstalled(
@@ -1539,6 +1578,83 @@ class _ModulesPageState extends State<ModulesPage>
     await _store.setConfigLoaded(true);
   }
 
+  /// 未载入仓库时的一键默认仓库（309 路E）：变身后仓库
+  /// 地址只在关于页「点击复制」，TV 无粘贴、遥控手打长
+  /// 地址是死路；这里直接点选载入（走 _setIndexAddress
+  /// 同一条校验/回滚链），扫码/手填自定义地址仍保留。
+  /// 本页签本身变身后才出现，门控语义不变。
+  /// 默认仓库载入：busy 保焦（_guard noop 不禁用正聚焦
+  /// 钮，此前 onPressed:null 掉焦，310 审计）；成功后
+  /// 本段被目录整段替换、钮节点拆除，焦点落目录首动作，
+  /// 失败回滚本段保留、焦点仍在钮上可重试。
+  Future<void> _loadDefaultRepository(String url) async {
+    setState(() => _loadingDefaultRepo = true);
+    try {
+      await _run(() async {
+        await _setIndexAddress(url);
+        _show(tr('在线仓库已切换'));
+      });
+    } finally {
+      if (mounted) setState(() => _loadingDefaultRepo = false);
+    }
+    if (mounted && _indexUrl != null) _landAfterDefaultRepo();
+  }
+
+  void _landAfterDefaultRepo({int attempt = 0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !focusIsLost()) return;
+      if (focusNodeAttached(_catalogFocus) && _catalogFocus.canRequestFocus) {
+        _catalogFocus.requestFocus();
+        return;
+      }
+      if (attempt < 10) {
+        _landAfterDefaultRepo(attempt: attempt + 1);
+        return;
+      }
+      final group = _groupFocus[_tabs.index];
+      if (focusNodeAttached(group) && group.canRequestFocus) {
+        group.requestFocus();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  List<Widget> _defaultRepositorySections() {
+    Widget button(String label, String url, FocusNode node) => FocusRing(
+      radius: 20,
+      child: OutlinedButton.icon(
+        focusNode: node,
+        onPressed: _guard(
+          () => unawaited(_loadDefaultRepository(url)),
+          allowed: _canInstall,
+        ),
+        icon: const Icon(Icons.cloud_download_rounded, size: 18),
+        label: Text(label),
+      ),
+    );
+    return [
+      Text(tr('在线仓库'), style: Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height: 8),
+      Text(
+        tr('一键载入默认仓库，不用复制粘贴或手打地址；自定义仓库在上方输入或扫码填入。'),
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 9,
+        runSpacing: 9,
+        children: [
+          button(tr('官方仓库'), officialModuleIndexUrl, _defaultRepoOfficialFocus),
+          button(
+            tr('xg-modules 个人仓库'),
+            personalModuleIndexUrl,
+            _defaultRepoPersonalFocus,
+          ),
+        ],
+      ),
+    ];
+  }
+
   /// 合并页：一个输入框（影视接口/在线仓库自动识别）+
   /// 在线仓库区 + 本地资源/站点，共用一页。
   Widget _combinedTab() => VodConfigPage(
@@ -1546,8 +1662,9 @@ class _ModulesPageState extends State<ModulesPage>
     embedded: true,
     onIndexAddress: _setIndexAddress,
     onClear: _clearIndex,
-    middleSections: _indexUrl == null
-        ? const []
+    indexLoaded: _indexUrl != null,
+    middleSections: _indexUrl == null || _loadingDefaultRepo
+        ? _defaultRepositorySections()
         : [
             Text(tr('模块'), style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 8),
@@ -1615,6 +1732,7 @@ class _ModulesPageState extends State<ModulesPage>
         SettingsCard(
           children: [
             SettingsTile(
+              focusNode: _catalogFocus,
               busy: _busy,
               icon: Icons.download_rounded,
               title: tr('安装全部站源'),
@@ -2319,7 +2437,10 @@ class _ModulesPageState extends State<ModulesPage>
               canRequestFocus: false,
               skipTraversal: true,
               onKeyEvent: (_, event) => _onDetailKey(event),
-              child: FocusScope(node: _detailScope, child: _detail()),
+              // 段表标记：扫码字段上下/左边缘交本段表（310）。
+              child: FocusSectionMarker(
+                child: FocusScope(node: _detailScope, child: _detail()),
+              ),
             ),
           ),
         ],
@@ -2948,6 +3069,14 @@ class _AddressDialogState extends State<_AddressDialog> {
       controller: _controller,
       autofocus: true,
       url: true,
+      // 309 TV 手动输入+扫码钮载入，不走逐格键盘；
+      // 手机提交回填走确定逻辑直接下一步。
+      scanStore: widget.store,
+      scanTitle: tr('发送模块地址到糖果'),
+      scanHint: tr('粘贴模块 zip 或配置地址，点发送后电视自动安装。仅安装信任的模块。'),
+      scanPlaceholder: 'https://…/module.zip',
+      scanValidate: isValidConfigPushUrl,
+      scanInvalidMessage: tr('地址不对，填 http 或 https 开头的地址'),
       decoration: InputDecoration(
         hintText: 'https://…/module.zip',
         errorText: _error,

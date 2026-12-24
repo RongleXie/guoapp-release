@@ -5,6 +5,7 @@ import 'package:duanju_app/ui/app.dart';
 import 'package:duanju_app/ui/app_scope.dart';
 import 'package:duanju_app/ui/downloads/downloads_page.dart';
 import 'package:duanju_app/ui/follow/follow_page.dart';
+import 'package:duanju_app/ui/history/history_page.dart';
 import 'package:duanju_app/ui/ranking/ranking_page.dart';
 import 'package:duanju_app/ui/search/search_page.dart';
 import 'package:duanju_app/ui/shell/app_shell.dart';
@@ -326,6 +327,86 @@ void main() {
       );
     });
 
+    test('鸿蒙电量通道保持统一返回契约', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
+        if (call.method == 'battery') {
+          return {'level': 87, 'charging': true};
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
+      );
+
+      expect(await AppDevice.battery(), (level: 87, charging: true));
+    });
+
+    test('鸿蒙启动探测按同一次内存读数确定 3 GiB 分档，未知时保留回退值', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
+      );
+
+      const gib = 1024 * 1024 * 1024;
+      for (final (value, expected, lowMemory) in [
+        (3 * gib, 3 * gib, true),
+        (3 * gib + 1, 3 * gib + 1, false),
+        (8 * gib, 8 * gib, false),
+        (0, 2 * gib, true),
+        (-1, 2 * gib, true),
+        (null, 2 * gib, true),
+        ('invalid', 2 * gib, true),
+        (PlatformException(code: 'device'), 2 * gib, true),
+      ]) {
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
+          calls.add(call.method);
+          if (value is PlatformException) throw value;
+          return value;
+        });
+        final device = await AppDevice.detect(
+          operatingSystem: 'ohos',
+          readVersion: () async => '2.6.13',
+          fallback: value == 3 * gib
+              ? const AppDevice()
+              : const AppDevice(
+                  totalMemoryBytes: 2 * gib,
+                  lowMemoryDevice: true,
+                ),
+        );
+        expect(calls, ['deviceMemory']);
+        expect(device.totalMemoryBytes, expected, reason: '通道返回 $value');
+        expect(device.lowMemoryDevice, lowMemory, reason: '通道返回 $value');
+      }
+    });
+
+    test('鸿蒙电量通道未知值保持空结果', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(AppDevice.channel, null),
+      );
+
+      for (final input in [
+        null,
+        {'level': -1},
+        {'level': 101},
+        {'level': '42'},
+      ]) {
+        messenger.setMockMethodCallHandler(
+          AppDevice.channel,
+          (_) async => input,
+        );
+        expect(await AppDevice.battery(), isNull, reason: '通道返回 $input');
+      }
+    });
+
     test('鸿蒙读取版本失败时保留触屏标记和已有版本', () async {
       final device = await AppDevice.detect(
         operatingSystem: 'ohos',
@@ -378,7 +459,6 @@ void main() {
           reason: '$key 文本框',
         );
       }
-
     });
 
     test('touchscreen 未知默认 false，不堵死方向键自救', () {
@@ -481,8 +561,8 @@ void main() {
           discoverCols,
           reason: '${width}x$height@$dpr 发现列数',
         );
-        // 七入口都在且焦点可达：下键到推荐。
-        for (final text in ['发现', '推荐', '追剧', '历史', '我的', '下载', '设置']) {
+        // 六入口都在（308「我的」并入设置）：下键到推荐。
+        for (final text in ['发现', '推荐', '追剧', '历史', '下载', '设置']) {
           expect(
             find.descendant(
               of: find.byKey(const ValueKey('side-bar')),
@@ -606,20 +686,20 @@ void main() {
       String? label() => FocusManager.instance.primaryFocus?.debugLabel;
       expect(label(), 'nav-explore');
 
-      // 焦点在推荐动作钮时点选「我的」切 tab：焦点同步
-      // 到我的钮，选中与焦点不脱节。
+      // 焦点在推荐动作钮时点选「历史」切 tab：焦点同步
+      // 到历史钮，选中与焦点不脱节。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       expect(label(), 'side-recommend');
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('side-bar')),
-          matching: find.text('我的'),
+          matching: find.text('历史'),
         ),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(label(), 'nav-mine', reason: '切 tab 焦点同步新 tab 钮');
+      expect(label(), 'nav-history', reason: '切 tab 焦点同步新 tab 钮');
 
       // 焦点丢失（只剩 scope）按方向键：自救排除侧栏/
       // 顶栏壳层钮落内容区，且首键不吞交段表移格，
@@ -645,7 +725,7 @@ void main() {
   );
 
   testWidgets(
-    'TV 形态启动即左侧栏七项，下键移焦不切页、确认键分发',
+    'TV 形态启动即左侧栏六项，下键移焦不切页、确认键分发',
     variant: TargetPlatformVariant.only(TargetPlatform.android),
     (tester) async {
       tester.view.physicalSize = const Size(1920, 1080);
@@ -669,7 +749,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       String? label() => FocusManager.instance.primaryFocus?.debugLabel;
-      // 窄侧栏七项竖排：发现/推荐/追剧/历史/我的/下载/设置，
+      // 窄侧栏六项竖排：发现/推荐/追剧/历史/下载/设置
+      // （308「我的」并入设置），
       // 无菜单钮；初始焦点侧栏发现钮（可见落点）。
       // 1920 逻辑宽侧栏钳上限 120。
       expect(find.byKey(const ValueKey('side-bar')), findsOneWidget);
@@ -694,13 +775,12 @@ void main() {
         'side-recommend',
         'nav-follow',
         'nav-history',
-        'nav-mine',
         'side-downloads',
         'side-settings',
       ]) {
         expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
       }
-      for (final text in ['发现', '推荐', '追剧', '历史', '我的', '下载', '设置']) {
+      for (final text in ['发现', '推荐', '追剧', '历史', '下载', '设置']) {
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('side-bar')),
@@ -710,35 +790,43 @@ void main() {
           reason: text,
         );
       }
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('side-bar')),
+          matching: find.text('我的'),
+        ),
+        findsNothing,
+        reason: '侧栏无我的',
+      );
+      expect(find.byKey(const ValueKey('nav-mine')), findsNothing);
       expect(find.byIcon(Icons.menu_rounded), findsNothing);
       expect(label(), 'nav-explore');
 
-      // 下键只移焦不切页：发现→推荐→追剧→历史→我的，
+      // 下键只移焦不切页：发现→推荐→追剧→历史，
       // 页面仍是发现（307 历史追剧独立侧栏）。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       expect(label(), 'side-recommend');
-      for (final expected in ['nav-follow', 'nav-history', 'nav-mine']) {
+      for (final expected in ['nav-follow', 'nav-history']) {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pump();
         expect(label(), expected);
       }
-      // OK 才切到我的：追剧/最近观看已独立侧栏、我的页
-      // 不再重复，焦点停在侧栏我的钮。
+      // OK 才切到历史，焦点停在侧栏历史钮；「我的」入口
+      // 已并入设置，内容区无扫码推送瓷砖。
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await pumpUntil(
         tester,
-        () => find.text('扫码推送').evaluate().isNotEmpty && label() == 'nav-mine',
+        () =>
+            find.byType(HistoryPage).evaluate().isNotEmpty &&
+            label() == 'nav-history',
         stableFrames: 3,
-        reason: 'OK 切我的页且焦点落稳侧栏我的钮',
+        reason: 'OK 切历史页且焦点落稳侧栏历史钮',
       );
-      expect(label(), 'nav-mine');
-      expect(find.text('收藏的剧 · 有更新提醒'), findsNothing);
-      expect(find.text('最近观看'), findsNothing);
-      expect(find.text('我的下载'), findsNothing);
-      expect(find.text('外观、播放、站源与网络'), findsNothing);
+      expect(label(), 'nav-history');
+      expect(find.text('扫码推送'), findsNothing);
 
-      // 右键进顶功能区，横穿到搜索钮，左端回侧栏我的钮。
+      // 右键进顶功能区，横穿到搜索钮，左端回侧栏历史钮。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       expect(label(), 'top-source');
@@ -754,9 +842,9 @@ void main() {
       expect(label(), 'top-source');
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pump();
-      expect(label(), 'nav-mine');
+      expect(label(), 'nav-history');
 
-      // 侧栏上下循环：我的→下载→设置→绕回发现→绕回设置。
+      // 侧栏上下循环：历史→下载→设置→绕回发现→绕回设置。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       expect(label(), 'side-downloads');
@@ -800,8 +888,8 @@ void main() {
       );
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
-      expect(label(), 'nav-mine');
-      for (final expected in ['nav-history', 'nav-follow', 'side-recommend']) {
+      expect(label(), 'nav-history');
+      for (final expected in ['nav-follow', 'side-recommend']) {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
         await tester.pump();
         expect(label(), expected);
@@ -1086,7 +1174,7 @@ void main() {
 
       // 307 追剧/历史独立侧栏：发现下下到追剧 OK 切页，
       // 右进顶栏、下进内容空态落点，左回侧栏追剧钮；
-      // 再下下到我的 OK，我的页不再重复追剧/最近观看。
+      // 再下到历史 OK 切历史页（308 无「我的」入口）。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
@@ -1116,18 +1204,16 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       expect(label(), 'nav-history');
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-      await tester.pump();
-      expect(label(), 'nav-mine');
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await pumpUntil(
         tester,
-        () => find.text('扫码推送').evaluate().isNotEmpty && label() == 'nav-mine',
+        () =>
+            find.byType(HistoryPage).evaluate().isNotEmpty &&
+            label() == 'nav-history',
         stableFrames: 3,
-        reason: 'OK 切我的页且焦点落稳侧栏我的钮',
+        reason: 'OK 切历史页且焦点落稳侧栏历史钮',
       );
-      expect(find.text('收藏的剧 · 有更新提醒'), findsNothing);
-      expect(find.text('最近观看'), findsNothing);
+      expect(find.text('扫码推送'), findsNothing);
       await tester.pump(const Duration(seconds: 3));
       await tester.pump(const Duration(seconds: 1));
     },

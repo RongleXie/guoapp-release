@@ -20,6 +20,7 @@ import '../v3/v3_tokens.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/page_header.dart';
+import '../widgets/paste_suffix_button.dart';
 import '../widgets/tv_focus_sections.dart';
 import 'music_player_page.dart';
 
@@ -68,6 +69,7 @@ class _MusicPageState extends State<MusicPage>
     // PC 全套照 TV：方向键段表同样生效（键盘模式）。
     return AppScope.tvLayoutOf(context) || form == FormFactor.pad;
   }
+
   String _platform = '';
   bool _playlistMode = false;
   bool _searching = false;
@@ -137,9 +139,7 @@ class _MusicPageState extends State<MusicPage>
     refocusIfLost(switch (_tabs.index) {
       1 => _favoritesFocus,
       // 非管理员导入钮真禁用，首落点改音质胶囊。
-      2 => widget.store.profile.admin
-          ? _sourcesFirstFocus
-          : _qualityFocus,
+      2 => widget.store.profile.admin ? _sourcesFirstFocus : _qualityFocus,
       _ => _searchFieldFocus,
     });
   }
@@ -186,8 +186,7 @@ class _MusicPageState extends State<MusicPage>
     // 手机/PC 窗口不接。搜索框左右移光标由 remotePageKey
     // 内 textFieldKeepsKey 保护。
     final form = AppScope.formFactorOf(context);
-    final remote =
-        AppScope.tvLayoutOf(context) || form == FormFactor.pad;
+    final remote = AppScope.tvLayoutOf(context) || form == FormFactor.pad;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -204,65 +203,67 @@ class _MusicPageState extends State<MusicPage>
           bottom: false,
           child: ListenableBuilder(
             listenable: Listenable.merge([_music, _player, _tabs]),
-        builder: (context, _) => Column(
-          children: [
-            PageHeader(title: tr('听歌')),
-            // 遥控页签行焦点落哪签切哪签；手机/PC TabBar 不动。
-            if (remote)
-              TvTabRow(
-                labels: [tr('搜索'), tr('歌单'), tr('音源')],
-                index: _tabs.index,
-                focusNodes: _tabFocus,
-                expand: true,
-                labelColor: V3.textPrimary,
-                unselectedColor: V3.textTertiary,
-                indicatorColor: V3.accentSolid,
-                onSelect: (index) => _tabs.index = index,
-              )
-            else
-              TabBar(
-                controller: _tabs,
-                labelStyle: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-                unselectedLabelStyle: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-                labelColor: V3.textPrimary,
-                unselectedLabelColor: V3.textTertiary,
-                indicatorColor: V3.accentSolid,
-                tabs: [
-                  Tab(text: tr('搜索')),
-                  Tab(text: tr('歌单')),
-                  Tab(text: tr('音源')),
-                ],
-              ),
-            Expanded(
-              child: TabBarView(
-                controller: _tabs,
+            builder: (context, _) => PageContentCap(
+              child: Column(
                 children: [
-                  // 遥控形态相邻 tab 页会被预构建，不排除方向
-                  // 键候选会串到屏外相邻页（下载页同口径）。
-                  for (final (index, tab) in [
-                    _searchTab(),
-                    _playlistsTab(),
-                    _sourcesTab(),
-                  ].indexed)
-                    if (remote)
-                      ExcludeFocus(
-                        excluding: index != _tabs.index,
-                        child: tab,
-                      )
-                    else
-                      tab,
+                  PageHeader(title: tr('听歌'), showBack: true),
+                  // 遥控页签行焦点落哪签切哪签；手机/PC TabBar 不动。
+                  if (remote)
+                    TvTabRow(
+                      labels: [tr('搜索'), tr('歌单'), tr('音源')],
+                      index: _tabs.index,
+                      focusNodes: _tabFocus,
+                      expand: true,
+                      labelColor: V3.textPrimary,
+                      unselectedColor: V3.textTertiary,
+                      indicatorColor: V3.accentSolid,
+                      onSelect: (index) => _tabs.index = index,
+                    )
+                  else
+                    TabBar(
+                      controller: _tabs,
+                      labelStyle: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      unselectedLabelStyle: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      labelColor: V3.textPrimary,
+                      unselectedLabelColor: V3.textTertiary,
+                      indicatorColor: V3.accentSolid,
+                      tabs: [
+                        Tab(text: tr('搜索')),
+                        Tab(text: tr('歌单')),
+                        Tab(text: tr('音源')),
+                      ],
+                    ),
+                  Expanded(
+                    child: TabBarView(
+                      controller: _tabs,
+                      children: [
+                        // 遥控形态相邻 tab 页会被预构建，不排除方向
+                        // 键候选会串到屏外相邻页（下载页同口径）。
+                        for (final (index, tab) in [
+                          _searchTab(),
+                          _playlistsTab(),
+                          _sourcesTab(),
+                        ].indexed)
+                          if (remote)
+                            ExcludeFocus(
+                              excluding: index != _tabs.index,
+                              child: tab,
+                            )
+                          else
+                            tab,
+                      ],
+                    ),
+                  ),
+                  if (_player.hasCurrent) _miniBar(),
                 ],
               ),
             ),
-            if (_player.hasCurrent) _miniBar(),
-          ],
-        ),
           ),
         ),
       ),
@@ -606,9 +607,8 @@ class _MusicPageState extends State<MusicPage>
           child: Focus(
             canRequestFocus: false,
             skipTraversal: true,
-            onKeyEvent: (_, event) => remote
-                ? remotePageKey(context, event)
-                : KeyEventResult.ignored,
+            onKeyEvent: (_, event) =>
+                remote ? remotePageKey(context, event) : KeyEventResult.ignored,
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 maxHeight: MediaQuery.sizeOf(context).height * 0.7,
@@ -653,6 +653,7 @@ class _MusicPageState extends State<MusicPage>
     String hint, {
     String initial = '',
     ValueChanged<String>? onChanged,
+    bool scan = false,
   }) async {
     final controller = TextEditingController(text: initial);
     // 输入即自动保存（防抖落盘）：取消/导入失败也不用重打地址。
@@ -674,6 +675,16 @@ class _MusicPageState extends State<MusicPage>
           controller: controller,
           autofocus: true,
           url: onChanged != null,
+          // TV 长链接扫码首选（310）：链接导入此前没传
+          // scanStore，电视上只能遥控逐格打长地址；与影视
+          // 配置/模块地址同口径手动输入+扫码钮。歌单名等
+          // 短文本不传，不多出扫码钮。
+          scanStore: scan ? widget.store : null,
+          scanTitle: scan ? title : null,
+          scanHint: scan
+              ? tr('粘贴音源脚本链接，点发送后电视自动导入。仅导入信任的来源。')
+              : null,
+          scanPlaceholder: scan ? 'https://…' : null,
           decoration: InputDecoration(hintText: hint),
           onChanged: changed,
           onSubmitted: (value) => Navigator.pop(context, value),
@@ -860,10 +871,11 @@ class _MusicPageState extends State<MusicPage>
             color: V3.bgCard,
             child: ListTile(
               focusNode: _scriptFocus.nodeFor(script.id),
-              // 行本身可聚焦作删项还焦落点（点按无动作，
-              // 开关/删除在行尾）；无 onTap 的 ListTile
-              // 不进焦点遍历，还焦会落空。
-              onTap: () {},
+              // 行本身可聚焦作删项还焦落点；点按/OK 切换
+              // 启用与行尾开关同效（308 审计：此前空动作，
+              // TV 落焦按 OK 无反应像死钮）。无 onTap 的
+              // ListTile 不进焦点遍历，还焦会落空。
+              onTap: () => _music.setScriptEnabled(script.id, !script.enabled),
               title: Text(
                 script.name,
                 style: const TextStyle(color: V3.textPrimary),
@@ -958,7 +970,13 @@ class _MusicPageState extends State<MusicPage>
             controller: controller,
             autofocus: true,
             multiline: true,
-            decoration: InputDecoration(hintText: tr('把落雪音源脚本全文粘贴到这里')),
+            decoration: InputDecoration(
+              hintText: tr('把落雪音源脚本全文粘贴到这里'),
+              // PC/手机长文本可见粘贴钮（310）；TV 不进字段内小钮。
+              suffixIcon: AppScope.of(context).television
+                  ? null
+                  : PasteSuffixButton(controller: controller, multiline: true),
+            ),
           ),
         ),
         actions: [
@@ -982,6 +1000,7 @@ class _MusicPageState extends State<MusicPage>
       tr('音源脚本链接'),
       initial: _music.lastSourceUrl,
       onChanged: _music.setLastSourceUrl,
+      scan: true,
     );
     if (url == null || url.trim().isEmpty) return;
     // 确认即先保存地址，下载/导入失败下次打开还在。
@@ -1080,8 +1099,7 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
   @override
   Widget build(BuildContext context) {
     final form = AppScope.formFactorOf(context);
-    final remote =
-        AppScope.tvLayoutOf(context) || form == FormFactor.pad;
+    final remote = AppScope.tvLayoutOf(context) || form == FormFactor.pad;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -1195,8 +1213,7 @@ class _PlaylistSongsPageState extends State<_PlaylistSongsPage> {
                                         ),
                                         onPressed: () {
                                           final ids = [
-                                            for (final item in songs)
-                                              item.key,
+                                            for (final item in songs) item.key,
                                           ];
                                           widget.music.removeFromPlaylist(
                                             widget.playlistId!,

@@ -383,6 +383,7 @@ class SwitchTile extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.busy = false,
+    this.focusNode,
   });
   final String title;
   final String? subtitle;
@@ -397,11 +398,15 @@ class SwitchTile extends StatelessWidget {
   /// 掉 scope、下一键被自救送搜索框（287 设置审计 P0）。
   final bool busy;
 
+  /// 外部焦点节点（异步行消失还焦/程序化落焦用，310）。
+  final FocusNode? focusNode;
+
   @override
   Widget build(BuildContext context) {
     final dark = glassDarkOf(context);
     final skin = appSkinOf(context);
     return TileFocus(
+      focusNode: focusNode,
       builder: (focusNode) => ConstrainedBox(
         constraints: BoxConstraints(
           minHeight: subtitle == null && subtitleWidget == null ? 56 : 68,
@@ -691,10 +696,14 @@ class SettingsGroupItem extends StatelessWidget {
     required this.onFocus,
     this.icon,
     this.iconColor,
+    this.trailingIcon,
   });
   final String label;
   final IconData? icon;
   final Color? iconColor;
+
+  /// 行尾图标（高级折叠展开/收起箭头）；普通分组不传。
+  final IconData? trailingIcon;
   final bool selected;
   final FocusNode focusNode;
   final bool autofocus;
@@ -740,6 +749,12 @@ class SettingsGroupItem extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (trailingIcon != null)
+                Icon(
+                  trailingIcon,
+                  size: 20,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
             ],
           ),
         ),

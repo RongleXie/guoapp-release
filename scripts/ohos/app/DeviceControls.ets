@@ -2,11 +2,22 @@ import { common } from '@kit.AbilityKit';
 import window from '@ohos.window';
 import settings from '@ohos.settings';
 import { audio } from '@kit.AudioKit';
+import batteryInfo from '@ohos.batteryInfo';
+import hidebug from '@ohos.hidebug';
+import connection from '@ohos.net.connection';
 import { MethodCall, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
+
+interface SystemProxyResult {
+  http: string;
+  https: string;
+  bypass: Array<string>;
+  pac: boolean;
+}
 
 export class DeviceControls implements MethodCallHandler {
   private readonly context: common.UIAbilityContext;
   private current?: window.Window;
+  private totalMemoryBytes: number = 0;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -58,6 +69,29 @@ export class DeviceControls implements MethodCallHandler {
           result.success(true);
           return;
         }
+        case 'battery': {
+          const batteryLevel = Number(batteryInfo.batterySOC);
+          if (!Number.isFinite(batteryLevel) || batteryLevel < 0 || batteryLevel > 100) {
+            result.success(null);
+            return;
+          }
+          const chargeState = batteryInfo.chargingStatus;
+          result.success({
+            level: Math.round(batteryLevel),
+            charging: chargeState === batteryInfo.BatteryChargeState.ENABLE ||
+              chargeState === batteryInfo.BatteryChargeState.FULL
+          });
+          return;
+        }
+        case 'deviceMemory':
+          result.success(this.systemMemoryBytes());
+          return;
+        case 'lowMemoryDevice':
+          result.success(this.isLowMemoryDevice());
+          return;
+        case 'systemProxy':
+          result.success(await this.systemProxy());
+          return;
         default:
           result.notImplemented();
       }
@@ -104,5 +138,41 @@ export class DeviceControls implements MethodCallHandler {
     } catch (_) {
     }
     return 0.5;
+  }
+
+  private systemMemoryBytes(): number {
+    if (this.totalMemoryBytes > 0) return this.totalMemoryBytes;
+    const memory = hidebug.getSystemMemInfo();
+    const total = Number(memory.totalMem) * 1024;
+    if (Number.isFinite(total) && total > 0) this.totalMemoryBytes = total;
+    return this.totalMemoryBytes;
+  }
+
+  private isLowMemoryDevice(): boolean {
+    const total = this.systemMemoryBytes();
+    return total > 0 && total <= 3 * 1024 * 1024 * 1024;
+  }
+
+  private async systemProxy(): Promise<SystemProxyResult> {
+    const proxy = await connection.getDefaultHttpProxy();
+    const host = String(proxy.host ?? '').trim();
+    const port = Number(proxy.port);
+    const formattedHost = host.includes(':') && !host.startsWith('[')
+      ? '[' + host + ']'
+      : host;
+    const address = host.length > 0 && Number.isFinite(port) && port > 0
+      ? 'http://' + formattedHost + ':' + Math.trunc(port)
+      : '';
+    let pac = false;
+    try {
+      pac = connection.getPacFileUrl().trim().length > 0;
+    } catch (_) {
+    }
+    return {
+      http: address,
+      https: address,
+      bypass: proxy.exclusionList ?? [],
+      pac: pac
+    };
   }
 }

@@ -48,6 +48,31 @@ bool textFieldKeepsKey(LogicalKeyboardKey key) {
   };
 }
 
+/// 扫码字段焦点登记（310）：FormTextField 扫码形态的字段
+/// 节点自带显式键处理（右直达二维码钮、左跳头、上下交
+/// 页面段表），全局 _leaveTextField 几何离开必须让位，
+/// 否则站源弹窗头部字段下键被几何送到按列的错签、段表
+/// 的「落当前签」永远轮不到。
+final _scanFieldFocusNodes = <FocusNode>{};
+
+void registerScanFieldFocus(FocusNode node) => _scanFieldFocusNodes.add(node);
+
+void unregisterScanFieldFocus(FocusNode node) =>
+    _scanFieldFocusNodes.remove(node);
+
+bool isScanFieldFocus(FocusNode? node) =>
+    node != null && _scanFieldFocusNodes.contains(node);
+
+/// 页面显式段表标记：包住段表 Focus 的区域（设置详情/
+/// 模块详情/站源弹窗），扫码字段据此把上下/左边缘交段表
+/// 而非几何兜底；无标记的裸弹窗字段自己几何离开。
+class FocusSectionMarker extends InheritedWidget {
+  const FocusSectionMarker({super.key, required super.child});
+
+  @override
+  bool updateShouldNotify(FocusSectionMarker oldWidget) => false;
+}
+
 typedef _Outline = ({
   LayerLink link,
   double radius,
@@ -1698,10 +1723,18 @@ class _FocusRingState extends State<FocusRing> {
     super.dispose();
   }
 
+  /// 上次 build 实际画出的可见态：全局焦点广播每次都到
+  /// 每个 FocusRing，只有焦点真变或 highlightMode 翻转
+  /// 让可见态变了才重建；仍聚焦且可见态不变时 build
+  /// 产物与上帧完全相同（scale/描边都不变），跳过。
+  /// 308 量化：TileFocus 同口径 20 格 5 次移焦 builder
+  /// 40 次降到个位数，FocusRing 是全站 200+ 处同病。
+  bool _visibleShown = false;
+
   void _syncFocused() {
     if (!mounted) return;
     final focused = _node.hasFocus;
-    if (focused != _focused || focused) {
+    if (focused != _focused || focusVisible(focused) != _visibleShown) {
       setState(() => _focused = focused);
     }
   }
@@ -1720,6 +1753,7 @@ class _FocusRingState extends State<FocusRing> {
       WidgetsBinding.instance.ensureVisualUpdate();
     }
     final visible = focusVisible(_focused);
+    _visibleShown = visible;
     // AnimatedScale 必须常驻：pad/模拟器非 TV 形态下按 visible
     // 条件插入包装层会让子树 element 换父重挂，裸 InkWell 的
     // 焦点节点被销毁、焦点掉回 scope，胶囊上方向键全死
@@ -1747,7 +1781,7 @@ class _FocusRingState extends State<FocusRing> {
   }
 }
 
-class FocusPill extends StatelessWidget {
+class FocusPill extends StatefulWidget {
   const FocusPill({
     super.key,
     required this.focusNode,
@@ -1761,62 +1795,98 @@ class FocusPill extends StatelessWidget {
   final Widget child;
 
   @override
+  State<FocusPill> createState() => _FocusPillState();
+}
+
+class _FocusPillState extends State<FocusPill> {
+  /// 上次画出的可见态：原 ListenableBuilder 合并监听全局
+  /// FocusManager，每次移焦全页每个胶囊都重建；只有本
+  /// 胶囊可见态真变（得焦/失焦/highlightMode 翻转）才
+  /// 重建，产物不变的广播直接跳过（308 流畅度）。
+  bool _visibleShown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_changed);
+    FocusManager.instance.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(covariant FocusPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.focusNode, widget.focusNode)) {
+      oldWidget.focusNode.removeListener(_changed);
+      widget.focusNode.addListener(_changed);
+      _changed();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_changed);
+    FocusManager.instance.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (focusVisible(widget.focusNode.hasPrimaryFocus) != _visibleShown) {
+      setState(() {});
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     const duration = Duration(milliseconds: 120);
     final colors = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return ListenableBuilder(
-      listenable: Listenable.merge([focusNode, FocusManager.instance]),
-      builder: (context, child) {
-        final focused = focusVisible(focusNode.hasPrimaryFocus);
-        final style = DefaultTextStyle.of(context).style.merge(textStyle);
-        return AnimatedScale(
-          scale: focused ? 1.05 : 1,
-          duration: duration,
-          child: AnimatedContainer(
-            duration: duration,
-            decoration: ShapeDecoration(
-              shape: StadiumBorder(
-                side: focused
-                    ? BorderSide(
-                        color: dark ? Colors.black : Colors.white,
-                        width: 2,
-                      )
-                    : selected
-                    ? BorderSide(
-                        color: dark
-                            ? V3.glassCardBorder
-                            : colors.outlineVariant,
-                      )
-                    : BorderSide.none,
-              ),
-              // 聚焦（遥控停留）= 白胶囊黑字；选中未聚焦 = 玻璃底。
-              color: focused
-                  ? (dark ? V3.pillWhite : colors.onSurface)
-                  : selected
-                  ? (dark ? V3.glassCard : colors.secondaryContainer)
-                  : Colors.transparent,
-            ),
-            child: Material(
-              type: MaterialType.transparency,
-              shape: const StadiumBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: AnimatedDefaultTextStyle(
-                duration: duration,
-                style: style.copyWith(
-                  color: focused
-                      ? (dark ? V3.onPillWhite : colors.surface)
-                      : selected
-                      ? (dark ? V3.textPrimary : colors.onSecondaryContainer)
-                      : style.color,
-                ),
-                child: child!,
-              ),
-            ),
+    final focused = focusVisible(widget.focusNode.hasPrimaryFocus);
+    _visibleShown = focused;
+    final selected = widget.selected;
+    final style = DefaultTextStyle.of(context).style.merge(widget.textStyle);
+    return AnimatedScale(
+      scale: focused ? 1.05 : 1,
+      duration: duration,
+      child: AnimatedContainer(
+        duration: duration,
+        decoration: ShapeDecoration(
+          shape: StadiumBorder(
+            side: focused
+                ? BorderSide(
+                    color: dark ? Colors.black : Colors.white,
+                    width: 2,
+                  )
+                : selected
+                ? BorderSide(
+                    color: dark ? V3.glassCardBorder : colors.outlineVariant,
+                  )
+                : BorderSide.none,
           ),
-        );
-      },
-      child: child,
+          // 聚焦（遥控停留）= 白胶囊黑字；选中未聚焦 = 玻璃底。
+          color: focused
+              ? (dark ? V3.pillWhite : colors.onSurface)
+              : selected
+              ? (dark ? V3.glassCard : colors.secondaryContainer)
+              : Colors.transparent,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          shape: const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: AnimatedDefaultTextStyle(
+            duration: duration,
+            style: style.copyWith(
+              color: focused
+                  ? (dark ? V3.onPillWhite : colors.surface)
+                  : selected
+                  ? (dark ? V3.textPrimary : colors.onSecondaryContainer)
+                  : style.color,
+            ),
+            child: widget.child,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1850,12 +1920,30 @@ class _TileFocusState extends State<TileFocus> {
     super.dispose();
   }
 
+  /// 上次画出的焦点三元组：原实现全局广播每次移焦都
+  /// 无条件 setState，同页每个 TileFocus 全重建一遍
+  /// （308 实测 20 格 5 次移焦 builder 跑 40 次）。
+  /// 本格焦点/可见态没变时产物不变，跳过重建；
+  /// 后代得焦（hasFocus 变）仍照常重建不漏。
+  (bool, bool, bool) _shown = (false, false, false);
+
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final now = (
+      _focusNode.hasFocus,
+      _focusNode.hasPrimaryFocus,
+      focusVisible(_focusNode.hasPrimaryFocus),
+    );
+    if (now != _shown) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
+    _shown = (
+      _focusNode.hasFocus,
+      _focusNode.hasPrimaryFocus,
+      focusVisible(_focusNode.hasPrimaryFocus),
+    );
     final tile = widget.builder(_focusNode);
     // 恒包 Theme+FocusOutline：条件包装同 FocusRing 病。
     return Theme(

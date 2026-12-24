@@ -164,7 +164,8 @@ class PackageTest(unittest.TestCase):
         plugins = ['FFmpegKitFlutterPlugin', 'MediaKitLibsOhosPlugin', 'MediaKitVideoPlugin',
                    'UrlLauncherPlugin', 'WakelockPlugin', 'PackageInfoPlugin',
                    'PathProviderPlugin', 'SharedPreferencesPlugin']
-        channels = ['guoapp/ohos/documents', 'duanju/media', 'guoapp/ohos/pip']
+        channels = ['guoapp/ohos/documents', 'duanju/media',
+                    'guoapp/ohos/pip', 'duanju/device']
         bytecode = '\0'.join(plugins + channels).encode()
         # The device gate verifies a HAP snapshot without a Stage project.
         self.verify(product=True, bytecode=bytecode)

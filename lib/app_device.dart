@@ -40,7 +40,7 @@ class AppDevice {
   /// 设备总内存字节（0=未知）：图片缓存分档依据。
   final int totalMemoryBytes;
 
-  /// 系统声明低内存设备（Android isLowRamDevice）。
+  /// Android 使用 isLowRamDevice，鸿蒙按设备总内存不超过 3 GiB 判定。
   final bool lowMemoryDevice;
 
   /// 安卓包签名证书 SHA-256 指纹（小写 hex）；非安卓/调试包/读不到为空。
@@ -73,31 +73,38 @@ class AppDevice {
       // 方向键也不应被当作盒子遥控器，触发并保存电视模式。
       final touchscreen = ohos || defaultTargetPlatform == TargetPlatform.iOS;
       var memory = fallback.totalMemoryBytes;
-      if (!ohos) {
+      var lowMemory = fallback.lowMemoryDevice;
+      // 内存探测与版本读取并行，鸿蒙仍按总内存计算低内存档位。
+      final memoryFuture = () async {
         try {
           final value = await channel
               .invokeMethod<int>('deviceMemory')
               .timeout(const Duration(seconds: 2));
-          if (value != null && value > 0) memory = value;
+          if (value != null && value > 0) {
+            memory = value;
+            if (ohos) lowMemory = value <= 3 * 1024 * 1024 * 1024;
+          }
         } catch (_) {}
-      }
+      }();
       try {
         final version = readVersion == null
             ? (await PackageInfo.fromPlatform()).version
             : await readVersion();
+        await memoryFuture;
         return AppDevice(
           version: version,
           touchscreen: touchscreen,
           totalMemoryBytes: memory,
-          lowMemoryDevice: fallback.lowMemoryDevice,
+          lowMemoryDevice: lowMemory,
         );
       } catch (_) {
+        await memoryFuture;
         return AppDevice(
           version: fallback.version,
           touchscreen: touchscreen,
           usesCompatibleRendering: fallback.usesCompatibleRendering,
           totalMemoryBytes: memory,
-          lowMemoryDevice: fallback.lowMemoryDevice,
+          lowMemoryDevice: lowMemory,
         );
       }
     }
@@ -242,13 +249,17 @@ class AppDevice {
     } catch (_) {}
   }
 
-  static Future<double?> brightness() async {
+  static Future<double?> _readLevel(String method) async {
     try {
-      return await channel.invokeMethod<double>('getBrightness');
+      // 鸿蒙会把 0 和 1 编码为整数，直接按 double 读取会导致手势在边界失效。
+      final value = await channel.invokeMethod<num>(method);
+      return value != null && value.isFinite ? value.toDouble() : null;
     } catch (_) {
       return null;
     }
   }
+
+  static Future<double?> brightness() => _readLevel('getBrightness');
 
   static Future<void> setBrightness(double value) async {
     try {
@@ -262,13 +273,7 @@ class AppDevice {
     } catch (_) {}
   }
 
-  static Future<double?> volume() async {
-    try {
-      return await channel.invokeMethod<double>('volume');
-    } catch (_) {
-      return null;
-    }
-  }
+  static Future<double?> volume() => _readLevel('volume');
 
   static Future<void> setVolume(double value) async {
     try {
@@ -319,9 +324,11 @@ class AppDevice {
 
   static Future<({int level, bool charging})?> battery() async {
     try {
-      final data = await channel.invokeMapMethod<String, dynamic>('battery');
+      final data = await channel
+          .invokeMapMethod<String, dynamic>('battery')
+          .timeout(const Duration(seconds: 2));
       final level = data?['level'];
-      if (level is! int) return null;
+      if (level is! int || level < 0 || level > 100) return null;
       return (level: level, charging: data?['charging'] == true);
     } catch (_) {
       return null;

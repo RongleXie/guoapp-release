@@ -220,11 +220,15 @@ func cmsSubscriptionSite(raw json.RawMessage) (catvodSite, bool) {
 		key = "cms:" + address
 	}
 	adult, _ := entry.boolean("adult", "isAdult", "nsfw")
-	return catvodSite{
+	site := catvodSite{
 		Key: key, Name: name, Type: 4, API: address,
 		Adult: adult, Subscription: true,
 		Version: entry.string("version", "ver"),
-	}, true
+	}
+	if headerRaw, ok := entry.get("header", "headers"); ok {
+		site.Header = append(json.RawMessage{}, headerRaw...)
+	}
+	return site, true
 }
 
 func singleIdjSite(fields flexFields) (catvodSite, bool) {
@@ -568,7 +572,7 @@ func (engine *nativeEngine) refreshIdjModule(
 	stamp := filepath.Join(directory, ".catvod-checked")
 	if updated.Catvod.CodeHash == manifest.Catvod.CodeHash &&
 		updated.Version == manifest.Version {
-		_ = os.WriteFile(stamp, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+		_ = writeFileAtomic(stamp, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 		return result, nil
 	}
 	manifestRaw, err := json.Marshal(updated)
@@ -587,9 +591,9 @@ func (engine *nativeEngine) refreshIdjModule(
 		return result, err
 	}
 	if len(localRaw) > 0 {
-		_ = os.WriteFile(filepath.Join(directory, catvodLocalFile), localRaw, 0o600)
+		_ = writeFileAtomic(filepath.Join(directory, catvodLocalFile), localRaw, 0o600)
 	}
-	_ = os.WriteFile(stamp, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+	_ = writeFileAtomic(stamp, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	d.replaceModuleLocked(module)
 	result.Updated = true
 	result.Name = updated.Name

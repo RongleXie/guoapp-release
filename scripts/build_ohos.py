@@ -297,7 +297,8 @@ def verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=F
                            'PackageInfoPlugin', 'PathProviderPlugin', 'SharedPreferencesPlugin']:
                 if (source is not None and f'add(new {plugin}())' not in source) or plugin.encode() not in bytecode:
                     raise SystemExit(f'Missing registered OHOS plugin: {plugin}')
-            for channel in [b'guoapp/ohos/documents', b'duanju/media', b'guoapp/ohos/pip']:
+            for channel in [b'guoapp/ohos/documents', b'duanju/media',
+                            b'guoapp/ohos/pip', b'duanju/device']:
                 if channel not in bytecode:
                     raise SystemExit(f'Missing HarmonyOS channel: {channel}')
         print(identity, sorted(names))

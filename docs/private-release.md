@@ -1,31 +1,31 @@
 # 私有统一发行
 
-已审查源码在公开库 `RongleXie/guoapp-release` 使用标准 GitHub 托管运行器构建。正式 Release 保存在私有库 `RongleXie/guoapp`。所有客户端与鸿蒙包汇总为同一个版本，公开库不再创建新 Release。源码、构建日志和临时 Artifact 在公开库仍公开可见，私有 Release 仅限制正式归档的访问权限。
+已审查源码在公开库 RongleXie/guoapp-release 使用 GitHub Actions 托管运行器构建。正式 Release 保存在私有库 RongleXie/guoapp。所有客户端与鸿蒙包汇总到同一个版本。公开库不创建应用 Release，公开源码、构建日志和短期 Artifact 仍可见。
 
 ## 一次性配置
 
-在公开库的 Actions Secrets 设置 `PRIVATE_RELEASE_TOKEN`。使用仅选择私有库 `RongleXie/guoapp` 的 fine-grained personal access token，授予 Contents 读写和自动附带的 Metadata 读取权限，设置合理有效期。不要复制本机 gh 登录令牌。这个 Secret 只供预检和最终发布步骤使用，构建作业不接收它。
+在公开库 Actions Secrets 设置 PRIVATE_RELEASE_TOKEN。使用只授权私有库 RongleXie/guoapp 的 fine-grained personal access token，授予 Contents 读写和 Metadata 读取权限。不要复制本机 gh 登录令牌。
 
-在公开库的 Actions Variables 设置 `PRIVATE_SOURCE_SHA`，值为本次已审查并推送的私有适配提交完整 SHA。每次导出新公开快照前更新它，确认其 pubspec 版本与快照相同，而且包含 PUBLIC_SOURCE.json 中记录的上游提交。跨仓库版本或祖先关系不符会停止发行。
+PRIVATE_SOURCE_SHA 仓库变量是可选项。每轮发布可以在工作流的 private_source_sha 输入中提供完整私有提交 SHA。只有配置了变量时，才可省略该输入。来源 SHA 必须与公开快照版本相同，并包含 PUBLIC_SOURCE.json 中固定的上游提交。
 
-公开库允许 Actions 使用工作流中已有的 Actions。私有库无需启用全平台构建，旧构建仅在显式设置 `ENABLE_PRIVATE_BUILDS=true` 后才能手动运行，而且不会单独发布 Release。
+私有库的旧全平台构建工作流默认关闭，只有显式开启 ENABLE_PRIVATE_BUILDS 后才允许手动运行。正式 Release 由公开库工作流统一创建。
 
-## 日常使用
+## 每轮发布
 
-将完成审查的新版本快照推送到公开库 main，并更新 PUBLIC_SOURCE.json 或 pubspec.yaml 后，`Build all clients and publish privately` 自动执行。预检先检查同版本私有归档，完整时跳过构建。新版本会并行运行客户端与鸿蒙构建，全平台、分析、Go 测试、Flutter 测试和 Android 启动冒烟全部通过后，生成统一候选并发布。
+将审查后的公开快照推送到 main，并更新 PUBLIC_SOURCE.json 和 pubspec.yaml。推送只启动全平台验证。它会运行分析、Flutter 与 Go 测试、各平台构建、Android 启动冒烟、HarmonyOS HAP 构建和资产校验，成功后上传一天有效的候选 Artifact，名称由 private-candidate- 和公开提交的完整 SHA 组成，不会创建 Release。
 
-手动选择该工作流时，默认关闭 `publish_release`。此模式不需要跨库凭据，会构建和汇总全部平台，仅上传一天有效的 `private-candidate-<提交SHA>` Artifact。勾选 `publish_release` 才会发布到私有库，`private_source_sha` 可在本次运行覆盖仓库变量。
+验证通过后，从公开库 Actions 手动运行 Build all clients and publish privately。设置 publish_release=true、private_source_sha、verified_run_id、verified_public_sha 和 verified_artifact，复用刚才成功验证的 Artifact。Artifact 名称按 private-candidate- 加 verified_public_sha 输入值组成。这样只发布已验证候选，不会重新构建所有平台。
 
-每个正式标签使用 `v<版本>-<构建号>`，例如 `v2.5.67-261`。每个版本包含 18 个附件，包括 Android 手机与 TV 的五个 APK，Windows ZIP 与 EXE，iOS IPA，macOS DMG，Linux AppImage，鸿蒙 HAP，AltStore，鸿蒙清单与四个许可文件，以及统一的 SHA256SUMS。历史版本保留，重复运行只核验已有归档，不覆盖附件。
+若不提供 verified_run_id、verified_public_sha 和 verified_artifact，发布工作流会再次构建客户端和鸿蒙包。正常发布应优先复用成功验证的运行，避免重复消耗额度和产生不同运行的产物混用。
+
+每个正式标签使用 v<版本>-<构建号>，例如 v2.6.17-311。归档包含 Android 手机与 TV 的 APK、Windows 安装包、iOS IPA、macOS DMG、Linux AppImage、HarmonyOS HAP、AltStore 配置、鸿蒙清单、SHA256SUMS 和许可证文件。历史版本保留，重复运行只核验已有归档，不覆盖附件。
 
 ## 校验与故障处理
 
-汇总时客户端元数据与鸿蒙清单都必须指向同一公开提交。IPA 内的版本名、构建号和 iOS 应用 ID 必须匹配当前版本及 `com.guoapp.app`。鸿蒙清单验证包名、版本、Release 模式、未签名状态和 HAP 摘要。`ohos-inventory.json` 的 `clientBuild` 同时保留客户端提交、版本、上游来源和 Android 证书指纹。所有附件复算摘要，AltStore 的下载地址固定为私有目标版本。
+发布前核对验证运行状态、公开提交、私有来源 SHA、标签目标、18 个附件名称、远端摘要和鸿蒙清单。客户端与鸿蒙产物必须来自同一个公开提交和同一次验证运行。公开库不会创建应用 Release。
 
-先创建草稿并核对远端附件摘要，再发布正式版。任一构建或验证失败都停止发行。若网络错误留下草稿、孤立标签或不完整附件，后续运行会停止并报告冲突，维护者应核实远端状态后决定如何处理。脚本不删除历史或覆盖冲突。
+私有发布先创建草稿并核对远端附件摘要，再将其转为正式版。任一构建、来源或摘要校验失败都停止发行。若网络故障留下草稿、孤立标签或不完整附件，先检查远端状态，不覆盖冲突，也不删除历史版本。
 
-同一版本的工作流维护可以手动执行仅验证模式。若要检查已有 `v2.5.67-261` 的跨库读取与跳过行为，必须将该次运行的 `private_source_sha` 显式设为原正式版目标 `9f6deedf1d6ae44eb3a851c692bd7ad2d58c37bd`。后续维护提交与既有标签目标不同，不能用同版本重跑改写归档。
+Android 使用临时测试证书，不能覆盖其他证书签名的安装包。iOS IPA 与 HarmonyOS HAP 未签名。Release 归档不代表完成商店签名或鸿蒙真机验收。私有附件需要具备私有库访问权限的账号，AltStore 或 SideStore 也必须支持私有附件认证。
 
-Android 使用每次构建的临时测试证书，不能直接覆盖其他证书签名的安装包。iOS IPA 与鸿蒙 HAP 未签名。正式 Release 状态不代表完成商店签名或鸿蒙真机验收。私有附件需要有权限的账号，AltStore 或 SideStore 还需支持私有附件认证，不能承诺匿名订阅更新。
-
-运行 `python -B -m unittest discover -s scripts -p test_private_release.py -v` 验证发行逻辑。公开库另运行原有 app_archive 和 ohos_publish 测试，并用 actionlint 检查三个工作流。
+运行 python -B scripts/test_private_release.py 验证发行逻辑。公开快照还应运行归档和鸿蒙构建测试，并检查工作流结构与 git diff --check。

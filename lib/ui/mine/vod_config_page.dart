@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../../android_spiders.dart';
 import '../../app_language.dart';
@@ -46,6 +47,7 @@ class VodConfigPage extends StatefulWidget {
     this.middleSections = const [],
     this.onIndexAddress,
     this.onClear,
+    this.indexLoaded = false,
   });
   final LocalStore store;
 
@@ -64,6 +66,11 @@ class VodConfigPage extends StatefulWidget {
   /// 清除接口时一并清除已载入的在线仓库模块列表。
   final Future<void> Function()? onClear;
 
+  /// 已载入在线仓库（309）：决定「清除接口」钮是否出现。
+  /// 不能再拿 middleSections 非空代替——未载入时中段是
+  /// 一键默认仓库区，没有可清的东西。
+  final bool indexLoaded;
+
   @override
   State<VodConfigPage> createState() => _VodConfigPageState();
 }
@@ -76,6 +83,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
   LocalResourceScan? _localScan;
   String _error = '';
   var _busy = false;
+  final _pendingSwitches = <String, bool>{};
   var _installing = false;
   var _cancelRequested = false;
   // 当前 busy 是否可停（302 F）：载入接口/本地扫描可停，
@@ -200,15 +208,23 @@ class _VodConfigPageState extends State<VodConfigPage> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _toggle(String siteId, bool value) {
+  Future<void> _toggle(String siteId, bool value) async {
     final repository = _repository;
-    return saveSetting(context, () async {
-      await _store.setSourceEnabled(siteId, value);
-      if (!value && repository.supportsDownloads) {
-        await repository.controlDownloads('pauseSource', id: siteId);
-      }
-      if (mounted) setState(() {});
-    });
+    setState(() => _pendingSwitches[siteId] = value);
+    try {
+      await saveSetting(context, () async {
+        await _store.setSourceEnabled(siteId, value);
+      });
+    } finally {
+      if (mounted) setState(() => _pendingSwitches.remove(siteId));
+    }
+    if (!value && repository.supportsDownloads) {
+      unawaited(
+        repository
+            .controlDownloads('pauseSource', id: siteId)
+            .catchError((_) {}),
+      );
+    }
   }
 
   /// 载入接口：装新接口全部可运行站点，移除旧接口的站点。
@@ -582,7 +598,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
     final copies = localScriptCopies(
       _localScan?.effectiveRootPaths ?? [site.path],
       isPython: site.isPython,
-      name: site.relativePath.split('/').last,
+      name: p.basename(site.relativePath),
     );
     final accepted = await showDialog<bool>(
       context: context,
@@ -687,7 +703,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
         if (browsed.isEmpty) return;
         picked = [
           for (final file in browsed)
-            (name: file.path.split('/').last, read: () => file.readAsBytes()),
+            (name: p.basename(file.path), read: () => file.readAsBytes()),
         ];
       }
     }
@@ -827,12 +843,16 @@ class _VodConfigPageState extends State<VodConfigPage> {
         break;
       }
     }
-    final enabled = _store.sourceEnabled(siteId);
+    final enabled = _pendingSwitches[siteId] ?? _store.sourceEnabled(siteId);
     return SettingsTile(
       key: ValueKey('local-site-${site.key}'),
       focusNode: _localFocus.nodeFor(site.key),
-      // 行可聚焦作删项还焦落点，点按无动作。
-      onTap: () {},
+      // 行可聚焦作删项还焦落点；点按/OK 切换启用与行尾
+      // 开关同效（310：此前空动作，TV 落焦按 OK 无反应像
+      // 死钮，与听歌音源行同口径）。busy/无权限保焦不动作。
+      onTap: _canManage && SourceSite.isAvailable(siteId)
+          ? _guard(() => _toggle(siteId, !enabled))
+          : () {},
       busy: _busy,
       icon: site.isPython ? Icons.terminal_rounded : Icons.javascript_rounded,
       iconColor: site.isPython
@@ -948,7 +968,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
 
   Widget _siteRow(SourceModule site) {
     final (icon, color) = _siteIcon(site);
-    final enabled = _store.sourceEnabled(site.id);
+    final enabled = _pendingSwitches[site.id] ?? _store.sourceEnabled(site.id);
     // 整行可点/可聚焦（TV 遥控与触控都一样），不只开关一小块；
     // 校验失败的站点更要能禁止，不能把开关灰掉。
     return SwitchTile(
@@ -1060,9 +1080,23 @@ class _VodConfigPageState extends State<VodConfigPage> {
                   FormTextField(
                     controller: _controller,
                     multiline: true,
-                    // TV 走内置键盘并自动补 https（相对路径/JSON
-                    // 原样保留）；手机多行键盘口径不变。
+                    // 手机/PC 多行键盘粘贴相对路径/JSON 不变；
+                    // TV 手动输入+扫码钮载入（309 定版，不走逐格
+                    // 键盘），扫码回填直接自动载入。
                     url: true,
+                    onSubmitted: (_) {
+                      if (_canManage && !_busy) unawaited(_apply());
+                    },
+                    scanStore: _store,
+                    scanTitle: tr('推送影视配置到糖果'),
+                    scanHint: tr(
+                      '粘贴影视 json 接口或仓库 index 地址，点发送后填入电视。仅载入信任的接口，换接口后旧接口站点消失。',
+                    ),
+                    scanPlaceholder: 'https://…/config.json',
+                    scanValidate: isValidConfigPushUrl,
+                    scanInvalidMessage: tr(
+                      '接口地址不对，填 http 或 https 开头的 json 接口地址',
+                    ),
                     decoration: InputDecoration(
                       labelText: widget.onIndexAddress == null
                           ? tr('点播接口')
@@ -1118,7 +1152,8 @@ class _VodConfigPageState extends State<VodConfigPage> {
                         ScanInputButton(
                           store: _store,
                           filled: true,
-                          enabled: _canManage && !_busy,
+                          enabled: _canManage,
+                          busy: _busy,
                           title: tr('推送影视配置到糖果'),
                           hint: tr(
                             '粘贴影视 json 接口地址，点发送后电视自动载入。仅载入信任的接口，换接口后旧接口站点消失。',
@@ -1203,7 +1238,7 @@ class _VodConfigPageState extends State<VodConfigPage> {
                           ),
                         ),
                       if (_store.vodConfigAddress.isNotEmpty ||
-                          widget.middleSections.isNotEmpty)
+                          widget.indexLoaded)
                         FocusRing(
                           radius: 20,
                           child: OutlinedButton.icon(
@@ -1511,7 +1546,7 @@ class _LocalFileBrowserState extends State<LocalFileBrowser> {
       final dirs = <Directory>[];
       final files = <File>[];
       for (final entity in entities) {
-        final name = entity.path.split('/').last;
+        final name = p.basename(entity.path);
         if (name.startsWith('.')) continue;
         if (entity is Directory) {
           dirs.add(entity);
@@ -1520,11 +1555,10 @@ class _LocalFileBrowserState extends State<LocalFileBrowser> {
           files.add(entity);
         }
       }
-      int byName(FileSystemEntity a, FileSystemEntity b) => a.path
-          .split('/')
-          .last
+      int byName(FileSystemEntity a, FileSystemEntity b) => p
+          .basename(a.path)
           .toLowerCase()
-          .compareTo(b.path.split('/').last.toLowerCase());
+          .compareTo(p.basename(b.path).toLowerCase());
       dirs.sort(byName);
       files.sort(byName);
       if (!mounted) return;
@@ -1623,7 +1657,7 @@ class _LocalFileBrowserState extends State<LocalFileBrowser> {
                               focusNode: index == 0 ? _firstEntryFocus : null,
                               autofocus: _remoteForm(context) && index == 0,
                               leading: const Icon(Icons.folder_rounded),
-                              title: Text(dir.path.split('/').last),
+                              title: Text(p.basename(dir.path)),
                               trailing: const Icon(Icons.chevron_right_rounded),
                               onTap: () => _load(dir.path),
                             ),
@@ -1637,7 +1671,7 @@ class _LocalFileBrowserState extends State<LocalFileBrowser> {
                                   _dirs.isEmpty &&
                                   index == 0,
                               value: _selected.contains(file.path),
-                              title: Text(file.path.split('/').last),
+                              title: Text(p.basename(file.path)),
                               secondary: Icon(
                                 widget.extension == 'py'
                                     ? Icons.terminal_rounded

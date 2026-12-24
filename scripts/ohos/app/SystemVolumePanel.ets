@@ -17,11 +17,17 @@ export struct SystemVolumePanel {
   }
 
   build() {
-    if (this.level >= 0) {
-      AVVolumePanel({ volumeLevel: this.level })
-        .width(0)
-        .height(0)
-        .hitTestBehavior(HitTestMode.None)
+    // Keep the extension mounted from page creation. The initial branch has
+    // no volumeLevel, so startup keeps the user's current system volume.
+    Stack() {
+      if (this.level >= 0) {
+        AVVolumePanel({ volumeLevel: this.level })
+      } else {
+        AVVolumePanel()
+      }
     }
+      .width(0)
+      .height(0)
+      .hitTestBehavior(HitTestMode.None)
   }
 }
