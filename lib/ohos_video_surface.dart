@@ -23,7 +23,7 @@ class OhosVideoSurface {
     previous?.complete();
     if (!_running) {
       _running = true;
-      unawaited(_drain());
+      scheduleMicrotask(() => unawaited(_drain()));
     }
     return request.future;
   }
