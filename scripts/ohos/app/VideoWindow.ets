@@ -119,7 +119,7 @@ export class VideoWindow implements MethodCallHandler {
         } catch (fallbackError) {
           this.starting = false;
           await this.release();
-          throw fallbackError;
+          throw new Error((fallbackError as Error).message ?? 'PiP fallback start failed');
         }
       }
       if (controller !== this.controller) {

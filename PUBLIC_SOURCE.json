@@ -3,7 +3,7 @@
   "upstream": "jiaguoliang2022/guoapp",
   "private": {
     "branch": "fix/ohos-pip-background-entry",
-    "commit": "56f43761d0caf76264dbcfdab3a23b56e8e35ce0",
+    "commit": "054f6d18e1de2cd5c25276a615699b9c841c3ea6",
     "patch": null,
     "repository": "RongleXie/guoapp"
   },

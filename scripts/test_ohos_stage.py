@@ -64,6 +64,7 @@ class StageLifecycleTest(unittest.TestCase):
         self.assertIn('VideoWindow.surface?.getXComponentSurfaceId()', source)
         self.assertIn('await this.release()', source)
         self.assertIn('this.release();', source)
+        self.assertIn("throw new Error((fallbackError as Error).message", source)
         self.assertNotIn('setTimeout(() =>', source)
         self.assertLess(
             source.index('await controller.startPiP()'),
