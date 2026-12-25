@@ -846,7 +846,11 @@ class LocalStore extends ChangeNotifier {
   /// 当场取消、安装失败、仓库里没有的模块都保留，重启后
   /// 还能在备份设置里补装，不因进程结束丢失。
   static const _restoredModulesKey = 'restoredModules.pending.v1';
+  // 313：补装弹窗点过取消的模块记住，同步/启动不再反复提示；
+  // 清单保留，数据中心手动补装仍可装（force）。
+  static const _declinedModulesKey = 'restoredModules.declined.v1';
   List<String> _restoredModules = const [];
+  Set<String> _declinedModules = const {};
   bool _restoredModulesLoaded = false;
 
   bool get hasRestoredModules => _restoredModules.isNotEmpty;
@@ -862,6 +866,30 @@ class LocalStore extends ChangeNotifier {
       for (final id in saved.toSet())
         if (validSourceId(id)) id,
     ].take(1000).toList();
+    _declinedModules = {
+      for (final id
+          in preferences.getStringList(_declinedModulesKey) ?? const <String>[])
+        if (validSourceId(id)) id,
+    };
+  }
+
+  bool isModuleInstallDeclined(String id) {
+    _loadRestoredModules();
+    return _declinedModules.contains(id);
+  }
+
+  void declineModuleInstall(Iterable<String> modules) {
+    _loadRestoredModules();
+    _declinedModules = {
+      ..._declinedModules,
+      for (final id in modules)
+        if (validSourceId(id)) id,
+    };
+    unawaited(
+      preferences
+          .setStringList(_declinedModulesKey, _declinedModules.toList())
+          .catchError((Object _) => false),
+    );
   }
 
   Future<void> _persistRestoredModules() async {
@@ -1109,13 +1137,21 @@ class LocalStore extends ChangeNotifier {
   String get vodConfigAddress =>
       preferences.getString('vodConfigAddress')?.trim() ?? '';
 
-  Future<void> setVodConfigAddress(String value) async {
+  /// 配置地址更新时刻（312完全同步新者胜；旧数据为0）。
+  int get vodConfigUpdatedAt => preferences.getInt('vodConfigUpdatedAt') ?? 0;
+
+  Future<void> setVodConfigAddress(String value, {int? updatedAt}) async {
     final address = value.trim();
+    if (address == vodConfigAddress && updatedAt == null) return;
     if (address.isEmpty) {
       await preferences.remove('vodConfigAddress');
     } else {
       await preferences.setString('vodConfigAddress', address);
     }
+    await preferences.setInt(
+      'vodConfigUpdatedAt',
+      updatedAt ?? DateTime.now().millisecondsSinceEpoch,
+    );
   }
 
   Future<void> removeCatvodImportHistory(String value) async {

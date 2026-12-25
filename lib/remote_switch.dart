@@ -168,13 +168,8 @@ List<int>? _versionParts(String version) {
 typedef RemoteSwitchFetcher = Future<String?> Function(Uri url);
 
 abstract final class RemoteSwitch {
-  /// 双源：Pages 与 raw 内容同一份 docs/remote-switch.json，
-  /// 任一源被缓存/故障时另一源兜底。
-  static const urls = [
-    'https://jiaguoliang2022.github.io/guoapp/remote-switch.json',
-    'https://raw.githubusercontent.com/jiaguoliang2022/guoapp/main/'
-        'docs/remote-switch.json',
-  ];
+  // Independent previews are never remotely switched off.
+  static const urls = <String>[];
 
   /// 总等待上限：与启动初始化并行，超时按无结论放行，
   /// 不为停用把启动拖长。
@@ -191,6 +186,7 @@ abstract final class RemoteSwitch {
   static Future<RemoteSwitchVerdict> check({
     required String currentVersion,
     RemoteSwitchFetcher? fetcher,
+    List<String>? sources,
     SharedPreferences? preferences,
     DateTime? now,
   }) async {
@@ -209,7 +205,7 @@ abstract final class RemoteSwitch {
     final stamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final verdicts = <RemoteSwitchVerdict>[];
     final pending = <Future<void>>[
-      for (final url in urls)
+      for (final url in sources ?? urls)
         () async {
           try {
             // 时间戳查询串绕 CDN 旧缓存，停用/恢复尽快生效。

@@ -262,6 +262,9 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   Timer? _noticeTimer;
   String _notice = '';
   bool _visible = true;
+  // 312定版(Jordan选B): TV OK纯暂停只显中心播放图标,
+  // 不出顶/底菜单; 上下/菜单键呼全菜单, 左右仍快进退。
+  bool _pausedCenterOnly = false;
   bool _failed = false;
   _Menu? _menu;
   // 子菜单上次渲染的档位表：开着时档位变多/变少（自动连播
@@ -293,6 +296,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   FocusNode? _menuOrigin;
   FocusNode? _danmakuOrigin;
   bool _exiting = false;
+  bool _backGuard = false;
+  Timer? _backGuardTimer;
   // 换线路浮钮防抢焦：记上一个真实焦点，浮钮 autofocus 抢
   // 焦时还回；用户主动上键进浮钮时 _allowSwitchLine 放行。
   FocusNode? _lastFocus;
@@ -474,6 +479,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     FocusManager.instance.removeListener(_onFocusLost);
     unawaited(_playing?.cancel());
     _hideTimer?.cancel();
+    _backGuardTimer?.cancel();
     _seekCommit?.cancel();
     _seekDisplay?.cancel();
     _seekTarget.dispose();
@@ -532,7 +538,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         if (!mounted) return;
         if (playing) {
           _scheduleHide();
-        } else if (_session.paused || !_session.hasNextOrSeason) {
+        } else if ((_session.paused && !_pausedCenterOnly) ||
+            !_session.hasNextOrSeason) {
+          // 纯暂停中心图标态不被playing流呼回全菜单(312定版);
+          // 外部暂停/播完无下一集仍呼菜单给恢复入口。
           _reveal();
         }
         setState(() {});
@@ -591,6 +600,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _surface.requestFocus();
     setState(() {
       _visible = false;
+      _pausedCenterOnly = !_pc && _session.paused;
       _panel = false;
       _panelTable = null;
       _settings = false;
@@ -604,6 +614,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     bool landingNext = false,
     bool focus = true,
   }) {
+    _pausedCenterOnly = false;
     if (_visible && !force) {
       if (!focus) return _scheduleHide();
       if (landingNext && _menu == null && !_settings && !_panel) {
@@ -622,7 +633,16 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (focus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _visible && _menu == null && !_settings && !_panel) {
-          (landingNext && _enabled(_next) ? _next : _play).requestFocus();
+          final last = _lastFocus;
+          final target = landingNext && _enabled(_next)
+              ? _next
+              : (last != null &&
+                        _allControls.contains(last) &&
+                        _enabled(last) &&
+                        focusNodeAttached(last)
+                    ? last
+                    : _play);
+          target.requestFocus();
         }
       });
     }
@@ -683,36 +703,71 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return _play;
   }
 
-  /// TV 暂停/继续统一入口（OK/媒体键/播放钮/双击）：暂停时
-  /// 呼出菜单且不自动藏（缓冲中 playing 流不发事件，不能只靠
-  /// 监听呼出）；继续时菜单已显则按计时自动藏，菜单藏着则
-  /// 保持藏着不打扰画面。
+  /// 暂停/继续统一入口（OK/媒体键/播放钮/双击）。
+  /// TV 312定版(Jordan选B): 暂停纯暂停只显中心播放图标,
+  /// 不出顶/底菜单; 上下/菜单键呼全菜单(呼出后暂停常显
+  /// 可操作), 左右快进退, OK继续后中心图标消失菜单保持藏。
+  /// PC不变: 暂停呼出播控, 继续按计时自动藏。
   void _togglePause() {
     _session.togglePlayback();
+    if (_pc) {
+      if (_session.paused) {
+        _reveal();
+      } else if (_visible) {
+        _scheduleHide();
+      }
+      return;
+    }
+    if (_session.paused && (_panel || _settings || _menu != null)) {
+      // 子菜单/选集/设置卡开着暂停保留层与焦点，不清上下文。
+      _hideTimer?.cancel();
+      return;
+    }
     if (_session.paused) {
-      _reveal();
-    } else if (_visible) {
-      _scheduleHide();
+      _hideTimer?.cancel();
+      _surface.requestFocus();
+      setState(() {
+        _visible = false;
+        _pausedCenterOnly = true;
+        _panel = false;
+        _panelTable = null;
+        _settings = false;
+        _menu = null;
+        _menuValues = null;
+      });
+    } else {
+      if (_pausedCenterOnly) setState(() => _pausedCenterOnly = false);
+      if (_visible) _scheduleHide();
     }
   }
 
-  /// 返回（301 糖葫芦对照定版）：子菜单/选集面板/设置卡
-  /// 开着先关层；无浮层时控制条显着也直接退页，不再
-  /// 先藏菜单两段返回。_back 只在有浮层时被 PopScope/
-  /// _exitPage 调用，无浮层 PopScope 直接放行退页。
+  /// 返回（312定版，取代301直接退页）：子菜单/选集面板/
+  /// 设置卡开着先关层；TV全菜单显示期间按返回只关菜单
+  /// 不回详情（暂停时回中心图标态）；菜单藏着再按返回
+  /// 才退页。顶栏返回钮是明确退出入口，不走此两段。
   void _back() {
+    // 313真机路径：遥控返回=系统back(PopScope)且可能同帧
+    // 送goBack键，旧口径键先关菜单、系统back再pop进详情。
+    // 现goBack键不处理只走PopScope，并记关菜单时刻吞同帧
+    // 重复pop；700ms后真按返回正常退页。
+    _backGuard = true;
+    _backGuardTimer?.cancel();
+    _backGuardTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _backGuard = false);
+    });
     if (_menu != null) {
       _closeMenu();
     } else if (_panel) {
       _closePanel();
     } else if (_settings) {
       _closeSettings();
+    } else if (!_pc && _visible) {
+      _hide();
     }
   }
 
-  /// TV 点按画面与各播放面同口径：只显/隐菜单不暂停；
-  /// 暂停/报错/未就绪/卡住时菜单常显，点按不藏（与横屏/
-  /// 竖屏/PC 一致，恢复播放入口不能消失）。
+  /// TV 点按画面只显/隐菜单不暂停；纯暂停中心图标态点按
+  /// 呼全菜单；菜单已呼出且暂停/报错/卡住时点按不藏。
   void _tapSurface() {
     if (_menu != null) {
       _closeMenu();
@@ -1066,7 +1121,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   /// 顶栏返回钮：浮层开着先关层，无浮层直接退出播放页
-  /// （与 BACK 同口径；_exiting 放行 PopScope 再退）。
+  /// （明确退出入口；遥控返回键先关菜单见 _back）。
   void _exitPage() {
     if (_menu != null || _panel || _settings) {
       _back();
@@ -1922,7 +1977,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     // 按键可能赶在集表变化后的重建之前：先归位再处理，
     // 确认/方向键都不能拿旧表下标。
     _reconcilePanel();
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+    if (key == LogicalKeyboardKey.escape) {
       if (down) _closePanel();
       return KeyEventResult.handled;
     }
@@ -2401,6 +2456,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (_menu case final menu?) return _menuKey(menu, key, down);
     if (_panel) return _panelKey(key, down);
     if (_settings) return _settingsKey(key, down);
+    // TV返回键(模拟器Esc同口径)：全菜单显着只关菜单不退页；
+    // 菜单藏着放行给PopScope退回详情。PC Esc已在_pcKey处理。
+    if (!_pc && key == LogicalKeyboardKey.escape) {
+      if (!_visible) return KeyEventResult.ignored;
+      if (down) _hide();
+      return KeyEventResult.handled;
+    }
     final horizontal = key == LogicalKeyboardKey.arrowLeft
         ? -1
         : key == LogicalKeyboardKey.arrowRight
@@ -2411,8 +2473,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         _step(horizontal * 10);
         return KeyEventResult.handled;
       }
-      // 菜单藏着时 OK 暂停/继续（暂停同时呼出菜单）；
-      // 下键/上键/菜单键只呼出菜单，画面不暂停。
+      // 菜单藏着时 OK 纯暂停/继续（只中心图标不出菜单）；
+      // 下键/上键/菜单键呼出全菜单，画面不暂停；左右快进退。
       if (_confirms.contains(key)) {
         if (down) _togglePause();
         return KeyEventResult.handled;
@@ -2462,7 +2524,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   /// （跳禁用），左右吞键防 seek；OK 在行上放行激活，焦点
   /// 丢失时吞掉不落暂停分支。Esc/返回关卡回底栏。
   KeyEventResult _settingsKey(LogicalKeyboardKey key, bool down) {
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+    if (key == LogicalKeyboardKey.escape) {
       if (down) _closeSettings();
       return KeyEventResult.handled;
     }
@@ -2513,7 +2575,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   KeyEventResult _menuKey(_Menu menu, LogicalKeyboardKey key, bool down) {
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+    if (key == LogicalKeyboardKey.escape) {
       if (down) _closeMenu();
       return KeyEventResult.handled;
     }
@@ -2639,6 +2701,24 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               FadePresence(child: _notice.isNotEmpty ? _noticeBubble() : null),
               if (!_visible && _seekShown)
                 _progress(bottom: 27, focusable: false),
+              if (_pausedCenterOnly && !_visible && _session.paused && !failed)
+                Center(
+                  child: Container(
+                    key: const Key('tv-paused-center-only'),
+                    width: 74,
+                    height: 74,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: .45),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2),
+                    ),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 40,
+                    ),
+                  ),
+                ),
               ExcludeFocus(
                 excluding: !_visible || failed,
                 child: Visibility(
@@ -2673,15 +2753,36 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             ],
           );
           return PopScope(
-            // 无浮层直接退（控制条显着也退，301 定版）；
-            // 子菜单/选集面板/设置卡开着先关层再退。
-            // PC 全屏时先退全屏再退页（Esc 同口径）。
+            // 312定版：TV全菜单显着返回只关菜单不回详情，
+            // 菜单藏着才退；子菜单/选集/设置卡先关层。
+            // PC 全屏时先退全屏再退页（Esc 同口径），PC不变。
             canPop:
                 _exiting ||
-                (failed || (_menu == null && !_settings && !_panel)) &&
-                    !(_pc && _pcFullscreen),
+                ((failed ||
+                        (_menu == null &&
+                            !_settings &&
+                            !_panel &&
+                            (_pc || !_visible))) &&
+                    !(_pc && _pcFullscreen) &&
+                    !_backGuard),
             onPopInvokedWithResult: (didPop, _) {
               if (didPop) return;
+              if (_backGuard &&
+                  _menu == null &&
+                  !_panel &&
+                  !_settings &&
+                  !_visible) {
+                return;
+              }
+              if (!_pc &&
+                  _menu == null &&
+                  !_panel &&
+                  !_settings &&
+                  !_visible &&
+                  !failed) {
+                _exitPage();
+                return;
+              }
               if (_pc &&
                   _pcFullscreen &&
                   _menu == null &&

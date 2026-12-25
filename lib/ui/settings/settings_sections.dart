@@ -1260,7 +1260,7 @@ class SettingsSection extends StatelessWidget {
           actions: [
             FocusRing(
               radius: 20,
-              child: TextButton(
+              child: FilledButton(
                 autofocus: true,
                 onPressed: () => Navigator.pop(dialog, false),
                 child: Text(tr('取消')),
@@ -1268,7 +1268,10 @@ class SettingsSection extends StatelessWidget {
             ),
             FocusRing(
               radius: 20,
-              child: FilledButton(
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
                 onPressed: () => Navigator.pop(dialog, true),
                 child: Text(tr('切换并开启')),
               ),
@@ -1469,7 +1472,7 @@ class SettingsSection extends StatelessWidget {
       children: [
         SettingsTile(
           title: tr('扫码推送'),
-          subtitle: tr('收配置/记录/脚本 · 推配置/记录'),
+          subtitle: tr('收/推配置、记录、mihomo订阅、Python/JS脚本（镜像，独有脚本删除前备份）'),
           icon: Icons.qr_code_2_rounded,
           trailing: const Icon(Icons.chevron_right_rounded),
           onTap: () =>
@@ -1716,7 +1719,7 @@ class SettingsSection extends StatelessWidget {
         actions: [
           FocusRing(
             radius: 20,
-            child: TextButton(
+            child: FilledButton(
               autofocus: true,
               onPressed: () => Navigator.pop(dialogContext, false),
               child: Text(tr('取消')),
@@ -1724,7 +1727,10 @@ class SettingsSection extends StatelessWidget {
           ),
           FocusRing(
             radius: 20,
-            child: FilledButton(
+            child: TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
               onPressed: () => Navigator.pop(dialogContext, true),
               child: Text(tr('重置')),
             ),
@@ -2266,7 +2272,7 @@ class _RenderingTileState extends State<_RenderingTile> {
         actions: [
           FocusRing(
             radius: 20,
-            child: TextButton(
+            child: FilledButton(
               autofocus: true,
               onPressed: () => Navigator.pop(dialogContext, false),
               child: Text(tr('取消')),
@@ -2274,7 +2280,10 @@ class _RenderingTileState extends State<_RenderingTile> {
           ),
           FocusRing(
             radius: 20,
-            child: FilledButton(
+            child: TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
               onPressed: () => Navigator.pop(dialogContext, true),
               child: Text(tr('立即重启')),
             ),

@@ -55,7 +55,7 @@ Future<bool> _confirm(
       actions: [
         FocusRing(
           radius: 20,
-          child: TextButton(
+          child: FilledButton(
             autofocus: true,
             onPressed: () => Navigator.pop(context, false),
             child: Text(tr('取消')),
@@ -63,7 +63,10 @@ Future<bool> _confirm(
         ),
         FocusRing(
           radius: 20,
-          child: FilledButton(
+          child: TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: Text(action),
           ),
@@ -226,6 +229,14 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
               onTap: () =>
                   open(tr('WebDAV 云同步'), (_) => WebDavConfigView(store: store)),
             ),
+            if (service.busy)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: LinearProgressIndicator(
+                  key: ValueKey('webdav-sync-progress'),
+                  semanticsLabel: '同步中',
+                ),
+              ),
             if (service.configured) ...[
               SwitchTile(
                 key: const ValueKey('sync-auto'),
@@ -348,7 +359,7 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                         actions: [
                           FocusRing(
                             radius: 20,
-                            child: TextButton(
+                            child: FilledButton(
                               autofocus: true,
                               onPressed: () => Navigator.pop(context),
                               child: Text(tr('稍后再说')),
@@ -363,7 +374,12 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                           ),
                           FocusRing(
                             radius: 20,
-                            child: FilledButton(
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: Theme.of(
+                                  context,
+                                ).colorScheme.error,
+                              ),
                               onPressed: () => Navigator.pop(context, true),
                               child: Text(tr('用云端覆盖本机')),
                             ),
@@ -394,7 +410,9 @@ class _SyncSettingsCardState extends State<SyncSettingsCard> {
                 ]),
                 icon: Icons.extension_rounded,
                 enabled: admin,
-                onTap: () => unawaited(offerRestoredModules(context, store)),
+                onTap: () => unawaited(
+                  offerRestoredModules(context, store, force: true),
+                ),
               ),
             SettingsTile(
               key: const ValueKey('sync-migration'),

@@ -807,7 +807,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       _pip.update(
         player: session.audio ? null : session.player,
         aspectRatio: session.aspectRatio,
-        playing: state.playing,
+        playing: _pip.isHarmonyOS ? playing : state.playing,
         hasPrevious: session.hasPrevious,
         hasNext: session.hasNextOrSeason,
         autoEnter: autoEnter,
@@ -885,9 +885,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _shown = shown;
     if (!shown) _maybeInfinite();
     if (!_television) {
-      _session.setForeground(
-        playerVisible(WidgetsBinding.instance.lifecycleState),
-      );
+      final foreground = _pip.isHarmonyOS && (shown || _pip.leaving)
+          ? true
+          : playerVisible(WidgetsBinding.instance.lifecycleState);
+      _session.setForeground(foreground);
     }
     _sync();
     setState(() {});
@@ -978,6 +979,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget build(BuildContext context) {
     final live = MediaQuery.of(context);
     final ios = Platform.isIOS;
+    final ohos = Platform.operatingSystem == 'ohos';
     final shown = ios
         ? _pip.systemWindowActive
         : _pip.shown || _pip.leaving && live.size != _media?.size;
@@ -1011,25 +1013,32 @@ class _PlaybackPageState extends State<PlaybackPage> {
           ),
         ),
         if (!shown) _infiniteOverlay(),
-        if (ios && shown)
-          Scaffold(
-            body: Center(
-              child: OutlinedButton(
-                onPressed: () => unawaited(_enterMini()),
-                child: Text(tr('返回播放器')),
-              ),
-            ),
-          )
-        else if (shown)
-          _pip.window
-              ? MiniWindowView(
-                  handle: widget.handle,
-                  onRestore: () => unawaited(_restore()),
-                  onClose: () => unawaited(_close()),
-                )
-              : PictureInPictureView(handle: widget.handle),
+        if (shown) _pipOverlay(ios: ios, ohos: ohos),
       ],
     );
+  }
+
+  Widget _pipOverlay({required bool ios, required bool ohos}) {
+    if (ios) {
+      return Scaffold(
+        body: Center(
+          child: OutlinedButton(
+            onPressed: () => unawaited(_enterMini()),
+            child: Text(tr('返回播放器')),
+          ),
+        ),
+      );
+    }
+    if (_pip.shouldRenderFlutterPipOverlay(shown: true, harmonyOS: ohos)) {
+      return _pip.window
+          ? MiniWindowView(
+              handle: widget.handle,
+              onRestore: () => unawaited(_restore()),
+              onClose: () => unawaited(_close()),
+            )
+          : PictureInPictureView(handle: widget.handle);
+    }
+    return const ColoredBox(color: Colors.black);
   }
 
   Widget _page(BuildContext context, {required bool videoVisible}) {

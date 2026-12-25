@@ -219,7 +219,8 @@ func TestNativeUpdateManifestServersFallbackAndPrecedence(t *testing.T) {
 	}
 	saveUpdateConfig(t)
 
-	// vars 未配置（注入为空/只有空白与逗号）：兜底官方清单源。
+	// Use a local fixture to exercise the upstream fallback contract.
+	defaultNativeUpdateManifestServers = []string{"https://jiaguoliang2022.github.io/guoapp"}
 	for _, configured := range []string{"", "  ", " , ,"} {
 		nativeUpdateServer = configured
 		got := nativeUpdateManifestServers()
@@ -287,7 +288,7 @@ func TestCheckUpdateUnconfiguredUsesDefaultManifest(t *testing.T) {
 	nativeUpdateServer, nativeProjectURL = "", ""
 
 	manifest := `{"available":true,"version":"2.5.60+254",` +
-		`"url":"https://github.com/jiaguoliang2022/guoapp/releases/tag/app-v2.5.60-254",` +
+		`"url":"https://github.com/RongleXie/guoapp-release/releases/tag/app-v2.5.60-254",` +
 		`"notes":["修复更新"],"publishedAt":"2026-12-15T08:40:12Z"}`
 	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -339,7 +340,7 @@ func TestCheckUpdateDefaultManifestSourceTimeout(t *testing.T) {
 	defer hanging.Close()
 	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"available":true,"version":"2.5.60+254",` +
-			`"url":"https://github.com/jiaguoliang2022/guoapp/releases/tag/app-v2.5.60-254"}`))
+			`"url":"https://github.com/RongleXie/guoapp-release/releases/tag/app-v2.5.60-254"}`))
 	}))
 	defer healthy.Close()
 	defaultNativeUpdateManifestServers = []string{hanging.URL, healthy.URL}
