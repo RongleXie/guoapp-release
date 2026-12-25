@@ -55,13 +55,30 @@ class StageLifecycleTest(unittest.TestCase):
 
     def test_pip_prefers_background_auto_start_with_manual_fallback(self):
         source = (build.APP / 'VideoWindow.ets').read_text(encoding='utf-8')
-        self.assertIn('controller.setAutoStartEnabled(true)', source)
+        self.assertIn('controller.setAutoStartEnabled(false)', source)
         self.assertIn('this.context.moveAbilityToBackground()', source)
         self.assertIn('backgroundRequested', source)
-        self.assertIn('using manual start', source)
         self.assertIn('await controller.startPiP()', source)
-        self.assertIn('Settings can disable automatic PiP', source)
-        self.assertIn('setTimeout(() =>', source)
+        self.assertIn('PiP immediate start unavailable', source)
+        self.assertIn('surface temporarily detached', source)
+        self.assertIn('VideoWindow.surface?.getXComponentSurfaceId()', source)
+        self.assertIn('await this.release()', source)
+        self.assertIn('this.release();', source)
+        self.assertNotIn('setTimeout(() =>', source)
+        self.assertLess(
+            source.index('await controller.startPiP()'),
+            source.index('this.context.moveAbilityToBackground()'),
+        )
+
+    def test_pip_background_does_not_pause_harmonyos_session(self):
+        source = (build.ROOT / 'lib/ui/player/playback_page.dart').read_text(encoding='utf-8')
+        self.assertIn('final foreground = _pip.isHarmonyOS && shown', source)
+        self.assertIn('_session.setForeground(foreground);', source)
+
+    def test_pip_status_rebinds_after_surface_reload(self):
+        source = (build.ROOT / 'lib/picture_in_picture.dart').read_text(encoding='utf-8')
+        self.assertIn('final needsRebind = surface != _surfaceId || !_active;', source)
+        self.assertIn('await _switchSurface(surface);', source)
 
     def test_device_memory_uses_one_total_memory_source(self):
         source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')

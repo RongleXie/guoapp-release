@@ -133,9 +133,11 @@ class PictureInPicture extends ChangeNotifier {
       if (_ohos && status?['active'] == true) {
         final surface = status?['surface'];
         if (surface is String && surface.isNotEmpty) {
-          _surfaceId = surface;
-          if (_nativePlayer != null && !_active) {
+          final needsRebind = surface != _surfaceId || !_active;
+          if (_nativePlayer != null && needsRebind) {
             await _switchSurface(surface);
+          } else {
+            _surfaceId = surface;
           }
         }
       }

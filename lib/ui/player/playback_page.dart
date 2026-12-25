@@ -807,7 +807,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       _pip.update(
         player: session.audio ? null : session.player,
         aspectRatio: session.aspectRatio,
-        playing: state.playing,
+        playing: _pip.isHarmonyOS ? playing : state.playing,
         hasPrevious: session.hasPrevious,
         hasNext: session.hasNextOrSeason,
         autoEnter: autoEnter,
@@ -885,9 +885,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _shown = shown;
     if (!shown) _maybeInfinite();
     if (!_television) {
-      _session.setForeground(
-        playerVisible(WidgetsBinding.instance.lifecycleState),
-      );
+      final foreground = _pip.isHarmonyOS && shown
+          ? true
+          : playerVisible(WidgetsBinding.instance.lifecycleState);
+      _session.setForeground(foreground);
     }
     _sync();
     setState(() {});
