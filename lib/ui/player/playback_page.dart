@@ -379,9 +379,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
         // 预取时没挑到再试一次（网络/候选池刚恢复）。
         _infinitePrefetchFor = null;
         _infinitePrefetch = null;
-        fetched = await _fetchInfinite(
-          drama,
-        ).timeout(const Duration(seconds: 12));
+        fetched = await _fetchInfinite(drama)
+            .timeout(const Duration(seconds: 12));
       }
     } catch (_) {
       fetched = (candidates: const [], taste: TasteProfile.build());
@@ -556,9 +555,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
       return;
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(tr('推荐的剧暂时播不了'))));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(tr('推荐的剧暂时播不了'))));
   }
 
   /// 无限流倒计时浮层：贴播放页底部，不弹窗、不挡其余操作。
@@ -885,7 +883,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _shown = shown;
     if (!shown) _maybeInfinite();
     if (!_television) {
-      final foreground = _pip.isHarmonyOS && shown
+      final foreground = _pip.isHarmonyOS && (shown || _pip.leaving)
           ? true
           : playerVisible(WidgetsBinding.instance.lifecycleState);
       _session.setForeground(foreground);

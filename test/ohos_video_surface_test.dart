@@ -43,21 +43,15 @@ void main() {
   });
 
   test(
-    'rapid switches are serialized and restore the original texture',
+    'rapid switches keep the latest target and restore the original texture',
     () async {
+      await output.switchTo(player, '200');
       await Future.wait([
-        output.switchTo(player, '200'),
-        output.switchTo(player, '200'),
         output.switchTo(player, '300'),
-        output.switchTo(null, null),
         output.switchTo(null, null),
       ]);
       expect(player.writes, [
-        for (final wid in [200, 300, 100]) ...[
-          'vo=null',
-          'wid=$wid',
-          'vo=gpu-next',
-        ],
+        for (final wid in [200, 100]) ...['vo=null', 'wid=$wid', 'vo=gpu-next'],
       ]);
     },
   );

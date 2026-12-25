@@ -73,8 +73,18 @@ class StageLifecycleTest(unittest.TestCase):
 
     def test_pip_background_does_not_pause_harmonyos_session(self):
         source = (build.ROOT / 'lib/ui/player/playback_page.dart').read_text(encoding='utf-8')
-        self.assertIn('final foreground = _pip.isHarmonyOS && shown', source)
+        self.assertIn('final foreground = _pip.isHarmonyOS && (shown || _pip.leaving)', source)
         self.assertIn('_session.setForeground(foreground);', source)
+
+    def test_pip_restore_keeps_playback_visible_during_leaving_transition(self):
+        source = (build.ROOT / 'lib/ui/player/mini_player.dart').read_text(encoding='utf-8')
+        self.assertIn('PictureInPicture.instance.leaving', source)
+
+    def test_surface_switch_queue_keeps_latest_target(self):
+        source = (build.ROOT / 'lib/ohos_video_surface.dart').read_text(encoding='utf-8')
+        self.assertIn('_SurfaceRequest? _queued;', source)
+        self.assertIn('previous?.complete();', source)
+        self.assertIn('request.revision != _revision', source)
 
     def test_pip_status_rebinds_after_surface_reload(self):
         source = (build.ROOT / 'lib/picture_in_picture.dart').read_text(encoding='utf-8')
