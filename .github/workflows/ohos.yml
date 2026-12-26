@@ -18,10 +18,11 @@ env:
 jobs:
   build:
     if: >-
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+      ((github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public/ohos-pip-lifecycle')) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
       github.repository == 'RongleXie/guoapp-release' &&
-      github.event.repository.visibility == 'public' &&
-      github.ref == 'refs/heads/main'
+      github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:

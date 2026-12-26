@@ -14,10 +14,6 @@ class OhosVideoSurface {
 
   Future<void> switchTo(NativePlayer? player, String? surface) {
     final request = _SurfaceRequest(++_revision, player, surface);
-    if (surface != null && identical(player, _player) && _bound == surface) {
-      request.complete();
-      return request.future;
-    }
     final previous = _queued;
     _queued = request;
     previous?.complete();
@@ -61,6 +57,7 @@ class OhosVideoSurface {
       await _restore();
       throw StateError('Invalid PiP surface');
     }
+    // Only deduplicate here, after any in-flight bind has updated _bound.
     if (_bound == surface && identical(player, _player)) return;
     if (_player == null) {
       final texture = await player.getProperty('wid');

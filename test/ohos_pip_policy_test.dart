@@ -1,5 +1,114 @@
+import 'dart:async';
+
 import 'package:duanju_app/picture_in_picture.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
+
+class _Native extends Fake implements NativePlayer {
+  @override
+  bool disposed = false;
+
+  final props = {'wid': '100', 'vo': 'gpu-next'};
+  int failures = 0;
+  int restores = 0;
+  Completer<void>? binding;
+
+  @override
+  Future<String> getProperty(
+    String property, {
+    bool waitForInitialization = true,
+  }) async => props[property]!;
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async {
+    if (property == 'wid') {
+      if (value == '100') {
+        restores++;
+        if (restores <= failures) {
+          return; // Silent MPV rejection.
+        }
+      } else if (binding != null) {
+        await binding!.future;
+      }
+    }
+    props[property] = value;
+  }
+}
+
+class _Player extends Fake implements Player {
+  @override
+  final _Native platform = _Native();
+}
+
+class _Host {
+  static const channel = MethodChannel('guoapp/ohos/pip');
+  static const codec = StandardMethodCodec();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final player = _Player();
+  final diagnostics = <String>[];
+  final updates = <bool>[];
+  late final PictureInPicture pip;
+  int queries = 0;
+  int stops = 0;
+  int requests = 0;
+  Map<String, Object> status = {'supported': true, 'active': false};
+  Completer<Object?>? query;
+  Completer<Object?>? request;
+
+  Future<void> init(WidgetTester tester) async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'pictureInPictureStatus':
+          queries++;
+          return query == null ? status : await query!.future;
+        case 'enterPictureInPicture':
+          requests++;
+          return request == null ? {'requested': true} : await request!.future;
+        case 'stopPictureInPicture':
+          stops++;
+        case 'updatePictureInPicture':
+          if (call.arguments case {'playing': final bool playing}) {
+            updates.add(playing);
+          }
+      }
+      return null;
+    });
+    pip = PictureInPicture.forHarmonyOSTest()..onDiagnostic = diagnostics.add;
+    // Audio-only or uninitialized playback may clear PiP before the initial
+    // capability query completes. Do not drop that query.
+    pip.clear();
+    addTearDown(() {
+      pip.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    await tester.pump();
+    pip.update(
+      player: player,
+      aspectRatio: 1.5,
+      playing: false,
+      hasPrevious: false,
+      hasNext: true,
+      autoEnter: false,
+    );
+    expect(pip.available, isTrue);
+  }
+
+  Future<void> event(String name, [Object? args]) =>
+      messenger.handlePlatformMessage(
+        channel.name,
+        codec.encodeMethodCall(MethodCall(name, args)),
+        (reply) => codec.decodeEnvelope(reply!),
+      );
+
+  Future<void> changed(String? id) =>
+      event('pictureInPictureChanged', {'active': id != null, 'surface': id});
+}
 
 void main() {
   test('HarmonyOS system PiP does not render a second Flutter video layer', () {
@@ -13,5 +122,252 @@ void main() {
       pip.shouldRenderFlutterPipOverlay(shown: true, harmonyOS: false),
       isTrue,
     );
+  });
+
+  testWidgets(
+    'entry protects playback before hiding the page and preserves pause',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      final pip = host.pip;
+      expect(pip.keepsPlaybackVisible, isFalse);
+      host.request = Completer<Object?>();
+      final entry = pip.enter(1.5);
+      await pip.enter(1.5);
+      expect(host.requests, 1);
+      expect(pip.keepsPlaybackVisible, isTrue);
+      expect(pip.shown, isFalse);
+      host.status = {'supported': true, 'active': false, 'starting': true};
+      await tester.pump(const Duration(seconds: 2));
+      expect(pip.shown, isFalse);
+      await host.event('pictureInPicturePending');
+      expect(pip.shown, isTrue);
+      expect(pip.keepsPlaybackVisible, isTrue);
+      host.player.platform.binding = Completer<void>();
+      final start = host.changed('200');
+      await tester.pump();
+      expect(pip.active, isFalse);
+      expect(pip.keepsPlaybackVisible, isTrue);
+      host.player.platform.binding!.complete();
+      await start;
+      host.request!.complete(null);
+      await entry;
+      expect(pip.active, isTrue);
+      expect(host.updates, [false]);
+      await host.changed(null);
+      expect(pip.keepsPlaybackVisible, isTrue);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(pip.keepsPlaybackVisible, isFalse);
+    },
+  );
+
+  testWidgets(
+    'requested before callback and detached STARTED reconcile on refresh',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      await host.pip.enter(1.5);
+      expect(host.pip.shown, isTrue);
+      host.status = {'active': true, 'surfaceDetached': true};
+      await tester.pump(const Duration(seconds: 2));
+      expect(host.pip.active, isFalse);
+      expect(host.pip.keepsPlaybackVisible, isTrue);
+      expect(host.player.platform.props['wid'], '100');
+      host.status = {'active': true, 'supported': true, 'surface': '300'};
+      await host.event('refresh');
+      expect(host.pip.active, isTrue);
+      expect(host.player.platform.props['wid'], '300');
+      final count = host.queries;
+      await tester.pump(const Duration(seconds: 20));
+      expect(host.queries, count);
+      host.pip.clear();
+    },
+  );
+
+  testWidgets('failed entry after pending cancels the watch and allows retry', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    host.request = Completer<Object?>();
+    final entry = host.pip.enter(1.5);
+    await host.event('pictureInPicturePending');
+    host.request!.completeError(PlatformException(code: 'pip'));
+    await entry;
+    expect(host.pip.shown, isFalse);
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+    final queries = host.queries;
+    await tester.pump(const Duration(seconds: 20));
+    expect(host.queries, queries);
+    host.request = null;
+    await host.pip.enter(1.5);
+    expect(host.requests, 2);
+    host.pip.clear();
+  });
+
+  testWidgets('final status read completes before pending can time out', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.event('pictureInPicturePending');
+    await tester.pump(const Duration(seconds: 14));
+    host.query = Completer<Object?>();
+    await tester.pump(const Duration(seconds: 2));
+    expect(host.pip.shown, isTrue);
+    host.query!.complete({'supported': true, 'active': true, 'surface': '200'});
+    await tester.pump();
+    expect(host.pip.active, isTrue);
+    expect(host.stops, 0);
+    host.pip.clear();
+  });
+
+  testWidgets(
+    'no entry callback or status response times out and can be retried',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.request = Completer<Object?>();
+      host.query = Completer<Object?>();
+      final entry = host.pip.enter(1.5);
+      await tester.pump(const Duration(seconds: 21));
+      await entry;
+      expect(host.stops, 1);
+      expect(host.pip.keepsPlaybackVisible, isFalse);
+      expect(host.pip.shown, isFalse);
+      expect(host.pip.available, isTrue);
+      host.request!.complete({'requested': true});
+      host.query!.complete({'active': true, 'surface': '300'});
+      await tester.pump();
+      expect(host.pip.shown, isFalse);
+      expect(host.player.platform.props['wid'], '100');
+    },
+  );
+
+  testWidgets('a stale status cannot resurrect PiP after STOPPED or clear', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.changed('200');
+    host.query = Completer<Object?>();
+    final query = host.event('refresh');
+    await host.changed(null);
+    host.query!.complete({'active': true, 'surface': '300'});
+    await query;
+    expect(host.pip.shown, isFalse);
+    expect(host.player.platform.props['wid'], '100');
+    host.query = Completer<Object?>();
+    final next = host.event('refresh');
+    await host.event('pictureInPicturePending');
+    host.pip.clear();
+    host.query!.complete({'active': true, 'surface': '400'});
+    await next;
+    await host.changed('500');
+    expect(host.pip.shown, isFalse);
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+    expect(host.player.platform.props['wid'], '100');
+  });
+
+  testWidgets('older inactive status cannot undo a later STARTED event', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.changed('200');
+    host.query = Completer<Object?>();
+    final old = host.event('refresh');
+    await host.changed('200');
+    host.query!.complete({'supported': true, 'active': false});
+    await old;
+    expect(host.pip.active, isTrue);
+    expect(host.player.platform.props['wid'], '200');
+    host.pip.clear();
+  });
+
+  testWidgets(
+    'a stalled native write remains serialized with late restoration',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      final player = host.player.platform;
+      player.binding = Completer<void>();
+      final start = host.changed('200');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 11));
+      await start;
+      expect(host.stops, 1);
+      expect(host.pip.restoreFailed, isTrue);
+      expect(host.pip.keepsPlaybackVisible, isFalse);
+      expect(player.restores, 0);
+      player.binding!.complete();
+      await tester.pump();
+      expect(player.props, {'wid': '100', 'vo': 'gpu-next'});
+      expect(player.restores, 1);
+      expect(host.pip.restoreFailed, isTrue);
+      await host.pip.retryRestore();
+      expect(host.pip.shown, isFalse);
+    },
+  );
+
+  testWidgets('restoration stays covered until original output is read back', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.changed('200');
+    host.player.platform.failures = 1;
+    final stop = host.changed(null);
+    await tester.pump();
+    expect(host.pip.shown, isTrue);
+    expect(host.player.platform.props['wid'], '200');
+    await tester.pump(const Duration(milliseconds: 150));
+    await stop;
+    expect(host.pip.shown, isFalse);
+    expect(host.player.platform.props, {'wid': '100', 'vo': 'gpu-next'});
+    expect(host.diagnostics, isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 700));
+  });
+
+  testWidgets(
+    'persistent restore failure exposes a retry without reporting success',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      await host.changed('200');
+      host.player.platform.failures = 3;
+      final stop = host.changed(null);
+      await tester.pump();
+      await host.changed(null);
+      await tester.pump(const Duration(seconds: 1));
+      await stop;
+      await host.changed(null);
+      expect(host.pip.shown, isTrue);
+      expect(host.pip.restoreFailed, isTrue);
+      expect(host.pip.systemWindowActive, isFalse);
+      expect(host.pip.keepsPlaybackVisible, isFalse);
+      expect(host.player.platform.restores, 3);
+      await host.pip.retryRestore();
+      expect(host.pip.shown, isFalse);
+      expect(host.pip.restoreFailed, isFalse);
+      expect(host.player.platform.props['wid'], '100');
+      await tester.pump(const Duration(milliseconds: 700));
+    },
+  );
+
+  testWidgets('reentry supersedes a scheduled restore retry', (tester) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.changed('200');
+    host.player.platform.failures = 1;
+    final stop = host.changed(null);
+    await tester.pump();
+    await host.changed('300');
+    await tester.pump(const Duration(seconds: 1));
+    await stop;
+    expect(host.pip.active, isTrue);
+    expect(host.player.platform.props['wid'], '300');
+    expect(host.player.platform.restores, 1);
+    host.pip.clear();
   });
 }

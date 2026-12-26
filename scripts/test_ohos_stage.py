@@ -2,6 +2,8 @@
 import contextlib
 import io
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,7 +55,15 @@ class StageLifecycleTest(unittest.TestCase):
         self.assertIn('.width(0)', source)
         self.assertIn('.height(0)', source)
 
-    def test_pip_prefers_background_auto_start_with_manual_fallback(self):
+    @unittest.skipUnless(shutil.which('node') is not None, 'Node unavailable for the PiP controller simulation')
+    def test_pip_controller_lifecycle(self):
+        script = build.ROOT / 'scripts/ohos/test_video_window.mjs'
+        run = subprocess.run(['node', str(script)], capture_output=True, encoding='utf-8', timeout=20)
+        if run.returncode == 77:
+            self.skipTest('Node lacks stripTypeScriptTypes')
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_pip_prefers_immediate_start_with_background_fallback(self):
         source = (build.APP / 'VideoWindow.ets').read_text(encoding='utf-8')
         self.assertIn('controller.setAutoStartEnabled(false)', source)
         self.assertIn('this.context.moveAbilityToBackground()', source)
@@ -72,13 +82,24 @@ class StageLifecycleTest(unittest.TestCase):
         )
 
     def test_pip_background_does_not_pause_harmonyos_session(self):
-        source = (build.ROOT / 'lib/ui/player/playback_page.dart').read_text(encoding='utf-8')
-        self.assertIn('final foreground = _pip.isHarmonyOS && (shown || _pip.leaving)', source)
-        self.assertIn('_session.setForeground(foreground);', source)
+        player = build.ROOT / 'lib/ui/player'
+        source = (player / 'playback_page.dart').read_text(encoding='utf-8')
+        callback = source.split('void _pipChanged()', 1)[1].split('void _closeRoutesAbove()', 1)[0]
+        self.assertIn(
+            '_session.setForeground(playerVisible(WidgetsBinding.instance.lifecycleState));',
+            ''.join(callback.split()).replace(',)', ')'),
+        )
+        for page in ('landscape_player_page.dart', 'portrait_player_page.dart'):
+            with self.subTest(page=page):
+                self.assertIn('_session.setForeground(playerVisible(state))', (player / page).read_text(encoding='utf-8'))
 
     def test_pip_restore_keeps_playback_visible_during_leaving_transition(self):
         source = (build.ROOT / 'lib/ui/player/mini_player.dart').read_text(encoding='utf-8')
-        self.assertIn('PictureInPicture.instance.leaving', source)
+        self.assertIn('PictureInPicture.instance.keepsPlaybackVisible', source)
+        pip = (build.ROOT / 'lib/picture_in_picture.dart').read_text(encoding='utf-8')
+        policy = pip.split('bool get keepsPlaybackVisible', 1)[1].split(';', 1)[0]
+        for flag in ('_ohos', '_pending', '_active', '_leaving'):
+            self.assertIn(flag, policy)
 
     def test_surface_switch_queue_keeps_latest_target(self):
         source = (build.ROOT / 'lib/ohos_video_surface.dart').read_text(encoding='utf-8')
@@ -88,8 +109,8 @@ class StageLifecycleTest(unittest.TestCase):
 
     def test_pip_status_rebinds_after_surface_reload(self):
         source = (build.ROOT / 'lib/picture_in_picture.dart').read_text(encoding='utf-8')
-        self.assertIn('final needsRebind = surface != _surfaceId || !_active;', source)
-        self.assertIn('await _switchSurface(surface);', source)
+        self.assertIn("await _ohosStarted(status?['surface'])", source)
+        self.assertRegex(source, r'surface != _surfaceId[^{}]+\{\s*await _switchSurface\(surface\);')
 
     def test_device_memory_uses_one_total_memory_source(self):
         source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')

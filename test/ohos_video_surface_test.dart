@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:duanju_app/ohos_video_surface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -8,6 +10,8 @@ class _Player extends Fake implements NativePlayer {
 
   final properties = {'wid': '100', 'vo': 'gpu-next'};
   final writes = <String>[];
+  final reads = <String>[];
+  Future<void> Function(String write)? beforeWrite;
   String? reject;
   String? ignore;
 
@@ -17,6 +21,7 @@ class _Player extends Fake implements NativePlayer {
     bool waitForInitialization = true,
   }) async {
     if (disposed) throw StateError('Already disposed');
+    reads.add('$property=${properties[property]}');
     return properties[property]!;
   }
 
@@ -29,6 +34,7 @@ class _Player extends Fake implements NativePlayer {
     if (disposed) throw StateError('Already disposed');
     final write = '$property=$value';
     writes.add(write);
+    if (beforeWrite != null) await beforeWrite!(write);
     if (write == reject) throw StateError('Rejected $write');
     if (write != ignore) properties[property] = value;
   }
@@ -55,6 +61,50 @@ void main() {
       ]);
     },
   );
+
+  test('returning to the last surface waits for an in-flight bind', () async {
+    await output.switchTo(player, '200');
+    final writing = Completer<void>();
+    final resume = Completer<void>();
+    player.beforeWrite = (write) async {
+      if (write == 'wid=300') {
+        writing.complete();
+        await resume.future;
+      }
+    };
+
+    final changing = output.switchTo(player, '300');
+    await writing.future;
+    player.reads.clear();
+    final returning = output.switchTo(player, '200').then((_) {
+      return (resume.isCompleted, player.reads.toList());
+    });
+    await Future<void>.delayed(Duration.zero);
+    resume.complete();
+    await changing;
+    final (waited, reads) = await returning;
+    expect(
+      [waited, player.properties['wid'], player.properties['vo']],
+      [true, '200', 'gpu-next'],
+    );
+    expect(reads, ['wid=300', 'vo=gpu-next', 'wid=200', 'vo=gpu-next']);
+    await output.switchTo(null, null);
+    expect(player.properties, {'wid': '100', 'vo': 'gpu-next'});
+  });
+
+  test('an idle duplicate is skipped only for a live player', () async {
+    await output.switchTo(player, '200');
+    player.writes.clear();
+    await output.switchTo(player, '200');
+    await Future.wait([
+      output.switchTo(player, '300'),
+      output.switchTo(player, '200'),
+    ]);
+    expect(player.writes, isEmpty);
+    player.disposed = true;
+    await expectLater(output.switchTo(player, '200'), throwsStateError);
+    expect(player.writes, isEmpty);
+  });
 
   test('the prior player is restored before rebinding', () async {
     final replacement = _Player()..properties['wid'] = '500';

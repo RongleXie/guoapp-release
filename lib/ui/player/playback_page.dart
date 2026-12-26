@@ -885,10 +885,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _shown = shown;
     if (!shown) _maybeInfinite();
     if (!_television) {
-      final foreground = _pip.isHarmonyOS && (shown || _pip.leaving)
-          ? true
-          : playerVisible(WidgetsBinding.instance.lifecycleState);
-      _session.setForeground(foreground);
+      _session.setForeground(
+        playerVisible(WidgetsBinding.instance.lifecycleState),
+      );
     }
     _sync();
     setState(() {});
@@ -1019,6 +1018,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Widget _pipOverlay({required bool ios, required bool ohos}) {
+    if (ohos && _pip.restoreFailed) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(tr('播放失败')),
+              FilledButton(onPressed: _pip.retryRestore, child: Text(tr('重试'))),
+              TextButton(onPressed: _close, child: Text(tr('返回'))),
+            ],
+          ),
+        ),
+      );
+    }
     if (ios) {
       return Scaffold(
         body: Center(

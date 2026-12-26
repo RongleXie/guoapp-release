@@ -4,6 +4,7 @@ import { FlutterEngine, MethodCall, MethodChannel, MethodCallHandler, MethodResu
 
 // The single Stage UIAbility owns one surface. The engine can attach first.
 export class VideoWindow implements MethodCallHandler {
+  private static readonly validSurfaceId: RegExp = new RegExp('^[1-9][0-9]*$');
   private static surface?: XComponentController;
   private static current?: VideoWindow;
   private channel: MethodChannel;
@@ -11,7 +12,6 @@ export class VideoWindow implements MethodCallHandler {
   private controller?: PiPWindow.PiPController;
   private active: boolean = false;
   private starting: boolean = false;
-  private surfaceDetached: boolean = false;
   private playing: boolean = true;
   private pending: Promise<void> = Promise.resolve();
 
@@ -24,7 +24,6 @@ export class VideoWindow implements MethodCallHandler {
 
   static attach(surface: XComponentController): void {
     VideoWindow.surface = surface;
-    if (VideoWindow.current) VideoWindow.current.surfaceDetached = false;
     VideoWindow.current?.channel.invokeMethod('refresh', null);
   }
 
@@ -33,12 +32,25 @@ export class VideoWindow implements MethodCallHandler {
     VideoWindow.surface = undefined;
     const current = VideoWindow.current;
     if (current && (current.active || current.starting)) {
-      current.surfaceDetached = true;
       current.channel.invokeMethod('pictureInPictureDiagnostic', 'OHOS PiP surface temporarily detached');
     } else {
       current?.release();
     }
     current?.channel.invokeMethod('refresh', null);
+  }
+
+  private static surfaceId(): string {
+    // XComponent may be attached before its backing Surface is readable.
+    try {
+      const id = VideoWindow.surface?.getXComponentSurfaceId() ?? '';
+      return VideoWindow.validSurfaceId.test(id) ? id : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  private owns(controller: PiPWindow.PiPController): boolean {
+    return VideoWindow.current === this && controller === this.controller;
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
@@ -57,12 +69,11 @@ export class VideoWindow implements MethodCallHandler {
     const status = new Map<string, Object>();
     status.set('supported', supported);
     status.set('active', this.active);
-    if (this.active && surface !== undefined) {
-      status.set('surface', surface.getXComponentSurfaceId());
-    } else if (this.active && this.surfaceDetached) {
-      status.set('surfaceDetached', true);
-    }
     if (call.method === 'pictureInPictureStatus') {
+      const id = VideoWindow.surfaceId();
+      status.set('starting', this.starting);
+      status.set('surfaceDetached', id.length === 0);
+      if (this.active && id.length > 0) status.set('surface', id);
       result.success(status);
       return;
     }
@@ -106,24 +117,26 @@ export class VideoWindow implements MethodCallHandler {
           this.playing ? PiPWindow.PiPControlStatus.PLAY : PiPWindow.PiPControlStatus.PAUSE,
         );
         await controller.startPiP();
-        this.context.moveAbilityToBackground().catch((error: Error) => {
-          console.warn('PiP background transition unavailable', error);
-        });
+        if (this.owns(controller)) {
+          this.context.moveAbilityToBackground().catch((error: Error) => {
+            console.warn('PiP background transition unavailable', error);
+          });
+        }
       } catch (error) {
+        if (!this.owns(controller)) throw new Error('PiP controller released');
         console.warn('PiP immediate start unavailable, retrying after background request', error);
         try {
           controller.setAutoStartEnabled(true);
           await this.context.moveAbilityToBackground();
+          if (!this.owns(controller)) throw new Error('PiP controller released');
           controller.setAutoStartEnabled(false);
-          await controller.startPiP();
+          if (!this.active) await controller.startPiP();
         } catch (fallbackError) {
-          this.starting = false;
-          await this.release();
+          if (this.owns(controller)) await this.release();
           throw new Error((fallbackError as Error).message ?? 'PiP fallback start failed');
         }
       }
-      if (controller !== this.controller) {
-        await controller.stopPiP().catch(() => {});
+      if (!this.owns(controller)) {
         result.error('pip', 'PiP surface detached', null);
         return;
       }
@@ -145,21 +158,22 @@ export class VideoWindow implements MethodCallHandler {
 
   private listen(controller: PiPWindow.PiPController): void {
     controller.on('stateChange', (state: PiPWindow.PiPState) => {
-      if (controller !== this.controller) return;
+      if (!this.owns(controller)) return;
       if (state === PiPWindow.PiPState.ABOUT_TO_START) {
+        // System auto-entry does not call enterPictureInPicture first.
+        this.starting = true;
         this.channel.invokeMethod('pictureInPicturePending', null);
       } else if (state === PiPWindow.PiPState.STARTED) {
         this.starting = false;
-        this.changed(true, VideoWindow.surface?.getXComponentSurfaceId() ?? '');
+        this.changed(true, VideoWindow.surfaceId());
       } else if (state === PiPWindow.PiPState.STOPPED || state === PiPWindow.PiPState.ERROR) {
         this.starting = false;
-        this.surfaceDetached = false;
         this.changed(false, '');
         this.release();
       }
     });
     controller.on('controlEvent', (event: PiPWindow.ControlEventParam) => {
-      if (controller !== this.controller) return;
+      if (!this.owns(controller)) return;
       let action = '';
       if (event.controlType === PiPWindow.PiPControlType.VIDEO_PLAY_PAUSE) {
         action = event.status === PiPWindow.PiPControlStatus.PLAY ? 'play' : 'pause';
@@ -176,7 +190,10 @@ export class VideoWindow implements MethodCallHandler {
 
   private changed(active: boolean, surface: string): void {
     this.active = active;
-    if (active && surface.length === 0) return;
+    if (active && surface.length === 0) {
+      this.channel.invokeMethod('refresh', null);
+      return;
+    }
     const data = new Map<string, Object>();
     data.set('active', active);
     data.set('surface', surface);
@@ -184,20 +201,26 @@ export class VideoWindow implements MethodCallHandler {
   }
 
   private async release(): Promise<void> {
+    // Capture this window's state before stopPiP yields to a new controller.
+    const notify = this.active || this.starting;
+    this.active = false;
     this.starting = false;
-    this.surfaceDetached = false;
     const controller = this.controller;
     this.controller = undefined;
     if (!controller) return;
     try {
-      controller.setAutoStartEnabled(false);
       controller.off('stateChange');
       controller.off('controlEvent');
+      controller.setAutoStartEnabled(false);
     } catch (_) {
       console.warn('PiP window already closed');
     }
-    await controller.stopPiP().catch(() => {});
-    if (this.active) this.changed(false, '');
+    try {
+      await controller.stopPiP();
+    } catch (_) {
+      // STOPPED and ERROR can arrive after the system has closed the window.
+    }
+    if (notify && VideoWindow.current === this && !this.controller) this.changed(false, '');
   }
 
   dispose(): void {

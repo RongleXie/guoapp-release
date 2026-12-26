@@ -12,6 +12,9 @@ class SnapshotTest(unittest.TestCase):
     def test_snapshot_and_tag(self):
         self.assertEqual(publish.snapshot(ENV),(COMMIT,CURRENT,UPSTREAM))
         self.assertTrue(publish.snapshot(ENV)[1]=='2.5.67+261')
+    def test_snapshot_allows_approved_preview_branch(self):
+        env={**ENV,'GITHUB_REF':'refs/heads/public/ohos-pip-lifecycle'}
+        self.assertEqual(publish.snapshot(env),(COMMIT,CURRENT,UPSTREAM))
     def test_guards(self):
         for k,v in [('GITHUB_EVENT_NAME','schedule'),('GITHUB_REF','refs/heads/feat/ohos-poc'),('GH_REPO','another/repo')]:
             with self.subTest(k=k), self.assertRaises(SystemExit): publish.snapshot({**ENV,k:v})
