@@ -94,6 +94,13 @@ class PictureInPicture extends ChangeNotifier {
   bool _leaving = false;
   bool _window = false;
   bool _windowPassthrough = false;
+  // Home/桌面切换会先分发 hidden/paused，再到原生 PiP 的
+  // ABOUT_TO_START。自动入口在这段窗口内必须保持 PlaybackSession
+  // 前台，否则播放页会先 pause，并把 autoEnter 写回 false。
+  // 该保护不计入 shown，因此原生确认前不会提前显示黑色占位。
+  bool _autoEntryProtection = false;
+  Timer? _autoEntryProtectionTimer;
+  bool _autoEnter = false;
   double? _windowRatio;
   Timer? _timer;
   Timer? _ohosPendingTimer;
@@ -125,10 +132,19 @@ class PictureInPicture extends ChangeNotifier {
   bool get isHarmonyOS => _ohos;
   bool get restoreFailed => _restoreFailed;
 
+  @visibleForTesting
+  void handleLifecycleForTesting(AppLifecycleState state) =>
+      _lifecycleChanged(state);
+
   // A manual request can background the ability before ABOUT_TO_START.
   // Protect playback intent here, but don't hide the page until confirmed.
-  bool get keepsPlaybackVisible =>
-      _ohos ? _ohosEntry != null || _pending || _active || _leaving : active;
+  bool get keepsPlaybackVisible => _ohos
+      ? _ohosEntry != null ||
+            _pending ||
+            _active ||
+            _leaving ||
+            _autoEntryProtection
+      : active;
 
   /// The Flutter PiP video view is only used by platforms whose system PiP
   /// consumes the Flutter video surface. HarmonyOS owns the video through the
@@ -331,6 +347,12 @@ class PictureInPicture extends ChangeNotifier {
   void _setPending() {
     if (_ohos) {
       if (_pending && _ohosPendingTimer != null) return;
+      // Mark the transition before ending the pre-native protection. The
+      // protection callback notifies listeners, and those listeners must see
+      // shown=true so the playback session cannot pause between ABOUT_TO_START
+      // and the pending state update.
+      _pending = true;
+      _endAutoEntryProtection();
       ++_statusRevision;
       ++_surfaceRevision;
       _leaving = false;
@@ -379,9 +401,38 @@ class PictureInPicture extends ChangeNotifier {
     _ohosPendingTimer = null;
   }
 
+  void _endAutoEntryProtection() {
+    if (!_autoEntryProtection && _autoEntryProtectionTimer == null) return;
+    _autoEntryProtection = false;
+    _autoEntryProtectionTimer?.cancel();
+    _autoEntryProtectionTimer = null;
+    notifyListeners();
+  }
+
+  void _protectAutomaticEntry() {
+    if (!_ohos || !_autoEnter || _nativePlayer == null || shown) return;
+    if (_autoEntryProtection) return;
+    // Invalidate a capability/status query that started before Home. Its
+    // inactive result must not cancel this protection before the native
+    // ABOUT_TO_START callback arrives.
+    ++_statusRevision;
+    _autoEntryProtection = true;
+    _autoEntryProtectionTimer = Timer(const Duration(seconds: 4), () {
+      _autoEntryProtectionTimer = null;
+      if (_autoEntryProtection && !_pending && !_active) {
+        _autoEntryProtection = false;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+  }
+
   void _setActive(bool active) {
     _timer?.cancel();
-    if (_ohos) _endOhosWatch();
+    if (_ohos) {
+      _endOhosWatch();
+      _endAutoEntryProtection();
+    }
     _restoring = false;
     _leaving = _active && !active;
     _active = active;
@@ -398,7 +449,13 @@ class PictureInPicture extends ChangeNotifier {
   void _lifecycleChanged(AppLifecycleState state) {
     if (_ios || state == AppLifecycleState.inactive) return;
     if (_ohos) {
-      if (state == AppLifecycleState.resumed) unawaited(_status());
+      if (state == AppLifecycleState.resumed) {
+        _endAutoEntryProtection();
+        unawaited(_status());
+      } else if (state == AppLifecycleState.hidden ||
+          state == AppLifecycleState.paused) {
+        _protectAutomaticEntry();
+      }
       return;
     }
     if (state == AppLifecycleState.resumed && _active) {
@@ -420,6 +477,8 @@ class PictureInPicture extends ChangeNotifier {
     required bool autoEnter,
   }) {
     if (_ohos) {
+      _autoEnter = autoEnter;
+      if (!autoEnter) _endAutoEntryProtection();
       final native = player?.platform;
       if (native is! NativePlayer || native.disposed) {
         clear();
@@ -532,6 +591,7 @@ class PictureInPicture extends ChangeNotifier {
     _timer?.cancel();
     _pending = false;
     if (_ohos) {
+      _endAutoEntryProtection();
       ++_surfaceRevision;
       _endOhosWatch();
       _active = false;
@@ -539,6 +599,7 @@ class PictureInPicture extends ChangeNotifier {
       _restoring = false;
       _restoreFailed = false;
       _nativePlayer = null;
+      _autoEnter = false;
       _sent = null;
       _surfaceId = null;
       unawaited(

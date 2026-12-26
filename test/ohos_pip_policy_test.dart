@@ -162,6 +162,65 @@ void main() {
   );
 
   testWidgets(
+    'automatic entry protects playback before native pending callback',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.pip.update(
+        player: host.player,
+        aspectRatio: 1.5,
+        playing: true,
+        hasPrevious: false,
+        hasNext: true,
+        autoEnter: true,
+      );
+      host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+      expect(host.pip.keepsPlaybackVisible, isTrue);
+      expect(host.pip.shown, isFalse);
+      await host.event('refresh');
+      expect(host.pip.keepsPlaybackVisible, isTrue);
+
+      await host.event('pictureInPicturePending');
+      expect(host.pip.keepsPlaybackVisible, isTrue);
+      expect(host.pip.shown, isTrue);
+
+      await host.changed('200');
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+  );
+
+  testWidgets('paused playback does not arm automatic entry protection', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+    expect(host.pip.shown, isFalse);
+  });
+
+  testWidgets('automatic entry protection expires and returns to background policy', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    host.pip.update(
+      player: host.player,
+      aspectRatio: 1.5,
+      playing: true,
+      hasPrevious: false,
+      hasNext: true,
+      autoEnter: true,
+    );
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    expect(host.pip.keepsPlaybackVisible, isTrue);
+    await tester.pump(const Duration(seconds: 4));
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+    expect(host.pip.shown, isFalse);
+  });
+
+  testWidgets(
     'requested before callback and detached STARTED reconcile on refresh',
     (tester) async {
       final host = _Host();

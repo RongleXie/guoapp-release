@@ -78,6 +78,24 @@ test('automatic start survives detach until an actual surface is ready', async (
   assert.deepEqual(h.calls, ['stop']);
 });
 
+test('armed automatic start survives detach before ABOUT_TO_START', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture', { autoEnter: true });
+  const controller = h.controllers[0];
+  h.detach(h.surface);
+  assert.deepEqual(h.calls, []);
+  assert.equal((await h.status()).get('active'), false);
+  assert.equal((await h.status()).get('starting'), false);
+
+  controller.stateChange(PiPState.ABOUT_TO_START);
+  assert.equal((await h.status()).get('starting'), true);
+  h.attach('300');
+  controller.stateChange(PiPState.STARTED);
+  assert.equal((await h.status()).get('active'), true);
+  controller.stateChange(PiPState.STOPPED);
+  assert.deepEqual(h.calls, ['stop']);
+});
+
 test('a late stop and stale callbacks cannot reset the replacement controller', async () => {
   const h = setup();
   await h.invoke('enterPictureInPicture');

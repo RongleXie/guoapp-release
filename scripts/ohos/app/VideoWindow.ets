@@ -12,6 +12,7 @@ export class VideoWindow implements MethodCallHandler {
   private controller?: PiPWindow.PiPController;
   private active: boolean = false;
   private starting: boolean = false;
+  private autoStartEnabled: boolean = false;
   private playing: boolean = true;
   private pending: Promise<void> = Promise.resolve();
 
@@ -31,7 +32,7 @@ export class VideoWindow implements MethodCallHandler {
     if (VideoWindow.surface !== surface) return;
     VideoWindow.surface = undefined;
     const current = VideoWindow.current;
-    if (current && (current.active || current.starting)) {
+    if (current && (current.active || current.starting || current.autoStartEnabled)) {
       current.channel.invokeMethod('pictureInPictureDiagnostic', 'OHOS PiP surface temporarily detached');
     } else {
       current?.release();
@@ -110,6 +111,7 @@ export class VideoWindow implements MethodCallHandler {
       // background transition. Moving the UIAbility out of the foreground is
       // best effort and happens after the native PiP request.
       this.starting = true;
+      this.autoStartEnabled = false;
       try {
         controller.setAutoStartEnabled(false);
         controller.updatePiPControlStatus(
@@ -126,10 +128,12 @@ export class VideoWindow implements MethodCallHandler {
         if (!this.owns(controller)) throw new Error('PiP controller released');
         console.warn('PiP immediate start unavailable, retrying after background request', error);
         try {
+          this.autoStartEnabled = true;
           controller.setAutoStartEnabled(true);
           await this.context.moveAbilityToBackground();
           if (!this.owns(controller)) throw new Error('PiP controller released');
           controller.setAutoStartEnabled(false);
+          this.autoStartEnabled = false;
           if (!this.active) await controller.startPiP();
         } catch (fallbackError) {
           if (this.owns(controller)) await this.release();
@@ -145,7 +149,8 @@ export class VideoWindow implements MethodCallHandler {
       result.success(status);
     } else if (call.method === 'updatePictureInPicture') {
       this.playing = call.argument('playing') === true;
-      controller.setAutoStartEnabled(call.argument('autoEnter') === true);
+      this.autoStartEnabled = call.argument('autoEnter') === true;
+      controller.setAutoStartEnabled(this.autoStartEnabled);
       controller.updatePiPControlStatus(PiPWindow.PiPControlType.VIDEO_PLAY_PAUSE,
         this.playing ? PiPWindow.PiPControlStatus.PLAY : PiPWindow.PiPControlStatus.PAUSE);
       controller.setPiPControlEnabled(PiPWindow.PiPControlType.VIDEO_PREVIOUS, call.argument('hasPrevious') === true);
@@ -205,6 +210,7 @@ export class VideoWindow implements MethodCallHandler {
     const notify = this.active || this.starting;
     this.active = false;
     this.starting = false;
+    this.autoStartEnabled = false;
     const controller = this.controller;
     this.controller = undefined;
     if (!controller) return;
