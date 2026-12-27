@@ -290,12 +290,19 @@ class PictureInPicture extends ChangeNotifier {
           ++_statusRevision;
           if (active) {
             await _ohosStarted(arguments['surface']);
-          } else if (!_restoring &&
-              !_restoreFailed &&
-              _nativePlayer != null &&
-              (shown || _ohosEntry != null)) {
+          } else if (!_restoring && !_restoreFailed && _nativePlayer != null) {
+            // STOPPED/ERROR releases the native controller even if it arrives
+            // before ABOUT_TO_START or after the protection has expired.
+            final wasArmed = _autoEnter;
+            _autoEnter = false;
             _sent = null;
-            await _switchSurface(null);
+            if (shown || _ohosEntry != null) {
+              await _switchSurface(null);
+            } else if (_autoEntryProtection) {
+              _endAutoEntryProtection();
+            } else if (wasArmed) {
+              notifyListeners();
+            }
           }
         } else {
           _setActive(active);
@@ -477,8 +484,10 @@ class PictureInPicture extends ChangeNotifier {
     required bool autoEnter,
   }) {
     if (_ohos) {
-      _autoEnter = autoEnter;
-      if (!autoEnter) _endAutoEntryProtection();
+      if (!autoEnter) {
+        _autoEnter = false;
+        _endAutoEntryProtection();
+      }
       final native = player?.platform;
       if (native is! NativePlayer || native.disposed) {
         clear();
@@ -498,12 +507,20 @@ class PictureInPicture extends ChangeNotifier {
       'autoEnter': autoEnter,
     };
     if (mapEquals(next, _sent)) return;
+    // Only a dispatched update can arm automatic entry. A temporary detach
+    // may report unsupported while the existing controller is still armed.
+    if (_ohos) _autoEnter = autoEnter;
     _sent = next;
     unawaited(
       _channel.invokeMethod<void>('updatePictureInPicture', next).catchError((
         Object _,
       ) {
-        if (_ohos && identical(_sent, next)) _sent = null;
+        if (!_ohos || !identical(_sent, next)) return;
+        _autoEnter = false;
+        // Keep the failed payload during synchronous listener updates so
+        // they cannot immediately retry it or lose a newer configuration.
+        _endAutoEntryProtection();
+        if (identical(_sent, next)) _sent = null;
       }),
     );
   }

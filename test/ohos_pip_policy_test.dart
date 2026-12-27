@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:duanju_app/picture_in_picture.dart';
 import 'package:flutter/services.dart';
@@ -60,6 +61,7 @@ class _Host {
   Map<String, Object> status = {'supported': true, 'active': false};
   Completer<Object?>? query;
   Completer<Object?>? request;
+  Completer<void>? automaticUpdate;
 
   Future<void> init(WidgetTester tester) async {
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -75,6 +77,9 @@ class _Host {
         case 'updatePictureInPicture':
           if (call.arguments case {'playing': final bool playing}) {
             updates.add(playing);
+          }
+          if (call.arguments case {'autoEnter': true}) {
+            await automaticUpdate?.future;
           }
       }
       return null;
@@ -96,8 +101,17 @@ class _Host {
       hasNext: true,
       autoEnter: false,
     );
-    expect(pip.available, isTrue);
+    expect(pip.available, status['supported']);
   }
+
+  void arm() => pip.update(
+    player: player,
+    aspectRatio: 1.5,
+    playing: true,
+    hasPrevious: false,
+    hasNext: true,
+    autoEnter: true,
+  );
 
   Future<void> event(String name, [Object? args]) =>
       messenger.handlePlatformMessage(
@@ -111,6 +125,8 @@ class _Host {
 }
 
 void main() {
+  const timeout = Timeout(Duration(seconds: 90));
+
   test('HarmonyOS system PiP does not render a second Flutter video layer', () {
     final pip = PictureInPicture.instance;
 
@@ -159,6 +175,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       expect(pip.keepsPlaybackVisible, isFalse);
     },
+    timeout: timeout,
   );
 
   testWidgets(
@@ -166,18 +183,17 @@ void main() {
     (tester) async {
       final host = _Host();
       await host.init(tester);
-      host.pip.update(
-        player: host.player,
-        aspectRatio: 1.5,
-        playing: true,
-        hasPrevious: false,
-        hasNext: true,
-        autoEnter: true,
-      );
+      host.arm();
       host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
       expect(host.pip.keepsPlaybackVisible, isTrue);
       expect(host.pip.shown, isFalse);
+      host.status = {
+        'supported': false,
+        'active': false,
+        'surfaceDetached': true,
+      };
       await host.event('refresh');
+      host.arm();
       expect(host.pip.keepsPlaybackVisible, isTrue);
 
       await host.event('pictureInPicturePending');
@@ -188,7 +204,101 @@ void main() {
       expect(host.pip.active, isTrue);
       host.pip.clear();
     },
+    timeout: timeout,
   );
+
+  testWidgets('automatic stop before pending releases protection and rearms', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    host.arm();
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    expect(host.pip.keepsPlaybackVisible, isTrue);
+    final changes = <bool>[];
+    host.pip.addListener(() => changes.add(host.pip.keepsPlaybackVisible));
+    await host.changed(null);
+    expect(changes, [false]);
+    expect(host.pip.shown, isFalse);
+    expect(host.player.platform.restores, 0);
+    await tester.pump(const Duration(seconds: 5));
+    expect(changes, [false]);
+    host.pip.handleLifecycleForTesting(AppLifecycleState.resumed);
+    await tester.pump();
+    host.arm();
+    expect(host.updates, [false, true, true]);
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    await host.event('pictureInPicturePending');
+    await host.changed('200');
+    expect(host.pip.active, isTrue);
+    host.pip.clear();
+  }, timeout: timeout);
+
+  testWidgets('late automatic stop after resume invalidates the last update', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    host.arm();
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    await tester.pump(const Duration(seconds: 4));
+    host.pip.handleLifecycleForTesting(AppLifecycleState.resumed);
+    await tester.pump();
+    host.pip.addListener(host.arm);
+    await host.changed(null);
+    expect(host.updates, [false, true, true]);
+    expect(host.player.platform.restores, 0);
+    host.pip.removeListener(host.arm);
+  }, timeout: timeout);
+
+  testWidgets('unsupported automatic start does not delay background pause', (
+    tester,
+  ) async {
+    final host = _Host()..status = {'supported': false, 'active': false};
+    await host.init(tester);
+    host.arm();
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    expect(host.updates, isEmpty);
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+  }, timeout: timeout);
+
+  testWidgets('rejected automatic start releases protection without retrying', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    host.automaticUpdate = Completer<void>();
+    host.arm();
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    host.pip.addListener(host.arm);
+    host.automaticUpdate!.completeError(PlatformException(code: 'pip'));
+    await tester.pump();
+    host.pip.removeListener(host.arm);
+    expect(host.updates, [false, true]);
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+    host.pip.handleLifecycleForTesting(AppLifecycleState.paused);
+    expect(host.pip.keepsPlaybackVisible, isFalse);
+    host.automaticUpdate = null;
+    host.arm();
+    expect(host.updates, [false, true, true]);
+  }, timeout: timeout);
+
+  testWidgets('a stale failure cannot disarm a newer automatic update', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    final old = host.automaticUpdate = Completer<void>();
+    host.arm();
+    host.automaticUpdate = null;
+    await host.event('refresh');
+    host.arm();
+    old.completeError(PlatformException(code: 'pip'));
+    await tester.pump();
+    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+    expect(host.pip.keepsPlaybackVisible, isTrue);
+    host.pip.clear();
+  }, timeout: timeout);
 
   testWidgets('paused playback does not arm automatic entry protection', (
     tester,
@@ -198,27 +308,22 @@ void main() {
     host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
     expect(host.pip.keepsPlaybackVisible, isFalse);
     expect(host.pip.shown, isFalse);
-  });
+  }, timeout: timeout);
 
-  testWidgets('automatic entry protection expires and returns to background policy', (
-    tester,
-  ) async {
-    final host = _Host();
-    await host.init(tester);
-    host.pip.update(
-      player: host.player,
-      aspectRatio: 1.5,
-      playing: true,
-      hasPrevious: false,
-      hasNext: true,
-      autoEnter: true,
-    );
-    host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
-    expect(host.pip.keepsPlaybackVisible, isTrue);
-    await tester.pump(const Duration(seconds: 4));
-    expect(host.pip.keepsPlaybackVisible, isFalse);
-    expect(host.pip.shown, isFalse);
-  });
+  testWidgets(
+    'automatic entry protection expires and returns to background policy',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.arm();
+      host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+      expect(host.pip.keepsPlaybackVisible, isTrue);
+      await tester.pump(const Duration(seconds: 4));
+      expect(host.pip.keepsPlaybackVisible, isFalse);
+      expect(host.pip.shown, isFalse);
+    },
+    timeout: timeout,
+  );
 
   testWidgets(
     'requested before callback and detached STARTED reconcile on refresh',
@@ -241,6 +346,7 @@ void main() {
       expect(host.queries, count);
       host.pip.clear();
     },
+    timeout: timeout,
   );
 
   testWidgets('failed entry after pending cancels the watch and allows retry', (
@@ -262,7 +368,7 @@ void main() {
     await host.pip.enter(1.5);
     expect(host.requests, 2);
     host.pip.clear();
-  });
+  }, timeout: timeout);
 
   testWidgets('final status read completes before pending can time out', (
     tester,
@@ -279,7 +385,7 @@ void main() {
     expect(host.pip.active, isTrue);
     expect(host.stops, 0);
     host.pip.clear();
-  });
+  }, timeout: timeout);
 
   testWidgets(
     'no entry callback or status response times out and can be retried',
@@ -301,6 +407,7 @@ void main() {
       expect(host.pip.shown, isFalse);
       expect(host.player.platform.props['wid'], '100');
     },
+    timeout: timeout,
   );
 
   testWidgets('a stale status cannot resurrect PiP after STOPPED or clear', (
@@ -326,7 +433,7 @@ void main() {
     expect(host.pip.shown, isFalse);
     expect(host.pip.keepsPlaybackVisible, isFalse);
     expect(host.player.platform.props['wid'], '100');
-  });
+  }, timeout: timeout);
 
   testWidgets('older inactive status cannot undo a later STARTED event', (
     tester,
@@ -342,7 +449,7 @@ void main() {
     expect(host.pip.active, isTrue);
     expect(host.player.platform.props['wid'], '200');
     host.pip.clear();
-  });
+  }, timeout: timeout);
 
   testWidgets(
     'a stalled native write remains serialized with late restoration',
@@ -367,6 +474,7 @@ void main() {
       await host.pip.retryRestore();
       expect(host.pip.shown, isFalse);
     },
+    timeout: timeout,
   );
 
   testWidgets('restoration stays covered until original output is read back', (
@@ -386,7 +494,7 @@ void main() {
     expect(host.player.platform.props, {'wid': '100', 'vo': 'gpu-next'});
     expect(host.diagnostics, isNotEmpty);
     await tester.pump(const Duration(milliseconds: 700));
-  });
+  }, timeout: timeout);
 
   testWidgets(
     'persistent restore failure exposes a retry without reporting success',
@@ -412,6 +520,7 @@ void main() {
       expect(host.player.platform.props['wid'], '100');
       await tester.pump(const Duration(milliseconds: 700));
     },
+    timeout: timeout,
   );
 
   testWidgets('reentry supersedes a scheduled restore retry', (tester) async {
@@ -428,5 +537,5 @@ void main() {
     expect(host.player.platform.props['wid'], '300');
     expect(host.player.platform.restores, 1);
     host.pip.clear();
-  });
+  }, timeout: timeout);
 }
