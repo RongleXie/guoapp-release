@@ -7,13 +7,14 @@ import { test } from 'node:test';
 if (!nodeModule.stripTypeScriptTypes) process.exit(77);
 const source = readFileSync(new URL('./app/VideoWindow.ets', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '').replace('export class VideoWindow', 'class VideoWindow');
-const load = new Function('PiPWindow', 'MethodChannel',
+const load = new Function('PiPWindow', 'MethodChannel', 'hilog',
   nodeModule.stripTypeScriptTypes(source) + '\nreturn VideoWindow;');
-const PiPState = { ABOUT_TO_START: 1, STARTED: 2, STOPPED: 4, ERROR: 6 };
+const PiPState = { ABOUT_TO_START: 1, STARTED: 2, ABOUT_TO_STOP: 3, STOPPED: 4, ABOUT_TO_RESTORE: 5, ERROR: 6 };
 
-function setup() {
+function setup({ failLog = false, creating, created } = {}) {
   const events = [];
   const calls = [];
+  const traces = [];
   const controllers = [];
   const VideoWindow = load({
     PiPState, isPiPEnabled: () => true, PiPTemplateType: {}, VideoPlayControlGroup: {},
@@ -28,13 +29,19 @@ function setup() {
         async stopPiP() { calls.push('stop'); },
       };
       controllers.push(controller);
+      creating?.resolve();
+      if (created) await created.promise;
       return controller;
     },
   }, class MethodChannel {
     setMethodCallHandler() {}
     invokeMethod(name, value) { events.push({ name, value }); }
-  });
-  const pip = new VideoWindow({ async moveAbilityToBackground() { calls.push('background'); } },
+  }, { info(...args) {
+    if (failLog) throw new Error('logger unavailable');
+    traces.push(args);
+  } });
+  const context = { async moveAbilityToBackground() { calls.push('background'); } };
+  const pip = new VideoWindow(context,
     { getDartExecutor: () => ({ getBinaryMessenger() {} }) });
   const invoke = (method, args = {}) => new Promise((resolve, reject) => {
     pip.onMethodCall({ method, args, argument: key => args[key] }, { success: resolve, error: reject });
@@ -45,7 +52,7 @@ function setup() {
     return surface;
   };
   const surface = attach('200');
-  return { pip, invoke, events, calls, controllers, surface, attach, detach: VideoWindow.detach,
+  return { pip, invoke, events, calls, traces, context, controllers, surface, attach, detach: VideoWindow.detach,
     status: () => invoke('pictureInPictureStatus'),
     changes: () => events.filter(e => e.name === 'pictureInPictureChanged').map(e => e.value.get('active')) };
 }
@@ -75,7 +82,8 @@ test('automatic start survives detach until an actual surface is ready', async (
   assert.equal((await h.status()).get('surface'), '400');
   controller.stateChange(PiPState.STOPPED);
   assert.deepEqual(h.changes(), [false]);
-  assert.deepEqual(h.calls, ['stop']);
+  assert.deepEqual(h.calls, []); // STOPPED has already closed the window.
+  assert.equal(controller.stateChange, undefined);
 });
 
 test('armed automatic start survives detach before ABOUT_TO_START', async () => {
@@ -93,7 +101,184 @@ test('armed automatic start survives detach before ABOUT_TO_START', async () => 
   controller.stateChange(PiPState.STARTED);
   assert.equal((await h.status()).get('active'), true);
   controller.stateChange(PiPState.STOPPED);
+  assert.deepEqual(h.calls, []);
+});
+
+test('timing logs require opt-in and cannot interrupt native callbacks', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture', { autoEnter: true });
+  const controller = h.controllers[0];
+  controller.stateChange(PiPState.ABOUT_TO_START);
+  assert.equal(h.traces.length, 0);
+  await h.invoke('updatePictureInPicture', { traceEnabled: true });
+  controller.stateChange(PiPState.STARTED);
+  assert.equal(h.traces.length, 1);
+  await h.invoke('updatePictureInPicture', { traceEnabled: false });
+  controller.stateChange(PiPState.STOPPED);
+  assert.equal(h.traces.length, 1);
+  assert.deepEqual(h.changes(), [true, false]);
+
+  const broken = setup({ failLog: true });
+  await broken.invoke('enterPictureInPicture', { traceEnabled: true });
+  broken.controllers[0].stateChange(PiPState.STARTED);
+  broken.controllers[0].stateChange(PiPState.STOPPED);
+  assert.deepEqual(broken.calls, ['start', 'background']);
+  assert.deepEqual(broken.changes(), [true, false]);
+});
+
+for (const [reason, state] of [['restore', PiPState.ABOUT_TO_RESTORE], ['close', PiPState.ABOUT_TO_STOP]]) {
+  for (const rejects of [false, true]) {
+    test(`late ${rejects ? 'rejected' : 'accepted'} start cannot background the page after ${reason}`, async () => {
+      const h = setup();
+      await h.invoke('updatePictureInPicture');
+      const controller = h.controllers[0];
+      const started = Promise.withResolvers();
+      const finish = Promise.withResolvers();
+      const original = controller.startPiP;
+      controller.startPiP = () => { started.resolve(); return finish.promise; };
+      const request = h.invoke('enterPictureInPicture', { traceEnabled: true });
+      await started.promise;
+      const stale = controller.stateChange;
+      stale(PiPState.STARTED);
+      stale(state);
+      stale(state);
+      controller.startPiP = original;
+      if (rejects) finish.reject(new Error('interrupted'));
+      else finish.resolve();
+      const response = await request;
+      assert.deepEqual(h.calls, []);
+      assert.equal(response.get('backgroundRequested'), false);
+      assert.deepEqual(h.changes(), [true]);
+      // An advisory state on its own must not hide or freeze the live window.
+      h.detach(h.surface);
+      h.attach('350');
+      assert.equal((await h.status()).get('surface'), '350');
+      stale(PiPState.STOPPED);
+      assert.deepEqual(h.changes(), [true, false]);
+      assert.deepEqual(h.calls, []);
+      assert.equal(h.traces.some(args => args.includes(state)), true);
+      await h.invoke('enterPictureInPicture');
+      stale(PiPState.ABOUT_TO_RESTORE);
+      h.controllers[1].stateChange(PiPState.STARTED);
+      assert.deepEqual(h.calls, ['start', 'background']);
+      assert.deepEqual(h.changes(), [true, false, true]);
+    });
+  }
+}
+
+for (const method of ['stopPictureInPicture', 'updatePictureInPicture']) {
+  test(`an immediate ${method} clear cancels only earlier queued starts`, async () => {
+    const h = setup();
+    const first = h.invoke('enterPictureInPicture');
+    const stop = h.invoke(method, null);
+    const next = h.invoke('enterPictureInPicture');
+    await assert.rejects(first);
+    await stop;
+    await next;
+    assert.deepEqual(h.calls, ['start', 'background']);
+    assert.equal(h.controllers.length, 1);
+  });
+
+  test(`a pending start cannot background after ${method} clear`, async () => {
+    const h = setup();
+    await h.invoke('updatePictureInPicture');
+    const original = h.controllers[0];
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    original.startPiP = () => { started.resolve(); return finish.promise; };
+    const first = h.invoke('enterPictureInPicture');
+    await started.promise;
+    const stop = h.invoke(method, null);
+    const next = h.invoke('enterPictureInPicture');
+    original.stateChange(PiPState.ABOUT_TO_STOP);
+    finish.resolve();
+    await first;
+    await stop;
+    await next;
+    assert.deepEqual(h.calls, ['stop', 'start', 'background']);
+    assert.equal(h.controllers.length, 2);
+  });
+}
+
+test('a clear during controller creation disposes the unused controller before the next start', async () => {
+  const creating = Promise.withResolvers();
+  const created = Promise.withResolvers();
+  const h = setup({ creating, created });
+  const first = h.invoke('enterPictureInPicture');
+  await creating.promise;
+  const stop = h.invoke('updatePictureInPicture', null);
+  const next = h.invoke('enterPictureInPicture');
+  created.resolve();
+  await assert.rejects(first);
+  await stop;
+  await next;
+  assert.equal(h.controllers[0].stateChange, undefined);
+  assert.deepEqual(h.calls, ['stop', 'start', 'background']);
+});
+
+test('clearing an in-flight manual start cancels background even without a native stop event', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture');
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  h.controllers[0].startPiP = () => { started.resolve(); return finish.promise; };
+  const first = h.invoke('enterPictureInPicture');
+  await started.promise;
+  const stop = h.invoke('stopPictureInPicture', null);
+  finish.resolve();
+  await first;
+  await stop;
   assert.deepEqual(h.calls, ['stop']);
+});
+
+test('a late manual request joins an automatic start already in progress', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture', { autoEnter: true });
+  const controller = h.controllers[0];
+  controller.stateChange(PiPState.ABOUT_TO_START);
+  const status = await h.invoke('enterPictureInPicture');
+  assert.equal(status.get('requested'), true);
+  assert.equal(status.get('backgroundRequested'), false);
+  controller.stateChange(PiPState.STARTED);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.changes(), [true]);
+});
+
+test('fallback waits for the native auto-start already in progress', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture');
+  const controller = h.controllers[0];
+  const original = controller.startPiP;
+  controller.startPiP = async () => { controller.startPiP = original; throw new Error('rejected'); };
+  h.context.moveAbilityToBackground = async () => {
+    h.calls.push('background');
+    controller.stateChange(PiPState.ABOUT_TO_START);
+  };
+  await h.invoke('enterPictureInPicture');
+  assert.deepEqual(h.calls, ['background']);
+  assert.equal((await h.status()).get('starting'), true);
+  controller.stateChange(PiPState.STARTED);
+  assert.deepEqual(h.changes(), [true]);
+});
+
+test('a restore during fallback backgrounding cancels only the late retry', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture');
+  const controller = h.controllers[0];
+  const background = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  h.context.moveAbilityToBackground = () => { background.resolve(); return finish.promise; };
+  const original = controller.startPiP;
+  controller.startPiP = async () => { controller.startPiP = original; throw new Error('rejected'); };
+  const request = h.invoke('enterPictureInPicture');
+  await background.promise;
+  controller.stateChange(PiPState.ABOUT_TO_START);
+  controller.stateChange(PiPState.ABOUT_TO_RESTORE);
+  finish.resolve();
+  await request;
+  assert.deepEqual(h.calls, []);
+  controller.stateChange(PiPState.STOPPED);
+  assert.deepEqual(h.changes(), [false]);
 });
 
 test('a late stop and stale callbacks cannot reset the replacement controller', async () => {
@@ -109,7 +294,7 @@ test('a late stop and stale callbacks cannot reset the replacement controller', 
   h.attach('300');
   stale(PiPState.STARTED);
   assert.equal(h.events.at(-1).value.get('surface'), '300');
-  stale(PiPState.STOPPED);
+  stale(PiPState.ERROR); // ERROR still requires a best-effort native stop.
   await h.invoke('enterPictureInPicture');
   h.controllers[1].stateChange(PiPState.STARTED);
   stale(PiPState.ERROR);

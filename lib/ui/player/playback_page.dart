@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -72,6 +73,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   MediaQueryData? _media;
   Widget? _pageBeforeMini;
   bool _shown = false;
+  int _pipRestore = 0;
   bool _locked = false;
 
   /// 本页真播过（防一进页就是已播完状态误触发无限流推荐）。
@@ -811,6 +813,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
         hasPrevious: session.hasPrevious,
         hasNext: session.hasNextOrSeason,
         autoEnter: autoEnter,
+        onOhosTrace: _pip.isHarmonyOS && !session.incognito
+            ? debugPrintSynchronously
+            : null,
       );
     }
     _pip.resize(session.aspectRatio);
@@ -881,7 +886,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
       // 进小窗收起无限流浮层，回来再触发，不在小窗里倒计时偷播。
       if (_infiniteOpen) _closeInfinite(unmark: true);
     }
-    if (!shown && _shown) _pageScope.requestFocus();
+    if (!shown && _shown) {
+      _pageScope.requestFocus();
+      if (_pip.isHarmonyOS && !_session.incognito) {
+        final restore = ++_pipRestore;
+        final elapsed = Stopwatch()..start();
+        // 仅标记恢复后的 Flutter 帧结束，不能据此判断视频首帧。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _pip.shown || restore != _pipRestore) return;
+          _pip.traceOhos(
+            '[GuoPiP] ui pagePostFrame restore=$restore ms=${elapsed.elapsedMilliseconds}',
+          );
+        });
+      }
+    }
     _shown = shown;
     if (!shown) _maybeInfinite();
     if (!_television) {
@@ -978,10 +996,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget build(BuildContext context) {
     final live = MediaQuery.of(context);
     final ios = Platform.isIOS;
-    final ohos = Platform.operatingSystem == 'ohos';
-    final shown = ios
-        ? _pip.systemWindowActive
-        : _pip.shown || _pip.leaving && live.size != _media?.size;
+    final ohos = _pip.isHarmonyOS;
+    final layout = pipPageLayout(
+      harmonyOS: ohos,
+      shown: ios ? _pip.systemWindowActive : _pip.shown,
+      leaving: !ios && _pip.leaving,
+      sizeChanged: live.size != _media?.size,
+    );
+    final shown = layout.offstage;
     if (!shown || _media == null) _media = live;
     return Stack(
       fit: StackFit.expand,
@@ -997,7 +1019,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
               child: Builder(
                 builder: (context) {
                   if (!desktopPlatform) {
-                    return _page(context, videoVisible: !shown);
+                    final page = _page(
+                      context,
+                      videoVisible: layout.mountVideo,
+                    );
+                    // 隐藏期间保留 VideoState，暂停动画和状态栏电量轮询。
+                    return ohos
+                        ? TickerMode(enabled: !shown, child: page)
+                        : page;
                   }
                   if (!_pip.window) {
                     _pageBeforeMini = _page(context, videoVisible: !shown);

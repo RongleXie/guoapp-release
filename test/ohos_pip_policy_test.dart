@@ -53,6 +53,7 @@ class _Host {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final player = _Player();
   final diagnostics = <String>[];
+  final traceSettings = <bool>[];
   final updates = <bool>[];
   late final PictureInPicture pip;
   int queries = 0;
@@ -75,6 +76,9 @@ class _Host {
         case 'stopPictureInPicture':
           stops++;
         case 'updatePictureInPicture':
+          if (call.arguments case {'traceEnabled': final bool enabled}) {
+            traceSettings.add(enabled);
+          }
           if (call.arguments case {'playing': final bool playing}) {
             updates.add(playing);
           }
@@ -104,13 +108,14 @@ class _Host {
     expect(pip.available, status['supported']);
   }
 
-  void arm() => pip.update(
+  void arm({void Function(String)? trace}) => pip.update(
     player: player,
     aspectRatio: 1.5,
     playing: true,
     hasPrevious: false,
     hasNext: true,
     autoEnter: true,
+    onOhosTrace: trace,
   );
 
   Future<void> event(String name, [Object? args]) =>
@@ -139,6 +144,31 @@ void main() {
       isTrue,
     );
   });
+
+  testWidgets('OHOS timing probes can be silenced and cannot fail PiP', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    final logs = <String>[];
+    host.arm(trace: logs.add);
+    await host.changed('987654321');
+    expect(logs.any((line) => line.contains('mpv request=')), isTrue);
+    expect(logs.any((line) => line.contains('987654321')), isFalse);
+    logs.clear();
+    host.arm();
+    await host.changed(null);
+    expect(host.traceSettings, [false, true, false]);
+    expect(logs, isEmpty);
+    host.arm(trace: (_) => throw StateError('logger unavailable'));
+    await host.changed('300');
+    expect(host.pip.active, isTrue);
+    await host.changed(null);
+    expect(host.player.platform.props['wid'], '100');
+    expect(host.pip.shown, isFalse);
+    expect(host.diagnostics, isEmpty);
+    host.pip.clear();
+  }, timeout: timeout);
 
   testWidgets(
     'entry protects playback before hiding the page and preserves pause',

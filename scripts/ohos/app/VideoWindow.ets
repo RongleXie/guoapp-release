@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { PiPWindow } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { FlutterEngine, MethodCall, MethodChannel, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
 
 // The single Stage UIAbility owns one surface. The engine can attach first.
@@ -10,8 +11,13 @@ export class VideoWindow implements MethodCallHandler {
   private channel: MethodChannel;
   private context: common.UIAbilityContext;
   private controller?: PiPWindow.PiPController;
+  private windowSequence: number = 0;
+  private exitRevision: number = 0;
+  private stopRevision: number = 0;
+  private traceEnabled: boolean = false;
   private active: boolean = false;
   private starting: boolean = false;
+  private nativeStarting: boolean = false;
   private autoStartEnabled: boolean = false;
   private playing: boolean = true;
   private pending: Promise<void> = Promise.resolve();
@@ -55,16 +61,30 @@ export class VideoWindow implements MethodCallHandler {
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
+    const stopping = call.method === 'stopPictureInPicture' ||
+      (call.method === 'updatePictureInPicture' && !call.args);
+    // Invalidate earlier starts at enqueue time. Native exit advisories only
+    // affect the current controller, not a new start queued after this stop.
+    if (stopping) {
+      this.exitRevision++;
+      this.stopRevision++;
+    }
+    const stopRevision = this.stopRevision;
     this.pending = this.pending.then(async () => {
       try {
-        await this.handle(call, result);
+        if (stopping) {
+          await this.release();
+          result.success(null);
+        } else {
+          await this.handle(call, result, stopRevision);
+        }
       } catch (error) {
         result.error('pip', 'Picture in picture unavailable', (error as Error).message);
       }
     });
   }
 
-  private async handle(call: MethodCall, result: MethodResult): Promise<void> {
+  private async handle(call: MethodCall, result: MethodResult, stopRevision: number): Promise<void> {
     const surface = VideoWindow.surface;
     const supported = VideoWindow.current === this && surface !== undefined && PiPWindow.isPiPEnabled();
     const status = new Map<string, Object>();
@@ -78,11 +98,11 @@ export class VideoWindow implements MethodCallHandler {
       result.success(status);
       return;
     }
-    if (call.method === 'stopPictureInPicture' || (call.method === 'updatePictureInPicture' && !call.args)) {
-      await this.release();
-      result.success(null);
+    if (stopRevision !== this.stopRevision) {
+      result.error('pip', 'PiP request cancelled', null);
       return;
     }
+    this.traceEnabled = call.argument('traceEnabled') === true;
     if (!supported || !surface) {
       result.error('pip', 'PiP surface not available', null);
       return;
@@ -96,56 +116,25 @@ export class VideoWindow implements MethodCallHandler {
         contentWidth: width, contentHeight: height,
         controlGroups: [PiPWindow.VideoPlayControlGroup.VIDEO_PREVIOUS_NEXT]
       });
-      if (surface !== VideoWindow.surface || VideoWindow.current !== this) {
+      if (surface !== VideoWindow.surface || VideoWindow.current !== this || stopRevision !== this.stopRevision) {
         await created.stopPiP().catch(() => {});
         result.error('pip', 'PiP surface detached', null);
         return;
       }
       this.controller = created;
+      this.windowSequence++;
       this.listen(created);
     }
     const controller = this.controller;
     controller.updateContentSize(width, height);
     if (call.method === 'enterPictureInPicture') {
-      // Start PiP immediately so the system window does not wait for the
-      // background transition. Moving the UIAbility out of the foreground is
-      // best effort and happens after the native PiP request.
-      this.starting = true;
-      this.autoStartEnabled = false;
-      try {
-        controller.setAutoStartEnabled(false);
-        controller.updatePiPControlStatus(
-          PiPWindow.PiPControlType.VIDEO_PLAY_PAUSE,
-          this.playing ? PiPWindow.PiPControlStatus.PLAY : PiPWindow.PiPControlStatus.PAUSE,
-        );
-        await controller.startPiP();
-        if (this.owns(controller)) {
-          this.context.moveAbilityToBackground().catch((error: Error) => {
-            console.warn('PiP background transition unavailable', error);
-          });
-        }
-      } catch (error) {
-        if (!this.owns(controller)) throw new Error('PiP controller released');
-        console.warn('PiP immediate start unavailable, retrying after background request', error);
-        try {
-          this.autoStartEnabled = true;
-          controller.setAutoStartEnabled(true);
-          await this.context.moveAbilityToBackground();
-          if (!this.owns(controller)) throw new Error('PiP controller released');
-          controller.setAutoStartEnabled(false);
-          this.autoStartEnabled = false;
-          if (!this.active) await controller.startPiP();
-        } catch (fallbackError) {
-          if (this.owns(controller)) await this.release();
-          throw new Error((fallbackError as Error).message ?? 'PiP fallback start failed');
-        }
-      }
+      const backgroundRequested = await this.start(controller);
       if (!this.owns(controller)) {
         result.error('pip', 'PiP surface detached', null);
         return;
       }
       status.set('requested', true);
-      status.set('backgroundRequested', true);
+      status.set('backgroundRequested', backgroundRequested);
       result.success(status);
     } else if (call.method === 'updatePictureInPicture') {
       this.playing = call.argument('playing') === true;
@@ -161,20 +150,87 @@ export class VideoWindow implements MethodCallHandler {
     }
   }
 
+  private trace(state?: PiPWindow.PiPState): void {
+    if (!this.traceEnabled) return;
+    try {
+      if (state === undefined) {
+        hilog.info(0, 'GuoPiP', '[GuoPiP] native window=%{public}d manual', this.windowSequence);
+      } else {
+        hilog.info(0, 'GuoPiP', '[GuoPiP] native window=%{public}d state=%{public}d', this.windowSequence, state);
+      }
+    } catch (_) {
+      // A diagnostic failure must not interrupt native state delivery.
+    }
+  }
+
+  private async start(controller: PiPWindow.PiPController): Promise<boolean> {
+    if (this.nativeStarting || this.active) return false;
+    // A restore/close may precede resolution of startPiP, while the controller
+    // is still ours. Only cancel this request's background move and retry.
+    const revision = this.exitRevision;
+    this.starting = true;
+    this.autoStartEnabled = false;
+    this.trace();
+    try {
+      controller.setAutoStartEnabled(false);
+      controller.updatePiPControlStatus(
+        PiPWindow.PiPControlType.VIDEO_PLAY_PAUSE,
+        this.playing ? PiPWindow.PiPControlStatus.PLAY : PiPWindow.PiPControlStatus.PAUSE,
+      );
+      await controller.startPiP();
+      if (!this.owns(controller) || revision !== this.exitRevision) return false;
+      this.context.moveAbilityToBackground().catch((error: Error) => {
+        console.warn('PiP background transition unavailable', error);
+      });
+      return true;
+    } catch (error) {
+      if (!this.owns(controller) || revision !== this.exitRevision) return false;
+      console.warn('PiP immediate start unavailable, retrying after background request', error);
+      try {
+        this.autoStartEnabled = true;
+        controller.setAutoStartEnabled(true);
+        try {
+          await this.context.moveAbilityToBackground();
+        } finally {
+          if (this.owns(controller)) {
+            this.autoStartEnabled = false;
+            controller.setAutoStartEnabled(false);
+          }
+        }
+        // Backgrounding may have already triggered ABOUT_TO_START. A second
+        // startPiP during that interval is rejected by the system.
+        if (this.owns(controller) && revision === this.exitRevision && !this.active && !this.nativeStarting) {
+          await controller.startPiP();
+        }
+        return true;
+      } catch (fallbackError) {
+        if (!this.owns(controller) || revision !== this.exitRevision) return true;
+        await this.release();
+        throw new Error((fallbackError as Error).message ?? 'PiP fallback start failed');
+      }
+    }
+  }
+
   private listen(controller: PiPWindow.PiPController): void {
     controller.on('stateChange', (state: PiPWindow.PiPState) => {
       if (!this.owns(controller)) return;
+      this.trace(state);
       if (state === PiPWindow.PiPState.ABOUT_TO_START) {
         // System auto-entry does not call enterPictureInPicture first.
+        this.nativeStarting = true;
         this.starting = true;
         this.channel.invokeMethod('pictureInPicturePending', null);
       } else if (state === PiPWindow.PiPState.STARTED) {
+        this.nativeStarting = false;
         this.starting = false;
         this.changed(true, VideoWindow.surfaceId());
+      } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE || state === PiPWindow.PiPState.ABOUT_TO_STOP) {
+        // Advisory only. Keep the current output live until STOPPED or ERROR.
+        this.exitRevision++;
       } else if (state === PiPWindow.PiPState.STOPPED || state === PiPWindow.PiPState.ERROR) {
         this.starting = false;
         this.changed(false, '');
-        this.release();
+        this.release(state === PiPWindow.PiPState.STOPPED);
       }
     });
     controller.on('controlEvent', (event: PiPWindow.ControlEventParam) => {
@@ -200,17 +256,20 @@ export class VideoWindow implements MethodCallHandler {
       return;
     }
     const data = new Map<string, Object>();
+    data.set('windowSequence', this.windowSequence);
     data.set('active', active);
     data.set('surface', surface);
     this.channel.invokeMethod('pictureInPictureChanged', data);
   }
 
-  private async release(): Promise<void> {
+  private async release(alreadyStopped: boolean = false): Promise<void> {
     // Capture this window's state before stopPiP yields to a new controller.
     const notify = this.active || this.starting;
     this.active = false;
     this.starting = false;
+    this.nativeStarting = false;
     this.autoStartEnabled = false;
+    this.traceEnabled = false;
     const controller = this.controller;
     this.controller = undefined;
     if (!controller) return;
@@ -221,6 +280,7 @@ export class VideoWindow implements MethodCallHandler {
     } catch (_) {
       console.warn('PiP window already closed');
     }
+    if (alreadyStopped) return;
     try {
       await controller.stopPiP();
     } catch (_) {

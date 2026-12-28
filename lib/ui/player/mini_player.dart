@@ -22,6 +22,18 @@ bool playerVisible(AppLifecycleState? state) =>
     state == AppLifecycleState.inactive ||
     PictureInPicture.instance.keepsPlaybackVisible;
 
+/// 鸿蒙小窗由系统 XComponent 绘制。原页面只需停止绘制，不必卸载纹理。
+/// 恢复原输出后，leaving 仅保护播放意图，不再等待窗口尺寸稳定。
+({bool offstage, bool mountVideo}) pipPageLayout({
+  required bool harmonyOS,
+  required bool shown,
+  required bool leaving,
+  required bool sizeChanged,
+}) {
+  final offstage = shown || !harmonyOS && leaving && sizeChanged;
+  return (offstage: offstage, mountVideo: harmonyOS || !offstage);
+}
+
 Widget _video(PlaybackHandle handle) => PlayerVideo(
   key: ValueKey(handle.session.player),
   handle: handle,

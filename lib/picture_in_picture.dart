@@ -64,7 +64,8 @@ class PictureInPicture extends ChangeNotifier {
   static final instance = PictureInPicture._();
   static const _iosChannel = MethodChannel('duanju/ios_pip');
   static const _ohosChannel = MethodChannel('guoapp/ohos/pip');
-  final _surface = OhosVideoSurface();
+  late final _surface = OhosVideoSurface(onTrace: traceOhos);
+  void Function(String)? _ohosTrace;
   NativePlayer? _nativePlayer;
   String? _surfaceId;
   int _surfaceRevision = 0;
@@ -131,6 +132,15 @@ class PictureInPicture extends ChangeNotifier {
 
   bool get isHarmonyOS => _ohos;
   bool get restoreFailed => _restoreFailed;
+
+  // Timing probes must never fail a bind, restore, or framework callback.
+  void traceOhos(String message) {
+    try {
+      _ohosTrace?.call(message);
+    } catch (_) {
+      // The system logger can be unavailable during window transitions.
+    }
+  }
 
   @visibleForTesting
   void handleLifecycleForTesting(AppLifecycleState state) =>
@@ -227,6 +237,7 @@ class PictureInPicture extends ChangeNotifier {
 
   Future<void> _switchSurface(String? id) async {
     final revision = ++_surfaceRevision;
+    final elapsed = Stopwatch()..start();
     _endOhosWatch();
     _surfaceId = id;
     _restoring = id == null;
@@ -246,7 +257,13 @@ class PictureInPicture extends ChangeNotifier {
         await _surface
             .switchTo(_nativePlayer, id)
             .timeout(const Duration(seconds: 5));
-        if (revision == _surfaceRevision) _setActive(id != null);
+        if (revision == _surfaceRevision) {
+          _setActive(id != null);
+          traceOhos(
+            '[GuoPiP] dart revision=$revision '
+            '${id == null ? 'restored' : 'bound'} elapsedMs=${elapsed.elapsedMilliseconds}',
+          );
+        }
         return;
       } catch (error) {
         if (revision != _surfaceRevision) return;
@@ -287,6 +304,10 @@ class PictureInPicture extends ChangeNotifier {
       case 'pictureInPictureChanged':
         final active = arguments is Map && arguments['active'] == true;
         if (_ohos) {
+          final window = arguments is Map ? arguments['windowSequence'] : null;
+          traceOhos(
+            '[GuoPiP] dart window=${window is int ? window : '-'} changed active=$active',
+          );
           ++_statusRevision;
           if (active) {
             await _ohosStarted(arguments['surface']);
@@ -482,8 +503,10 @@ class PictureInPicture extends ChangeNotifier {
     required bool hasPrevious,
     required bool hasNext,
     required bool autoEnter,
+    void Function(String)? onOhosTrace,
   }) {
     if (_ohos) {
+      _ohosTrace = onOhosTrace;
       if (!autoEnter) {
         _autoEnter = false;
         _endAutoEntryProtection();
@@ -505,6 +528,7 @@ class PictureInPicture extends ChangeNotifier {
       'hasPrevious': hasPrevious,
       'hasNext': hasNext,
       'autoEnter': autoEnter,
+      if (_ohos) 'traceEnabled': _ohosTrace != null,
     };
     if (mapEquals(next, _sent)) return;
     // Only a dispatched update can arm automatic entry. A temporary detach
@@ -595,6 +619,7 @@ class PictureInPicture extends ChangeNotifier {
   }
 
   void clear() {
+    _ohosTrace = null;
     if (_ohos &&
         _nativePlayer == null &&
         _sent == null &&
@@ -736,7 +761,7 @@ class PictureInPicture extends ChangeNotifier {
     try {
       final status = await _ohosChannel.invokeMapMethod<String, dynamic>(
         'enterPictureInPicture',
-        _ratio(aspectRatio),
+        {..._ratio(aspectRatio), 'traceEnabled': _ohosTrace != null},
       );
       if (_ohosEntry != entry) return;
       if (status?['active'] == true || status?['requested'] == true) {
