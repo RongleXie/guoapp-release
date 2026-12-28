@@ -7,6 +7,9 @@ import 'package:media_kit/media_kit.dart';
 class _Player extends Fake implements NativePlayer {
   @override
   bool disposed = false;
+  @override
+  final release = <Future<void> Function()>[];
+  final commands = <List<String>>[];
 
   final properties = {'wid': '100', 'vo': 'gpu-next'};
   final writes = <String>[];
@@ -15,6 +18,18 @@ class _Player extends Fake implements NativePlayer {
   Future<void> Function(String write)? beforeWrite;
   String? reject;
   String? ignore;
+
+  @override
+  Future<void> command(
+    List<String> command, {
+    bool waitForInitialization = true,
+  }) async {
+    commands.add(command);
+    if (command.length != 3 || command[0] != 'set' || command[1] != 'vo') {
+      throw StateError('Unexpected command');
+    }
+    await setProperty(command[1], command[2]);
+  }
 
   @override
   Future<String> getProperty(
@@ -89,9 +104,86 @@ void main() {
       [waited, player.properties['wid'], player.properties['vo']],
       [true, '200', 'gpu-next'],
     );
-    expect(reads, ['wid=300', 'vo=gpu-next', 'wid=200', 'vo=gpu-next']);
+    expect(reads, [
+      'wid=300',
+      'vo=gpu-next',
+      'vo=null',
+      'wid=200',
+      'vo=gpu-next',
+    ]);
     await output.switchTo(null, null);
     expect(player.properties, {'wid': '100', 'vo': 'gpu-next'});
+  });
+
+  test('vo uses commands without disclosing the surface ID', () async {
+    await output.switchTo(player, '200');
+    await output.switchTo(null, null);
+    expect(player.commands, [
+      for (var i = 0; i < 2; i++) ...[
+        ['set', 'vo', 'null'],
+        ['set', 'vo', 'gpu-next'],
+      ],
+    ]);
+    expect(player.release, isEmpty);
+  });
+
+  test('restore during disable never writes a closed PiP surface', () async {
+    final gate = Completer<void>();
+    final begun = Completer<void>();
+    player.beforeWrite = (write) async {
+      if (write == 'vo=null' && !begun.isCompleted) {
+        begun.complete();
+        await gate.future;
+      }
+    };
+    final start = output.switchTo(player, '200');
+    await begun.future;
+    final stop = output.switchTo(null, null);
+    gate.complete();
+    await Future.wait([start, stop]);
+    expect(player.writes, ['vo=null', 'wid=100', 'vo=gpu-next']);
+    expect(player.reads.last, 'vo=gpu-next');
+    expect(player.release, isEmpty);
+  });
+
+  test('a silent disable rejection never changes wid', () async {
+    player.ignore = 'vo=null';
+    await expectLater(output.switchTo(player, '200'), throwsStateError);
+    expect(player.writes.where((write) => write.startsWith('wid=')), isEmpty);
+    expect(player.properties, {'wid': '100', 'vo': 'gpu-next'});
+    expect(player.release, isEmpty);
+    player.ignore = null;
+    await output.switchTo(player, '300');
+    await output.switchTo(null, null);
+    expect(player.properties['wid'], '100');
+  });
+
+  test('dispose with a missing command reply frees the next player', () async {
+    final gate = Completer<void>();
+    final begun = Completer<void>();
+    player.beforeWrite = (write) async {
+      if (write == 'vo=null') {
+        begun.complete();
+        await gate.future;
+      }
+    };
+    final pending = output.switchTo(player, '200');
+    await begun.future;
+    expect(player.release, hasLength(1));
+    final failed = expectLater(pending, throwsStateError);
+    final replacement = _Player();
+    final next = output.switchTo(replacement, '300');
+    player.disposed = true;
+    for (final release in player.release) {
+      await release();
+    }
+    await failed;
+    await next.timeout(const Duration(seconds: 2));
+    expect(replacement.properties['wid'], '300');
+    gate.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(player.writes, ['vo=null']);
+    expect(replacement.properties['wid'], '300');
   });
 
   for (final property in ['wid', 'vo']) {
@@ -146,32 +238,29 @@ void main() {
     expect(replacement.properties['wid'], '500');
   });
 
-  test(
-    'one timing summary per switch excludes native property values',
-    () async {
-      final traces = <String>[];
-      output = OhosVideoSurface(onTrace: traces.add);
-      player.properties['wid'] = '949723465892354';
-      await output.switchTo(player, '987654321012345');
-      await output.switchTo(null, null);
-      expect(traces, hasLength(2));
-      expect(traces.first, contains('bind'));
-      expect(traces.last, contains('restore'));
-      for (final line in traces) {
-        expect(
-          line,
-          contains(
-            RegExp(
-              r'disable=\d+ writeWid=\d+ enable=\d+ readWid=\d+ readVo=\d+',
-            ),
+  test('one timing summary per switch excludes native property values', () async {
+    final traces = <String>[];
+    output = OhosVideoSurface(onTrace: traces.add);
+    player.properties['wid'] = '949723465892354';
+    await output.switchTo(player, '987654321012345');
+    await output.switchTo(null, null);
+    expect(traces, hasLength(2));
+    expect(traces.first, contains('bind'));
+    expect(traces.last, contains('restore'));
+    for (final line in traces) {
+      expect(
+        line,
+        contains(
+          RegExp(
+            r'disable=\d+ readDisabled=\d+ writeWid=\d+ enable=\d+ readWid=\d+ readVo=\d+',
           ),
-        );
-        expect(line, isNot(contains('949723465892354')));
-        expect(line, isNot(contains('987654321012345')));
-        expect(line, isNot(contains('gpu-next')));
-      }
-    },
-  );
+        ),
+      );
+      expect(line, isNot(contains('949723465892354')));
+      expect(line, isNot(contains('987654321012345')));
+      expect(line, isNot(contains('gpu-next')));
+    }
+  });
 
   test('diagnostic failures do not block restoration', () async {
     output = OhosVideoSurface(onTrace: (_) => throw StateError('log failed'));

@@ -84,8 +84,8 @@ class OhosVideoSurface {
       _output = output;
     }
     try {
-      await _bind(request, player, surface, _output!);
-      _bound = surface;
+      _bound = null;
+      _bound = await _bind(request, player, surface, _output!);
     } catch (_) {
       await _restore(request);
       rethrow;
@@ -95,10 +95,11 @@ class OhosVideoSurface {
   Future<void> _restore(_SurfaceRequest request) async {
     final player = _player;
     if (player == null) return;
+    final alreadyHome = _bound == _texture;
     _bound = null;
     // Preserve the original texture if a live player rejects restoration.
     // A later STOPPED event can retry without treating the PiP surface as home.
-    if (!player.disposed) {
+    if (!player.disposed && !alreadyHome) {
       await _bind(request, player, _texture!, _output!);
     }
     _player = null;
@@ -106,7 +107,29 @@ class OhosVideoSurface {
     _output = null;
   }
 
-  Future<void> _bind(
+  // The pinned media-kit calls mpv_set_property_string synchronously even
+  // though setProperty returns a Future. For the expensive vo teardown and
+  // rebuild, command waits for MPV_EVENT_COMMAND_REPLY off the UI thread.
+  // A disposed player can no longer deliver replies. Only disposal may free
+  // the queue early, since an ordinary timeout cannot cancel an MPV write.
+  Future<void> _setOutput(NativePlayer player, String value) async {
+    if (player.disposed) throw StateError('Video player disposed');
+    final released = Completer<void>();
+    Future<void> onRelease() async => released.complete();
+    player.release.add(onRelease);
+    try {
+      await Future.any([
+        player.command(['set', 'vo', value], waitForInitialization: false),
+        released.future,
+      ]);
+      if (player.disposed) throw StateError('Video player disposed');
+    } finally {
+      // dispose() iterates release in place after setting disposed.
+      if (!player.disposed) player.release.remove(onRelease);
+    }
+  }
+
+  Future<String> _bind(
     _SurfaceRequest request,
     NativePlayer player,
     String surface,
@@ -114,14 +137,24 @@ class OhosVideoSurface {
   ) async {
     try {
       request.begin('disable');
-      await player.setProperty('vo', 'null');
+      await _setOutput(player, 'null');
+      request.begin('readDisabled');
+      if (await player.getProperty('vo') != 'null') {
+        throw StateError('MPV did not disable video output');
+      }
+      // Closing while vo was draining invalidates the PiP surface. Complete
+      // this same transaction at home instead of opening a closed window.
+      if (request.revision != _revision && _queued?.surface == null) {
+        surface = _texture!;
+      }
       request.begin('writeWid');
+      // Keep the ID out of media-kit's command error messages.
       await player.setProperty('wid', surface);
     } finally {
       request.begin('enable');
-      if (!player.disposed) await player.setProperty('vo', output);
+      if (!player.disposed) await _setOutput(player, output);
     }
-    // NativePlayer.setProperty discards mpv_set_property_string's return code.
+    // Both command and setProperty can return without throwing on rejection.
     request.begin('readWid');
     if (await player.getProperty('wid') != surface) {
       throw StateError('MPV rejected video output');
@@ -130,6 +163,7 @@ class OhosVideoSurface {
     if (await player.getProperty('vo') != output) {
       throw StateError('MPV rejected video output');
     }
+    return surface;
   }
 }
 

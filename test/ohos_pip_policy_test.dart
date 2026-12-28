@@ -9,6 +9,14 @@ import 'package:media_kit/media_kit.dart';
 class _Native extends Fake implements NativePlayer {
   @override
   bool disposed = false;
+  @override
+  final release = <Future<void> Function()>[];
+
+  @override
+  Future<void> command(
+    List<String> command, {
+    bool waitForInitialization = true,
+  }) => setProperty(command[1], command[2]);
 
   final props = {'wid': '100', 'vo': 'gpu-next'};
   int failures = 0;
@@ -503,6 +511,83 @@ void main() {
       expect(host.pip.restoreFailed, isTrue);
       await host.pip.retryRestore();
       expect(host.pip.shown, isFalse);
+    },
+    timeout: timeout,
+  );
+
+  testWidgets('confirmed foreground return restores once before STOPPED', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.changed('200');
+    host.status = {
+      'supported': true,
+      'active': true,
+      'surface': '200',
+      'returning': true,
+    };
+    await host.event('refresh');
+    expect(host.pip.shown, isFalse);
+    expect(host.player.platform.props['wid'], '100');
+    expect(host.updates, [false]);
+    await host.event('refresh');
+    await host.changed(null);
+    expect(host.player.platform.restores, 1);
+    expect(host.stops, 0);
+    await tester.pump(const Duration(milliseconds: 700));
+  }, timeout: timeout);
+
+  testWidgets('cancelled expand rebinds the active window on refresh', (
+    tester,
+  ) async {
+    final host = _Host();
+    await host.init(tester);
+    await host.changed('200');
+    host.status = {
+      'supported': true,
+      'active': true,
+      'surface': '200',
+      'returning': true,
+    };
+    await host.event('refresh');
+    expect(host.player.platform.props['wid'], '100');
+    host.status = {'supported': true, 'active': true, 'surface': '300'};
+    await host.event('refresh');
+    expect(host.pip.active, isTrue);
+    expect(host.player.platform.props['wid'], '300');
+    host.pip.clear();
+  }, timeout: timeout);
+
+  testWidgets(
+    'STOPPED during early restore does not lose auto-entry or retry twice',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.arm();
+      await host.changed('200');
+      host.status = {
+        'supported': true,
+        'active': true,
+        'surface': '200',
+        'returning': true,
+      };
+      host.player.platform.failures = 1;
+      final restore = host.event('refresh');
+      await tester.pump();
+      expect(host.pip.shown, isTrue);
+      await host.changed(null);
+      await tester.pump(const Duration(milliseconds: 150));
+      await restore;
+      expect(host.player.platform.restores, 2);
+      expect(host.pip.shown, isFalse);
+      host.arm();
+      await tester.pump(const Duration(milliseconds: 700));
+      host.pip.handleLifecycleForTesting(AppLifecycleState.hidden);
+      expect(host.pip.keepsPlaybackVisible, isTrue);
+      await host.changed('300');
+      expect(host.player.platform.props['wid'], '300');
+      host.pip.clear();
     },
     timeout: timeout,
   );

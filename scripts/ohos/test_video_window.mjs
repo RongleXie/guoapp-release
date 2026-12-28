@@ -57,6 +57,60 @@ function setup({ failLog = false, creating, created } = {}) {
     changes: () => events.filter(e => e.name === 'pictureInPictureChanged').map(e => e.value.get('active')) };
 }
 
+for (const first of ['foreground', 'restore']) {
+  test('only an actual foreground return plus restore requests early routing, first ' + first, async () => {
+    const h = setup();
+    await h.invoke('updatePictureInPicture', { autoEnter: true });
+    const controller = h.controllers[0];
+    controller.stateChange(PiPState.ABOUT_TO_START);
+    controller.stateChange(PiPState.STARTED);
+    h.pip.background();
+    const foreground = () => h.pip.foreground();
+    const restore = () => controller.stateChange(PiPState.ABOUT_TO_RESTORE);
+    (first === 'foreground' ? foreground : restore)();
+    assert.notEqual((await h.status()).get('returning'), true);
+    const count = h.events.length;
+    (first === 'foreground' ? restore : foreground)();
+    restore();
+    foreground();
+    assert.equal(h.events.length, count + 1);
+    assert.equal(h.events.at(-1).name, 'refresh');
+    assert.equal((await h.status()).get('returning'), true);
+    assert.equal((await h.status()).get('active'), true);
+    assert.deepEqual(h.changes(), [true]);
+    await assert.rejects(h.invoke('enterPictureInPicture'));
+    controller.stateChange(PiPState.ABOUT_TO_STOP);
+    assert.equal((await h.status()).get('returning'), true);
+    controller.stateChange(PiPState.STOPPED);
+    assert.deepEqual(h.changes(), [true, false]);
+    assert.notEqual((await h.status()).get('returning'), true);
+    assert.deepEqual(h.calls, []);
+  });
+}
+
+test('cold foreground, close and cancelled restore keep the live output', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture');
+  const controller = h.controllers[0];
+  controller.stateChange(PiPState.STARTED);
+  controller.stateChange(PiPState.ABOUT_TO_RESTORE);
+  h.pip.foreground();
+  assert.notEqual((await h.status()).get('returning'), true);
+  h.pip.background();
+  h.pip.foreground();
+  controller.stateChange(PiPState.ABOUT_TO_STOP);
+  assert.notEqual((await h.status()).get('returning'), true);
+  controller.stateChange(PiPState.ABOUT_TO_RESTORE);
+  assert.equal((await h.status()).get('returning'), true);
+  const count = h.events.length;
+  h.pip.background();
+  assert.equal(h.events.length, count + 1);
+  assert.equal(h.events.at(-1).name, 'refresh');
+  assert.notEqual((await h.status()).get('returning'), true);
+  assert.equal((await h.status()).get('surface'), '200');
+  assert.deepEqual(h.changes(), [true]);
+});
+
 test('automatic start survives detach until an actual surface is ready', async () => {
   const h = setup();
   await h.invoke('updatePictureInPicture', { autoEnter: true });

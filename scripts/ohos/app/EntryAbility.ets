@@ -112,6 +112,16 @@ export default class EntryAbility extends FlutterAbility {
     this.device.setMethodCallHandler(new DeviceControls(this.context));
   }
 
+  onBackground(): void {
+    this.pip?.background();
+    super.onBackground();
+  }
+
+  onForeground(): void {
+    super.onForeground();
+    this.pip?.foreground();
+  }
+
   cleanUpFlutterEngine(engine: FlutterEngine): void {
     this.pip?.dispose();
     this.media?.dispose();

@@ -176,6 +176,17 @@ class PictureInPicture extends ChangeNotifier {
       _iosPossible = status?['possible'] == true;
       if (_ohos && _nativePlayer != null) {
         if (status?['active'] == true) {
+          // The ability has come back AND the system requested expansion.
+          // Restore during the animation. STOPPED still owns native cleanup.
+          if (status?['returning'] == true) {
+            if (!_restoring &&
+                !_restoreFailed &&
+                (_surfaceId != null || _pending)) {
+              traceOhos('[GuoPiP] dart foreground restore');
+              await _switchSurface(null);
+            }
+            return;
+          }
           await _ohosStarted(status?['surface']);
           return;
         }
@@ -311,12 +322,15 @@ class PictureInPicture extends ChangeNotifier {
           ++_statusRevision;
           if (active) {
             await _ohosStarted(arguments['surface']);
-          } else if (!_restoring && !_restoreFailed && _nativePlayer != null) {
+          } else if (_nativePlayer != null) {
             // STOPPED/ERROR releases the native controller even if it arrives
             // before ABOUT_TO_START or after the protection has expired.
             final wasArmed = _autoEnter;
             _autoEnter = false;
             _sent = null;
+            // Early restore may still be reading back the original output.
+            // Its completion will notify listeners to configure a new host.
+            if (_restoring || _restoreFailed) return null;
             if (shown || _ohosEntry != null) {
               await _switchSurface(null);
             } else if (_autoEntryProtection) {

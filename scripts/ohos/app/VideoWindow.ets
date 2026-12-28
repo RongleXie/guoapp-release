@@ -16,6 +16,9 @@ export class VideoWindow implements MethodCallHandler {
   private stopRevision: number = 0;
   private traceEnabled: boolean = false;
   private active: boolean = false;
+  private inBackground: boolean = false;
+  private returned: boolean = false;
+  private restoreRequested: boolean = false;
   private starting: boolean = false;
   private nativeStarting: boolean = false;
   private autoStartEnabled: boolean = false;
@@ -56,6 +59,27 @@ export class VideoWindow implements MethodCallHandler {
     }
   }
 
+  // Either event may come first. Neither an advisory by itself nor an
+  // ordinary return to the app is sufficient to take the live PiP surface.
+  private returning(): boolean {
+    return this.active && this.returned && this.restoreRequested;
+  }
+
+  background(): void {
+    const cancelled = this.returning();
+    this.inBackground = true;
+    this.returned = false;
+    this.restoreRequested = false;
+    if (cancelled) this.channel.invokeMethod('refresh', null);
+  }
+
+  foreground(): void {
+    if (!this.inBackground) return;
+    this.inBackground = false;
+    this.returned = this.active;
+    if (this.returning()) this.channel.invokeMethod('refresh', null);
+  }
+
   private owns(controller: PiPWindow.PiPController): boolean {
     return VideoWindow.current === this && controller === this.controller;
   }
@@ -93,12 +117,13 @@ export class VideoWindow implements MethodCallHandler {
     if (call.method === 'pictureInPictureStatus') {
       const id = VideoWindow.surfaceId();
       status.set('starting', this.starting);
+      status.set('returning', this.returning());
       status.set('surfaceDetached', id.length === 0);
       if (this.active && id.length > 0) status.set('surface', id);
       result.success(status);
       return;
     }
-    if (stopRevision !== this.stopRevision) {
+    if (stopRevision !== this.stopRevision || (call.method === 'enterPictureInPicture' && this.returning())) {
       result.error('pip', 'PiP request cancelled', null);
       return;
     }
@@ -217,6 +242,8 @@ export class VideoWindow implements MethodCallHandler {
       this.trace(state);
       if (state === PiPWindow.PiPState.ABOUT_TO_START) {
         // System auto-entry does not call enterPictureInPicture first.
+        this.returned = false;
+        this.restoreRequested = false;
         this.nativeStarting = true;
         this.starting = true;
         this.channel.invokeMethod('pictureInPicturePending', null);
@@ -225,8 +252,12 @@ export class VideoWindow implements MethodCallHandler {
         this.starting = false;
         this.changed(true, VideoWindow.surfaceId());
       } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE || state === PiPWindow.PiPState.ABOUT_TO_STOP) {
-        // Advisory only. Keep the current output live until STOPPED or ERROR.
+        // Keep ownership and playback intent until STOPPED or ERROR.
         this.exitRevision++;
+        if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE && this.active && !this.restoreRequested) {
+          this.restoreRequested = true;
+          if (this.returning()) this.channel.invokeMethod('refresh', null);
+        }
       } else if (state === PiPWindow.PiPState.STOPPED || state === PiPWindow.PiPState.ERROR) {
         this.starting = false;
         this.changed(false, '');
@@ -266,6 +297,8 @@ export class VideoWindow implements MethodCallHandler {
     // Capture this window's state before stopPiP yields to a new controller.
     const notify = this.active || this.starting;
     this.active = false;
+    this.returned = false;
+    this.restoreRequested = false;
     this.starting = false;
     this.nativeStarting = false;
     this.autoStartEnabled = false;

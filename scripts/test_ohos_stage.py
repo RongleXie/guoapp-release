@@ -81,6 +81,14 @@ class StageLifecycleTest(unittest.TestCase):
             source.index('this.context.moveAbilityToBackground()'),
         )
 
+    def test_pip_foreground_and_background_reach_the_window_and_flutter(self):
+        source = (build.APP / 'EntryAbility.ets').read_text(encoding='utf-8')
+        for event in ('foreground', 'background'):
+            name = 'on' + event.capitalize()
+            body = source.split(f'{name}(): void {{', 1)[1].split('}', 1)[0]
+            self.assertIn(f'this.pip?.{event}()', body)
+            self.assertIn(f'super.{name}()', body)
+
     def test_pip_background_does_not_pause_harmonyos_session(self):
         player = build.ROOT / 'lib/ui/player'
         source = (player / 'playback_page.dart').read_text(encoding='utf-8')
