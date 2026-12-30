@@ -23,6 +23,7 @@ import '../app_scope.dart';
 import 'audio_player_page.dart';
 import 'landscape_player_page.dart';
 import 'mini_player.dart';
+import 'ohos_pip_restore_marker.dart';
 import 'playback_handle.dart';
 import 'player_page.dart';
 import 'player_surface.dart' show PlaybackLoading;
@@ -1042,6 +1043,25 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ),
         if (!shown) _infiniteOverlay(),
         if (shown) _pipOverlay(ios: ios, ohos: ohos),
+        if (ohosPipDiagnosticsEnabled &&
+            showOhosPipRestoreDiagnostics(
+              harmonyOS: ohos,
+              incognito: _session.incognito,
+              shown: shown,
+              sequence: _pipRestore,
+            ))
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 48,
+            right: 8,
+            child: OhosPipRestoreMarker(
+              sequence: _pipRestore,
+              onTrace: (message) {
+                if (!_session.incognito && !_pip.shown) {
+                  _pip.traceOhos(message);
+                }
+              },
+            ),
+          ),
       ],
     );
   }

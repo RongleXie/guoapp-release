@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 from build_ohos import ARM64, CORE, ROOT, verify_hap
 from ohos_device import BUNDLE, sha256
+from ohos_diagnostics import hap_pip_diagnostics
 
 HAP = 'guoapp-release-unsigned.hap'
 ASSETS = 'resources/rawfile/flutter_assets/'
@@ -38,12 +39,15 @@ def go_dependencies(core, revision):
     return [line.split('\t')[2:] for line in lines if line.startswith('\tdep\t')]
 
 
-def write_inventory(source, candidate, revision):
+def write_inventory(source, candidate, revision, *, allow_pip_diagnostics=False):
     version = yaml.safe_load((source / 'pubspec.yaml').read_text('utf-8'))['version']
     name, code = version.split('+')
     identity = BUNDLE, name, int(code)
     hap = candidate / HAP
     shutil.copyfile(source / 'build/ohos' / HAP, hap)
+    diagnostics = hap_pip_diagnostics(hap)
+    if diagnostics and not allow_pip_diagnostics:
+        raise SystemExit('PiP diagnostic packages require --allow-pip-diagnostics for a preview')
     dependencies = verify_hap(source, hap, identity, mode='release')
     libraries = {}
     with zipfile.ZipFile(hap) as archive:
@@ -66,11 +70,12 @@ def write_inventory(source, candidate, revision):
         'sdk': app['compileSdkVersion'], 'hap': hap.name, 'sha256': sha256(hap),
         'goDependencies': modules, 'arm64Libraries': libraries,
         'pubspecLockSha256': sha256(source / 'scripts/ohos/app/pubspec.lock'),
+        'diagnostics': {'ohosPipRestoreMarker': diagnostics},
     }
     (candidate / 'inventory.json').write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', 'utf-8')
 
 
-def package_candidate(source, output):
+def package_candidate(source, output, *, allow_pip_diagnostics=False):
     source = source.resolve()
     if output.exists() or output.is_symlink():
         raise SystemExit('Choose a new output directory')
@@ -79,7 +84,7 @@ def package_candidate(source, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         candidate = Path(tmp) / 'candidate'
         candidate.mkdir()
-        write_inventory(source, candidate, revision)
+        write_inventory(source, candidate, revision, allow_pip_diagnostics=allow_pip_diagnostics)
         paths = sorted(candidate.iterdir())
         checks = candidate / 'SHA256SUMS'
         checks.write_text(''.join(f'{sha256(p)}  {p.name}\n' for p in paths), 'utf-8', newline='\n')
@@ -92,8 +97,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=ROOT, help='Clean checkout containing build/ohos')
     parser.add_argument('--output', type=Path, required=True, help='New local candidate directory')
+    parser.add_argument('--allow-pip-diagnostics', action='store_true',
+                        help='Allow an instrumented PiP preview, never a formal release')
     args = parser.parse_args()
-    package_candidate(args.source, args.output)
+    package_candidate(args.source, args.output, allow_pip_diagnostics=args.allow_pip_diagnostics)
     print(args.output / 'inventory.json')
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import ohos_release as release
+from ohos_diagnostics import APP_LIBRARY, PIP_MARKER
 
 HEAD = 'f' * 40
 GO_INFO = (f'\tbuild\tvcs.revision={HEAD}\n\tbuild\tvcs.modified=false\n'
@@ -32,6 +33,7 @@ class ReleaseTest(unittest.TestCase):
         with zipfile.ZipFile(self.hap, 'w') as z:
             z.writestr('module.json', json.dumps({'app': {'buildMode': 'release', 'compileSdkVersion': '26'}}))
             z.writestr(release.CORE, b'core')
+            z.writestr(APP_LIBRARY, b'app')
             z.writestr(release.ASSETS + 'NOTICES.Z', gzip.compress(b'notices'))
             z.writestr(release.ASSETS + 'assets/danmaku_emoji/LICENSE', b'emoji')
         cmd = patch.object(release.subprocess, 'check_output')
@@ -50,6 +52,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(info['gitCommit'], HEAD)
         self.assertEqual(info['revisionScope'], release.CORE)
         self.assertFalse(info['signatureVerified'])
+        self.assertEqual(info['diagnostics'], {'ohosPipRestoreMarker': False})
         self.assertEqual(info['pubspecLockSha256'], release.sha256(self.lock))
         self.assertEqual(info['sha256'], release.sha256(self.hap))
         self.assertEqual(info['goDependencies'], [['module', 'v1.0.0', 'h1:example']])
@@ -66,6 +69,28 @@ class ReleaseTest(unittest.TestCase):
             release.package_candidate(self.source, self.output)
         self.verify.assert_not_called()
         self.assertFalse(self.output.exists())
+
+    def test_diagnostic_hap_is_rejected_by_default_before_inventory(self):
+        self.replace_app(PIP_MARKER)
+        with self.assertRaisesRegex(SystemExit, '--allow-pip-diagnostics'):
+            release.package_candidate(self.source, self.output)
+        self.verify.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_explicit_preview_records_binary_diagnostics_and_preserves_seven_assets(self):
+        self.replace_app(PIP_MARKER)
+        release.package_candidate(self.source, self.output, allow_pip_diagnostics=True)
+        report = json.loads((self.output / 'inventory.json').read_text('utf-8'))
+        self.assertEqual(report['diagnostics'], {'ohosPipRestoreMarker': True})
+        self.assertEqual(len(list(self.output.iterdir())), 7)
+
+    def replace_app(self, data):
+        with zipfile.ZipFile(self.hap) as archive:
+            files = {entry.filename: archive.read(entry) for entry in archive.infolist()}
+        files[APP_LIBRARY] = data
+        with zipfile.ZipFile(self.hap, 'w') as archive:
+            for name, value in files.items():
+                archive.writestr(name, value)
 
     def test_nested_source_directory_rejected(self):
         with self.assertRaisesRegex(SystemExit, 'Git worktree root'):

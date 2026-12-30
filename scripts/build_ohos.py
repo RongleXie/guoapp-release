@@ -320,6 +320,8 @@ def main():
     parser.add_argument('--offline', action='store_true', help='Use cached Dart packages')
     parser.add_argument('--release', action='store_true')
     parser.add_argument('--check', action='store_true', help='Analyze and test before packaging')
+    parser.add_argument('--pip-diagnostics', action='store_true',
+                        help='Include temporary PiP repaint diagnostics in a preview package')
     add_stage_option(parser)
     args = parser.parse_args()
     # prepare_bundled_modules already loads BUNDLED_MODULES.
@@ -339,8 +341,10 @@ def build_app(project, args):
         flutter(project, 'analyze', '--no-pub', '--no-fatal-infos', 'lib', 'test', 'file_picker', 'ffmpeg')
         flutter(project, 'test', '--no-pub')
     mode = 'release' if args.release else 'debug'
+    diagnostics = (['--dart-define=GUOAPP_OHOS_PIP_DIAGNOSTICS=true']
+                   if getattr(args, 'pip_diagnostics', False) else [])
     package_hap(project, identity, ROOT / f'build/ohos/guoapp-{mode}-unsigned.hap',
-                *app.flutter_arguments, mode=mode)
+                *app.flutter_arguments, *diagnostics, mode=mode)
 
 
 if __name__ == '__main__':
