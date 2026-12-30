@@ -8,6 +8,7 @@ export class VideoWindow implements MethodCallHandler {
   private static readonly validSurfaceId: RegExp = new RegExp('^[1-9][0-9]*$');
   private static surface?: XComponentController;
   private static current?: VideoWindow;
+  private static nextWindowSequence: number = 0;
   private channel: MethodChannel;
   private context: common.UIAbilityContext;
   private controller?: PiPWindow.PiPController;
@@ -21,6 +22,7 @@ export class VideoWindow implements MethodCallHandler {
   private restoreRequested: boolean = false;
   private starting: boolean = false;
   private nativeStarting: boolean = false;
+  private cancelledStart: boolean = false;
   private autoStartEnabled: boolean = false;
   private playing: boolean = true;
   private pending: Promise<void> = Promise.resolve();
@@ -117,9 +119,11 @@ export class VideoWindow implements MethodCallHandler {
     if (call.method === 'pictureInPictureStatus') {
       const id = VideoWindow.surfaceId();
       status.set('starting', this.starting);
+      status.set('nativeStarting', this.nativeStarting);
+      status.set('windowSequence', this.windowSequence);
       status.set('returning', this.returning());
       status.set('surfaceDetached', id.length === 0);
-      if (this.active && id.length > 0) status.set('surface', id);
+      if ((this.active || this.nativeStarting) && id.length > 0) status.set('surface', id);
       result.success(status);
       return;
     }
@@ -147,7 +151,7 @@ export class VideoWindow implements MethodCallHandler {
         return;
       }
       this.controller = created;
-      this.windowSequence++;
+      this.windowSequence = ++VideoWindow.nextWindowSequence;
       this.listen(created);
     }
     const controller = this.controller;
@@ -190,6 +194,7 @@ export class VideoWindow implements MethodCallHandler {
 
   private async start(controller: PiPWindow.PiPController): Promise<boolean> {
     if (this.nativeStarting || this.active) return false;
+    if (this.cancelledStart) throw new Error('PiP start is closing');
     // A restore/close may precede resolution of startPiP, while the controller
     // is still ours. Only cancel this request's background move and retry.
     const revision = this.exitRevision;
@@ -245,15 +250,33 @@ export class VideoWindow implements MethodCallHandler {
         this.returned = false;
         this.restoreRequested = false;
         this.nativeStarting = true;
+        this.cancelledStart = false;
         this.starting = true;
-        this.channel.invokeMethod('pictureInPicturePending', null);
+        const pending = new Map<string, Object>();
+        pending.set('windowSequence', this.windowSequence);
+        const surface = VideoWindow.surfaceId();
+        if (surface.length > 0) pending.set('surface', surface);
+        this.channel.invokeMethod('pictureInPicturePending', pending);
       } else if (state === PiPWindow.PiPState.STARTED) {
+        if (this.cancelledStart) {
+          this.release();
+          return;
+        }
         this.nativeStarting = false;
         this.starting = false;
         this.changed(true, VideoWindow.surfaceId());
       } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE || state === PiPWindow.PiPState.ABOUT_TO_STOP) {
         // Keep ownership and playback intent until STOPPED or ERROR.
         this.exitRevision++;
+        if (!this.active && this.nativeStarting) {
+          this.cancelledStart = true;
+          this.nativeStarting = false;
+          this.starting = false;
+          const pending = new Map<string, Object>();
+          pending.set('windowSequence', this.windowSequence);
+          pending.set('cancelled', true);
+          this.channel.invokeMethod('pictureInPicturePending', pending);
+        }
         if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE && this.active && !this.restoreRequested) {
           this.restoreRequested = true;
           if (this.returning()) this.channel.invokeMethod('refresh', null);
@@ -301,6 +324,7 @@ export class VideoWindow implements MethodCallHandler {
     this.restoreRequested = false;
     this.starting = false;
     this.nativeStarting = false;
+    this.cancelledStart = false;
     this.autoStartEnabled = false;
     this.traceEnabled = false;
     const controller = this.controller;

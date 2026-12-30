@@ -53,8 +53,81 @@ function setup({ failLog = false, creating, created } = {}) {
   };
   const surface = attach('200');
   return { pip, invoke, events, calls, traces, context, controllers, surface, attach, detach: VideoWindow.detach,
+    replace: () => new VideoWindow(context, { getDartExecutor: () => ({ getBinaryMessenger() {} }) }),
     status: () => invoke('pictureInPictureStatus'),
     changes: () => events.filter(e => e.name === 'pictureInPictureChanged').map(e => e.value.get('active')) };
+}
+
+test('window sequences survive replacement of the ability host', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture');
+  const old = h.controllers[0].stateChange;
+  old(PiPState.ABOUT_TO_START);
+  old(PiPState.STOPPED);
+  const next = h.replace();
+  await new Promise((resolve, reject) => next.onMethodCall(
+    { method: 'updatePictureInPicture', args: {}, argument: () => undefined },
+    { success: resolve, error: reject },
+  ));
+  old(PiPState.ABOUT_TO_START);
+  h.controllers[1].stateChange(PiPState.ABOUT_TO_START);
+  const pending = h.events.at(-1);
+  assert.equal(pending.name, 'pictureInPicturePending');
+  assert.equal(pending.value.get('windowSequence'), 2);
+});
+
+test('only an accepted current start exposes a prebind Surface', async () => {
+  const h = setup();
+  await h.invoke('updatePictureInPicture');
+  const controller = h.controllers[0];
+  const requested = await h.invoke('enterPictureInPicture');
+  assert.equal(requested.get('requested'), true);
+  const before = await h.status();
+  assert.equal(before.get('starting'), true);
+  assert.equal(before.get('nativeStarting'), false);
+  assert.equal(before.has('surface'), false);
+  controller.stateChange(PiPState.ABOUT_TO_START);
+  const pending = h.events.at(-1);
+  assert.equal(pending.name, 'pictureInPicturePending');
+  assert.equal(pending.value.get('surface'), '200');
+  assert.equal(pending.value.get('windowSequence'), 1);
+  const accepted = await h.status();
+  assert.equal(accepted.get('nativeStarting'), true);
+  assert.equal(accepted.get('active'), false);
+  assert.equal(accepted.get('surface'), '200');
+  assert.equal(accepted.get('windowSequence'), 1);
+  h.detach(h.surface);
+  assert.equal((await h.status()).has('surface'), false);
+  h.attach('300');
+  assert.equal((await h.status()).get('surface'), '300');
+  controller.stateChange(PiPState.STARTED);
+  assert.equal((await h.status()).get('active'), true);
+  assert.equal((await h.status()).get('nativeStarting'), false);
+});
+
+for (const advisory of [PiPState.ABOUT_TO_STOP, PiPState.ABOUT_TO_RESTORE]) {
+  test('a pre-start exit cancels preparation and rejects a late STARTED, state ' + advisory, async () => {
+    const h = setup();
+    await h.invoke('updatePictureInPicture', { autoEnter: true });
+    const controller = h.controllers[0];
+    const stale = controller.stateChange;
+    stale(PiPState.ABOUT_TO_START);
+    stale(advisory);
+    const cancelled = h.events.at(-1);
+    assert.equal(cancelled.name, 'pictureInPicturePending');
+    assert.equal(cancelled.value.get('cancelled'), true);
+    assert.equal(cancelled.value.get('windowSequence'), 1);
+    assert.equal((await h.status()).get('nativeStarting'), false);
+    stale(PiPState.STARTED);
+    assert.equal((await h.status()).get('active'), false);
+    assert.deepEqual(h.changes(), []);
+    assert.deepEqual(h.calls, ['stop']);
+    await h.invoke('enterPictureInPicture');
+    stale(PiPState.ABOUT_TO_START);
+    h.controllers[1].stateChange(PiPState.ABOUT_TO_START);
+    const current = h.events.at(-1);
+    assert.equal(current.value.get('windowSequence'), 2);
+  });
 }
 
 for (const first of ['foreground', 'restore']) {

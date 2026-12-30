@@ -68,6 +68,12 @@ class PictureInPicture extends ChangeNotifier {
   void Function(String)? _ohosTrace;
   NativePlayer? _nativePlayer;
   String? _surfaceId;
+  NativePlayer? _surfacePlayer;
+  Future<void>? _surfaceFuture;
+  bool _surfaceReady = false;
+  bool _nativeStarted = false;
+  int _windowSequence = 0;
+  int _closedWindowSequence = 0;
   int _surfaceRevision = 0;
   int _statusRevision = 0;
   bool _restoring = false;
@@ -175,6 +181,10 @@ class PictureInPicture extends ChangeNotifier {
       _supported = status?['supported'] == true;
       _iosPossible = status?['possible'] == true;
       if (_ohos && _nativePlayer != null) {
+        if ((status?['active'] == true || status?['nativeStarting'] == true) &&
+            !_acceptOhosWindow(status?['windowSequence'])) {
+          return;
+        }
         if (status?['active'] == true) {
           // The ability has come back AND the system requested expansion.
           // Restore during the animation. STOPPED still owns native cleanup.
@@ -192,7 +202,11 @@ class PictureInPicture extends ChangeNotifier {
         }
         if (status?['starting'] == true) {
           // Manual start sets starting before startPiP has been accepted.
-          if (_ohosEntry == null) _setPending();
+          if (status?['nativeStarting'] == true) {
+            await _ohosPending(status);
+          } else if (_ohosEntry == null) {
+            _setPending();
+          }
           return;
         }
         // Older hosts omit starting. Do not infer a rejected request from
@@ -202,7 +216,8 @@ class PictureInPicture extends ChangeNotifier {
             !_restoring &&
             _ohosEntry == null &&
             status?['starting'] == false;
-        if (status?['active'] == false && (_surfaceId != null || stopped)) {
+        if (status?['active'] == false &&
+            ((_nativeStarted && _surfaceId != null) || stopped)) {
           _sent = null;
           await _switchSurface(null);
           return;
@@ -221,22 +236,71 @@ class PictureInPicture extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _acceptOhosWindow(Object? sequence, {bool terminal = false}) {
+    // Old hosts have no sequence. Native ownership and revision guards still
+    // protect that protocol; new hosts can additionally reject late windows.
+    if (sequence is! int || sequence <= 0) return true;
+    if (sequence < _windowSequence || sequence <= _closedWindowSequence) {
+      return false;
+    }
+    if (sequence > _windowSequence) {
+      _windowSequence = sequence;
+      _active = false;
+      _nativeStarted = false;
+      _surfaceReady = false;
+      _surfaceFuture = null;
+      ++_surfaceRevision;
+    }
+    if (terminal) _closedWindowSequence = sequence;
+    return true;
+  }
+
+  Future<void> _ohosPending(Object? arguments) async {
+    final values = arguments is Map ? arguments : null;
+    final cancelled = values?['cancelled'] == true;
+    final window = values?['windowSequence'];
+    if (!_acceptOhosWindow(window, terminal: cancelled)) {
+      return;
+    }
+    traceOhos(
+      '[GuoPiP] dart window=${window is int ? window : '-'} pending cancelled=$cancelled',
+    );
+    if (cancelled) {
+      _nativeStarted = false;
+      _autoEnter = false;
+      _sent = null;
+      await _switchSurface(null);
+      return;
+    }
+    // STARTED may beat a repeated pending callback across a platform refresh.
+    if (_nativeStarted) return;
+    _setPending();
+    final surface = values?['surface'];
+    if (surface is String && (int.tryParse(surface) ?? 0) > 0) {
+      await _switchSurface(surface);
+    }
+  }
+
   Future<void> _ohosStarted(Object? surface) async {
     if (_nativePlayer == null) return;
+    _nativeStarted = true;
     if (surface is! String || (int.tryParse(surface) ?? 0) <= 0) {
       // The XComponent may be temporarily detached during STARTED.
       _setPending();
       return;
     }
-    if (surface != _surfaceId || _ohosPendingTimer != null) {
+    if (surface != _surfaceId || !_surfaceReady) {
       await _switchSurface(surface);
     } else {
-      notifyListeners();
+      _setActive(true);
     }
   }
 
   void _stopOhosWindow() {
     _sent = null;
+    _autoEnter = false;
+    _nativeStarted = false;
+    _closedWindowSequence = _windowSequence;
     unawaited(
       _ohosChannel
           .invokeMethod<void>('stopPictureInPicture')
@@ -246,11 +310,38 @@ class PictureInPicture extends ChangeNotifier {
     );
   }
 
-  Future<void> _switchSurface(String? id) async {
+  Future<void> _switchSurface(String? id) {
+    final player = _nativePlayer;
+    if (id != null &&
+        id == _surfaceId &&
+        identical(player, _surfacePlayer) &&
+        _surfaceFuture != null) {
+      return _surfaceFuture!;
+    }
+    final completion = Completer<void>();
+    _surfacePlayer = player;
+    _surfaceFuture = completion.future;
+    unawaited(
+      _applySurface(player, id).then(
+        (_) => completion.complete(),
+        onError: (Object error, StackTrace stack) =>
+            completion.completeError(error, stack),
+      ),
+    );
+    return completion.future;
+  }
+
+  Future<void> _applySurface(NativePlayer? player, String? id) async {
     final revision = ++_surfaceRevision;
     final elapsed = Stopwatch()..start();
-    _endOhosWatch();
+    // A prepared output is not a system STARTED confirmation. Keep the
+    // bounded startup watch until both signals have arrived.
+    if (id == null) {
+      _nativeStarted = false;
+      _endOhosWatch();
+    }
     _surfaceId = id;
+    _surfaceReady = false;
     _restoring = id == null;
     _restoreFailed = false;
     if (id != null && !_active && !_pending) {
@@ -265,11 +356,14 @@ class PictureInPicture extends ChangeNotifier {
       }
       if (revision != _surfaceRevision) return;
       try {
-        await _surface
-            .switchTo(_nativePlayer, id)
-            .timeout(const Duration(seconds: 5));
+        await _surface.switchTo(player, id).timeout(const Duration(seconds: 5));
         if (revision == _surfaceRevision) {
-          _setActive(id != null);
+          _surfaceReady = id != null;
+          if (id == null || _nativeStarted) {
+            _setActive(id != null);
+          } else {
+            notifyListeners();
+          }
           traceOhos(
             '[GuoPiP] dart revision=$revision '
             '${id == null ? 'restored' : 'bound'} elapsedMs=${elapsed.elapsedMilliseconds}',
@@ -316,6 +410,7 @@ class PictureInPicture extends ChangeNotifier {
         final active = arguments is Map && arguments['active'] == true;
         if (_ohos) {
           final window = arguments is Map ? arguments['windowSequence'] : null;
+          if (!_acceptOhosWindow(window, terminal: !active)) return null;
           traceOhos(
             '[GuoPiP] dart window=${window is int ? window : '-'} changed active=$active',
           );
@@ -323,6 +418,7 @@ class PictureInPicture extends ChangeNotifier {
           if (active) {
             await _ohosStarted(arguments['surface']);
           } else if (_nativePlayer != null) {
+            _nativeStarted = false;
             // STOPPED/ERROR releases the native controller even if it arrives
             // before ABOUT_TO_START or after the protection has expired.
             final wasArmed = _autoEnter;
@@ -344,7 +440,9 @@ class PictureInPicture extends ChangeNotifier {
         }
       case 'pictureInPicturePending':
         if (_ohos && _nativePlayer == null) return null;
-        if (_ios || _ohos) {
+        if (_ohos) {
+          await _ohosPending(arguments);
+        } else if (_ios) {
           _setPending();
         } else {
           _pending = true;
@@ -655,6 +753,11 @@ class PictureInPicture extends ChangeNotifier {
       _restoring = false;
       _restoreFailed = false;
       _nativePlayer = null;
+      _surfacePlayer = null;
+      _surfaceFuture = null;
+      _surfaceReady = false;
+      _nativeStarted = false;
+      _closedWindowSequence = _windowSequence;
       _autoEnter = false;
       _sent = null;
       _surfaceId = null;
@@ -789,7 +892,12 @@ class PictureInPicture extends ChangeNotifier {
       onDiagnostic?.call('OHOS PiP enter: $error');
     }
     _sent = null;
-    _setActive(false);
+    if (_surfaceId != null) {
+      _stopOhosWindow();
+      await _switchSurface(null);
+    } else {
+      _setActive(false);
+    }
   }
 
   Future<void> _enterMac(double ratio, MiniWindowFrame? frame) async {

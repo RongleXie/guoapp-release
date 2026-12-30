@@ -21,6 +21,7 @@ class _Native extends Fake implements NativePlayer {
   final props = {'wid': '100', 'vo': 'gpu-next'};
   int failures = 0;
   int restores = 0;
+  final writes = <String>[];
   Completer<void>? binding;
 
   @override
@@ -35,6 +36,7 @@ class _Native extends Fake implements NativePlayer {
     String value, {
     bool waitForInitialization = true,
   }) async {
+    writes.add('$property=$value');
     if (property == 'wid') {
       if (value == '100') {
         restores++;
@@ -133,12 +135,288 @@ class _Host {
         (reply) => codec.decodeEnvelope(reply!),
       );
 
-  Future<void> changed(String? id) =>
-      event('pictureInPictureChanged', {'active': id != null, 'surface': id});
+  Future<void> changed(String? id, {int? sequence}) => event(
+    'pictureInPictureChanged',
+    {'active': id != null, 'surface': id, 'windowSequence': ?sequence},
+  );
+
+  Future<void> pending(String? id, {int sequence = 1}) => event(
+    'pictureInPicturePending',
+    {'surface': id, 'windowSequence': sequence},
+  );
 }
 
 void main() {
   const timeout = Timeout(Duration(seconds: 90));
+
+  for (final startedFirst in [false, true]) {
+    testWidgets(
+      'accepted entry prebinds once and waits for both completions, started first $startedFirst',
+      (tester) async {
+        final host = _Host();
+        await host.init(tester);
+        final native = host.player.platform;
+        native.binding = Completer<void>();
+        final pending = host.pending('200');
+        await tester.pump();
+        expect(native.props['vo'], 'null');
+        expect(host.pip.active, isFalse);
+        expect(host.pip.keepsPlaybackVisible, isTrue);
+        Future<void>? started;
+        if (startedFirst) {
+          started = host.changed('200', sequence: 1);
+          await tester.pump();
+          expect(host.pip.active, isFalse);
+        }
+        native.binding!.complete();
+        await pending;
+        if (!startedFirst) {
+          expect(host.pip.active, isFalse);
+          host.status = {
+            'supported': true,
+            'active': false,
+            'starting': true,
+            'nativeStarting': true,
+            'windowSequence': 1,
+            'surfaceDetached': true,
+          };
+          await tester.pump(const Duration(seconds: 2));
+          expect(native.props['wid'], '200');
+          expect(host.pip.active, isFalse);
+          started = host.changed('200', sequence: 1);
+        }
+        await started;
+        expect(host.pip.active, isTrue);
+        expect(native.writes.where((item) => item == 'wid=200').length, 1);
+        expect(host.updates, [false]);
+        host.pip.clear();
+      },
+      timeout: timeout,
+    );
+  }
+
+  for (final clears in [false, true]) {
+    testWidgets(
+      'prebind completion cannot survive ${clears ? 'clear' : 'STOPPED'}',
+      (tester) async {
+        final host = _Host();
+        await host.init(tester);
+        final native = host.player.platform;
+        native.binding = Completer<void>();
+        final pending = host.pending('200');
+        await tester.pump();
+        Future<void>? stopped;
+        if (clears) {
+          host.pip.clear();
+        } else {
+          stopped = host.changed(null, sequence: 1);
+        }
+        native.binding!.complete();
+        await pending;
+        await stopped;
+        await tester.pump();
+        expect(host.pip.active, isFalse);
+        expect(host.pip.shown, isFalse);
+        expect(native.props, {'wid': '100', 'vo': 'gpu-next'});
+        await host.changed('200', sequence: 1);
+        expect(host.pip.shown, isFalse);
+      },
+      timeout: timeout,
+    );
+  }
+
+  testWidgets(
+    'old pending and terminal events cannot replace a newer accepted window',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      await host.pending('200');
+      await host.changed(null, sequence: 1);
+      await host.pending('300', sequence: 2);
+      await host.pending('200', sequence: 1);
+      await host.changed(null, sequence: 1);
+      await host.changed('200', sequence: 1);
+      expect(host.player.platform.props['wid'], '300');
+      expect(host.pip.shown, isTrue);
+      expect(host.pip.active, isFalse);
+      await host.changed('300', sequence: 2);
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'prebound entry times out without STARTED and allows another window',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.status = {
+        'supported': true,
+        'active': false,
+        'starting': true,
+        'nativeStarting': true,
+        'surface': '200',
+        'windowSequence': 1,
+      };
+      await host.pending('200');
+      expect(host.player.platform.props['wid'], '200');
+      await tester.pump(const Duration(seconds: 17));
+      expect(host.stops, 1);
+      expect(host.pip.shown, isFalse);
+      expect(host.player.platform.props['wid'], '100');
+      await host.pending('300', sequence: 2);
+      await host.changed('300', sequence: 2);
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'ordinary starting and invalid pending Surface wait for STARTED',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.status = {
+        'supported': true,
+        'active': false,
+        'starting': true,
+        'nativeStarting': false,
+        'surface': '200',
+        'windowSequence': 1,
+      };
+      await host.event('refresh');
+      await host.pending('0');
+      expect(host.player.platform.writes, isEmpty);
+      await host.changed('200', sequence: 1);
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'a missing starting field during preparation is not a terminal status',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      await host.pending('200');
+      host.status = {
+        'supported': false,
+        'active': false,
+        'surfaceDetached': true,
+      };
+      await host.event('refresh');
+      expect(host.player.platform.props['wid'], '200');
+      expect(host.pip.shown, isTrue);
+      expect(host.pip.active, isFalse);
+      await host.changed('200', sequence: 1);
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'a cancelled pre-start advisory invalidates the prepared window',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      final logs = <String>[];
+      host.arm(trace: logs.add);
+      await host.pending('987654321');
+      expect(logs.first, '[GuoPiP] dart window=1 pending cancelled=false');
+      expect(logs.any((line) => line.contains(' bind ok ')), isTrue);
+      expect(logs.any((line) => line.contains('987654321')), isFalse);
+      logs.clear();
+      await host.event('pictureInPicturePending', {
+        'cancelled': true,
+        'windowSequence': 1,
+      });
+      expect(logs.first, '[GuoPiP] dart window=1 pending cancelled=true');
+      expect(logs.any((line) => line.contains(' restore ok ')), isTrue);
+      logs.clear();
+      await host.changed('200', sequence: 1);
+      expect(logs, isEmpty);
+      expect(host.pip.shown, isFalse);
+      expect(host.player.platform.props['wid'], '100');
+      await host.pending('300', sequence: 2);
+      await host.changed('300', sequence: 2);
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'replacing the player while preparing cannot activate its old binding',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      final old = host.player.platform;
+      old.binding = Completer<void>();
+      final pending = host.pending('200');
+      await tester.pump();
+      final replacement = _Player();
+      host.pip.update(
+        player: replacement,
+        aspectRatio: 1.5,
+        playing: false,
+        hasPrevious: false,
+        hasNext: true,
+        autoEnter: false,
+      );
+      final started = host.changed('200', sequence: 1);
+      old.binding!.complete();
+      await pending;
+      await started;
+      expect(old.props, {'wid': '100', 'vo': 'gpu-next'});
+      expect(replacement.platform.props, {'wid': '200', 'vo': 'gpu-next'});
+      expect(host.pip.active, isTrue);
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'a rejected manual request restores preparation and rejects late STARTED',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      host.request = Completer<Object?>();
+      final entry = host.pip.enter(1.5);
+      await host.pending('200');
+      host.request!.completeError(PlatformException(code: 'pip'));
+      await entry;
+      await tester.pump();
+      await host.changed('200', sequence: 1);
+      expect(host.stops, 1);
+      expect(host.pip.shown, isFalse);
+      expect(host.player.platform.props['wid'], '100');
+    },
+    timeout: timeout,
+  );
+
+  testWidgets(
+    'STARTED with a new Surface supersedes the prepared destination',
+    (tester) async {
+      final host = _Host();
+      await host.init(tester);
+      final native = host.player.platform;
+      native.binding = Completer<void>();
+      final pending = host.pending('200');
+      await tester.pump();
+      final started = host.changed('300', sequence: 1);
+      native.binding!.complete();
+      await pending;
+      await started;
+      expect(host.pip.active, isTrue);
+      expect(native.props, {'wid': '300', 'vo': 'gpu-next'});
+      host.pip.clear();
+    },
+    timeout: timeout,
+  );
 
   test('HarmonyOS system PiP does not render a second Flutter video layer', () {
     final pip = PictureInPicture.instance;
