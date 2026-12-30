@@ -2,6 +2,24 @@
 # Run on a fresh GitHub-hosted Linux x64 runner, from the repository root.
 set -euo pipefail
 
+pip_build_args=()
+case "${OHOS_PIP_DIAGNOSTICS:-false}" in
+  false) ;;
+  true)
+    if [[ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ||
+          "${GITHUB_REF:-}" != refs/heads/public/ohos-pip-lifecycle ||
+          "${GITHUB_REPOSITORY:-}" != RongleXie/guoapp-release ]]; then
+      echo 'PiP diagnostics require a manual public HarmonyOS preview build' >&2
+      exit 1
+    fi
+    pip_build_args+=(--pip-diagnostics)
+    ;;
+  *)
+    echo 'OHOS_PIP_DIAGNOSTICS must be true or false' >&2
+    exit 1
+    ;;
+esac
+
 work=$(mktemp -d "${RUNNER_TEMP:?}/guoapp-ci.XXXXXXXX")
 export PUB_CACHE="$work/pub-cache"
 export FLUTTER_ROOT="$work/flutter"
@@ -85,7 +103,7 @@ download https://github.com/mpv-ohos/libmpv-ohos-build/releases/download/2026071
   "$mpv/libmpv_aarch64.zip" ac8b176dc4c86f4772d62ff530762ec187c3c46383bf2d476870d17dad806e5b
 echo '::endgroup::'
 
-python3 -B scripts/build_ohos.py --release --offline
+python3 -B scripts/build_ohos.py --release --offline "${pip_build_args[@]}"
 cd build/ohos
 sha256sum guoapp-release-unsigned.hap | tee SHA256SUMS
 cd ../..

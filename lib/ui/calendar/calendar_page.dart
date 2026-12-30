@@ -1472,12 +1472,12 @@ class _CalendarPageState extends State<CalendarPage> {
   @override
   Widget build(BuildContext context) {
     final form = AppScope.formFactorOf(context);
-    // 版式认 tvLayout；overscan 边距只真 TV，PC 用 TV 页边距。
+    // 版式认 tvLayout；overscan 边距只真 TV，PC 用 16（315）。
     final television = AppScope.tvLayoutOf(context);
     final inset = form == FormFactor.television
         ? televisionInset
         : television
-        ? V3.pageInset(FormFactor.television)
+        ? pcContentInset
         : V3.pageInset(form);
     final paged = _swipes(form);
     // 刷新/失败时胶囊与旧列表保留，只在顶部显示刷新指示；
@@ -1915,36 +1915,39 @@ class _ChipRowState extends State<_ChipRow> {
     _keys.removeWhere((index, _) => index >= widget.labels.length);
     return SizedBox(
       height: widget.television ? V3.chipRowHeightTv : V3.chipRowHeight,
-      child: SingleChildScrollView(
+      child: HorizontalWheelScroll(
         controller: _scroll,
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(horizontal: widget.inset),
-        child: Row(
-          children: [
-            for (final (index, label) in widget.labels.indexed)
-              Padding(
-                padding: EdgeInsets.only(
-                  right: index == widget.labels.length - 1 ? 0 : 8,
-                ),
-                child: KeyedSubtree(
-                  key: _keys.putIfAbsent(index, GlobalKey.new),
-                  child: FocusRing(
-                    radius: 999,
-                    child: Focus(
-                      canRequestFocus: false,
-                      skipTraversal: true,
-                      child: ChoiceChip(
-                        label: Text(label),
-                        selected: index == widget.selected,
-                        autofocus: index == widget.autofocusIndex,
-                        focusNode: widget.focusNodes?[index],
-                        onSelected: (_) => widget.onTap(index),
+        child: SingleChildScrollView(
+          controller: _scroll,
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.symmetric(horizontal: widget.inset),
+          child: Row(
+            children: [
+              for (final (index, label) in widget.labels.indexed)
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: index == widget.labels.length - 1 ? 0 : 8,
+                  ),
+                  child: KeyedSubtree(
+                    key: _keys.putIfAbsent(index, GlobalKey.new),
+                    child: FocusRing(
+                      radius: 999,
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        child: ChoiceChip(
+                          label: Text(label),
+                          selected: index == widget.selected,
+                          autofocus: index == widget.autofocusIndex,
+                          focusNode: widget.focusNodes?[index],
+                          onSelected: (_) => widget.onTap(index),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

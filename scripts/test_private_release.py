@@ -14,6 +14,7 @@ from unittest.mock import patch
 import zipfile
 
 import private_release as release
+from ohos_diagnostics import APP_LIBRARY, PIP_MARKER
 import yaml
 
 SHA = 'a' * 40
@@ -196,6 +197,8 @@ class PrivateReleaseTest(unittest.TestCase):
             release.app_metadata(INFO, app)
         for name in release.LICENSES | {release.HAP}:
             (ohos / name).write_bytes(name.encode())
+        with zipfile.ZipFile(ohos / release.HAP, 'w') as archive:
+            archive.writestr('libs/arm64-v8a/libapp.so', b'app')
         report = dict(gitCommit=SHA, sha256=release.digest(ohos / release.HAP),
                       identity=[release.BUNDLE, '2.5.67', 261], mode='release', hap=release.HAP,
                       signatureVerified=False, goVcsModified=False)
@@ -267,6 +270,70 @@ class PrivateReleaseTest(unittest.TestCase):
                            ('identity', [release.BUNDLE, '2.5.66', 260]), ('sha256', 'f' * 64)]:
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 release.verify_inventory({**report, key: value}, INFO, report['sha256'])
+
+    def test_diagnostic_packages_and_mismatched_reports_cannot_be_assembled(self):
+        app, ohos = self.fixture()
+        path = ohos / 'inventory.json'
+        report = json.loads(path.read_bytes())
+        for binary, field in ((PIP_MARKER, None),
+                              (PIP_MARKER, {'ohosPipRestoreMarker': False}),
+                              (PIP_MARKER, {'ohosPipRestoreMarker': True}),
+                              (b'app', {'ohosPipRestoreMarker': True}),
+                              (b'app', {'ohosPipRestoreMarker': 0})):
+            with self.subTest(binary=binary, field=field):
+                with zipfile.ZipFile(ohos / release.HAP, 'w') as archive:
+                    archive.writestr(APP_LIBRARY, binary)
+                changed = dict(report, sha256=release.digest(ohos / release.HAP))
+                if field is not None:
+                    changed['diagnostics'] = field
+                path.write_text(json.dumps(changed), encoding='utf-8')
+                (ohos / 'SHA256SUMS').write_bytes(release.checksum_bytes(
+                    {p.name: release.digest(p) for p in ohos.iterdir() if p.name != 'SHA256SUMS'}))
+                with self.assertRaisesRegex(SystemExit, 'diagnostic'):
+                    release.assemble(INFO, app, ohos, self.root / 'blocked')
+                self.assertFalse((self.root / 'blocked').exists())
+
+    def test_publish_rechecks_actual_binary_despite_a_false_diagnostic_report(self):
+        app, ohos = self.fixture()
+        output = self.root / 'all'
+        release.assemble(INFO, app, ohos, output)
+        hap = output / f'guoapp-{VERSION}-ohos-arm64-unsigned.hap'
+        with zipfile.ZipFile(hap, 'w') as archive:
+            archive.writestr(APP_LIBRARY, PIP_MARKER)
+        report_path = output / 'ohos-inventory.json'
+        report = json.loads(report_path.read_bytes())
+        report.update(sha256=release.digest(hap), diagnostics={'ohosPipRestoreMarker': False})
+        report_path.write_text(json.dumps(report), encoding='utf-8')
+        (output / 'SHA256SUMS').write_bytes(release.checksum_bytes(
+            {p.name: release.digest(p) for p in output.iterdir() if p.name != 'SHA256SUMS'}))
+        with (patch.object(release, 'private_source'),
+              patch.object(release, 'existing', return_value=None),
+              patch.object(release, 'tag_target', return_value=None),
+              patch.object(release, 'api') as api,
+              self.assertRaisesRegex(SystemExit, 'diagnostic')):
+            release.publish(INFO, output)
+        api.assert_not_called()
+
+    def test_public_ohos_diagnostics_are_opt_in_and_keep_the_default_artifact_name(self):
+        if not (release.ROOT / '.github/workflows/private-release.yml').exists():
+            self.skipTest('Public workflow is checked in the public checkout')
+        data = yaml.load((release.ROOT / '.github/workflows/ohos.yml').read_text('utf-8'),
+                         Loader=yaml.BaseLoader)
+        option = data['on']['workflow_dispatch']['inputs']['pip_diagnostics']
+        self.assertEqual(option['type'], 'boolean')
+        self.assertEqual(option['default'], 'false')
+        job = data['jobs']['build']
+        self.assertIn('inputs.pip_diagnostics == true', job['env']['OHOS_PIP_DIAGNOSTICS'])
+        preview = next(step for step in job['steps'] if step.get('id') == 'preview')
+        for guard in ('workflow_dispatch', 'refs/heads/public/ohos-pip-lifecycle',
+                      'RongleXie/guoapp-release', "suffix=''", "suffix='-pip-diagnostics'"):
+            self.assertIn(guard, preview['run'])
+        candidate = next(step for step in job['steps'] if step.get('name') == 'Verify all seven unsigned preview assets')
+        self.assertIn('--allow-pip-diagnostics', candidate['run'])
+        self.assertIn('OHOS_PIP_DIAGNOSTICS', candidate['run'])
+        upload = next(step for step in job['steps'] if step.get('uses', '').startswith('actions/upload-artifact@'))
+        self.assertEqual(upload['with']['name'],
+                         'guoapp-ohos-arm64-${{ github.sha }}${{ steps.preview.outputs.artifact_suffix }}')
 
     def archived_fixture(self):
         digests = {name: hashlib.sha256(name.encode()).hexdigest()

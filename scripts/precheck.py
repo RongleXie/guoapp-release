@@ -12,7 +12,8 @@ flaky 名单精确匹配、testWidgets 缺 90 秒超时封顶（默认挂 10 分
 拖死 CI 步）、日历信号量无截止 acquire 回归、touchscreen 上报
 口径回归、workflow YAML 可解析。查不了的（analyze/测试真跑）
 明确打印「未运行」，不冒充通过；CI 的 analyze job 与 checks
-分片是最终门禁（与 checks 并行，release needs 两者）。
+分片是最终门禁。带发布作业的工作流还会检查 release needs，
+验证型工作流则检查 prepare 到各阻塞作业的依赖。
 """
 from __future__ import annotations
 
@@ -165,14 +166,39 @@ def check_workflow() -> None:
     except Exception as e:  # noqa: BLE001
         fail(f"build.yml YAML 解析失败：{e}")
         return
-    needs = doc["jobs"]["release"]["needs"]
-    for job in ("checks", "checks-go", "analyze"):
-        if job not in needs:
-            fail(f"release needs 缺 {job}，门禁被绕过")
-    matrix = doc["jobs"]["checks"].get("strategy", {})
+    jobs = doc.get("jobs") or {}
+
+    def needs_set(value: object) -> set[str]:
+        if isinstance(value, str):
+            return {value}
+        if isinstance(value, list):
+            return {item for item in value if isinstance(item, str)}
+        return set()
+
+    required = ("checks", "checks-go", "analyze")
+    for job in required:
+        definition = jobs.get(job)
+        if not isinstance(definition, dict):
+            fail(f"build.yml 缺少阻塞作业 {job}")
+            continue
+        if "prepare" not in needs_set(definition.get("needs")):
+            fail(f"{job} needs 缺 prepare，门禁被绕过")
+
+    release = jobs.get("release")
+    if isinstance(release, dict):
+        release_needs = needs_set(release.get("needs"))
+        for job in required:
+            if job not in release_needs:
+                fail(f"release needs 缺 {job}，门禁被绕过")
+        gate = f"release needs={sorted(release_needs)}"
+    else:
+        gate = "验证型工作流（无 release 作业）"
+
+    checks = jobs.get("checks")
+    matrix = checks.get("strategy", {}) if isinstance(checks, dict) else {}
     if matrix.get("fail-fast") is not False:
         warn("checks matrix fail-fast 未关，一分片红会取消其余分片")
-    ok(f"build.yml 可解析，release needs={needs}")
+    ok(f"build.yml 可解析，{gate}")
 
 
 def check_diff_whitespace() -> None:
@@ -194,8 +220,8 @@ def run_analyze() -> None:
     if not dart and not flutter:
         warn(
             "本地无 Dart/Flutter 工具链：dart analyze 与 flutter test "
-            "未运行（不是通过）。推后靠 CI analyze job（与 checks "
-            "并行、release needs）+ checks 四分片门禁；推前请逐项"
+            "未运行（不是通过）。推后靠 CI analyze job 与 checks "
+            "分片门禁；推前请逐项"
             "人工核对改动文件的语法/类型/导入。"
         )
         return

@@ -31,9 +31,8 @@ class PlayerVideo extends StatelessWidget {
   final Player player;
   final VideoFit fit;
 
-  /// 小窗/PiP 显示时原播放页仍在栈里保状态，但不能再挂第二个视频面
-  /// （同一播放器两个 Surface/Texture，画面里多一层、还抢表面）：
-  /// 不可见时只留黑底，唯一视频面在小窗里。
+  /// Flutter 小窗占用视频面时，原页面卸载视频，只留黑底。
+  /// 鸿蒙系统小窗接管 MPV 输出，原页面由 Offstage 隐藏并保留纹理组件。
   final bool visible;
 
   @override

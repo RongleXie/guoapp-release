@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -22,6 +23,7 @@ import '../app_scope.dart';
 import 'audio_player_page.dart';
 import 'landscape_player_page.dart';
 import 'mini_player.dart';
+import 'ohos_pip_restore_marker.dart';
 import 'playback_handle.dart';
 import 'player_page.dart';
 import 'player_surface.dart' show PlaybackLoading;
@@ -72,6 +74,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   MediaQueryData? _media;
   Widget? _pageBeforeMini;
   bool _shown = false;
+  int _pipRestore = 0;
   bool _locked = false;
 
   /// 本页真播过（防一进页就是已播完状态误触发无限流推荐）。
@@ -811,6 +814,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
         hasPrevious: session.hasPrevious,
         hasNext: session.hasNextOrSeason,
         autoEnter: autoEnter,
+        onOhosTrace: _pip.isHarmonyOS && !session.incognito
+            ? debugPrintSynchronously
+            : null,
       );
     }
     _pip.resize(session.aspectRatio);
@@ -881,14 +887,26 @@ class _PlaybackPageState extends State<PlaybackPage> {
       // 进小窗收起无限流浮层，回来再触发，不在小窗里倒计时偷播。
       if (_infiniteOpen) _closeInfinite(unmark: true);
     }
-    if (!shown && _shown) _pageScope.requestFocus();
+    if (!shown && _shown) {
+      _pageScope.requestFocus();
+      if (_pip.isHarmonyOS && !_session.incognito) {
+        final restore = ++_pipRestore;
+        final elapsed = Stopwatch()..start();
+        // 仅标记恢复后的 Flutter 帧结束，不能据此判断视频首帧。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _pip.shown || restore != _pipRestore) return;
+          _pip.traceOhos(
+            '[GuoPiP] ui pagePostFrame restore=$restore ms=${elapsed.elapsedMilliseconds}',
+          );
+        });
+      }
+    }
     _shown = shown;
     if (!shown) _maybeInfinite();
     if (!_television) {
-      final foreground = _pip.isHarmonyOS && (shown || _pip.leaving)
-          ? true
-          : playerVisible(WidgetsBinding.instance.lifecycleState);
-      _session.setForeground(foreground);
+      _session.setForeground(
+        playerVisible(WidgetsBinding.instance.lifecycleState),
+      );
     }
     _sync();
     setState(() {});
@@ -979,10 +997,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Widget build(BuildContext context) {
     final live = MediaQuery.of(context);
     final ios = Platform.isIOS;
-    final ohos = Platform.operatingSystem == 'ohos';
-    final shown = ios
-        ? _pip.systemWindowActive
-        : _pip.shown || _pip.leaving && live.size != _media?.size;
+    final ohos = _pip.isHarmonyOS;
+    final layout = pipPageLayout(
+      harmonyOS: ohos,
+      shown: ios ? _pip.systemWindowActive : _pip.shown,
+      leaving: !ios && _pip.leaving,
+      sizeChanged: live.size != _media?.size,
+    );
+    final shown = layout.offstage;
     if (!shown || _media == null) _media = live;
     return Stack(
       fit: StackFit.expand,
@@ -998,7 +1020,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
               child: Builder(
                 builder: (context) {
                   if (!desktopPlatform) {
-                    return _page(context, videoVisible: !shown);
+                    final page = _page(
+                      context,
+                      videoVisible: layout.mountVideo,
+                    );
+                    // 隐藏期间保留 VideoState，暂停动画和状态栏电量轮询。
+                    return ohos
+                        ? TickerMode(enabled: !shown, child: page)
+                        : page;
                   }
                   if (!_pip.window) {
                     _pageBeforeMini = _page(context, videoVisible: !shown);
@@ -1014,11 +1043,44 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ),
         if (!shown) _infiniteOverlay(),
         if (shown) _pipOverlay(ios: ios, ohos: ohos),
+        if (ohosPipDiagnosticsEnabled &&
+            showOhosPipRestoreDiagnostics(
+              harmonyOS: ohos,
+              incognito: _session.incognito,
+              shown: shown,
+              sequence: _pipRestore,
+            ))
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 48,
+            right: 8,
+            child: OhosPipRestoreMarker(
+              sequence: _pipRestore,
+              onTrace: (message) {
+                if (!_session.incognito && !_pip.shown) {
+                  _pip.traceOhos(message);
+                }
+              },
+            ),
+          ),
       ],
     );
   }
 
   Widget _pipOverlay({required bool ios, required bool ohos}) {
+    if (ohos && _pip.restoreFailed) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(tr('播放失败')),
+              FilledButton(onPressed: _pip.retryRestore, child: Text(tr('重试'))),
+              TextButton(onPressed: _close, child: Text(tr('返回'))),
+            ],
+          ),
+        ),
+      );
+    }
     if (ios) {
       return Scaffold(
         body: Center(

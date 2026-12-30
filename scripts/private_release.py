@@ -16,6 +16,7 @@ import yaml
 
 from altstore_source import ICON_PATH, read_info
 from app_build import app
+from ohos_diagnostics import declared_pip_diagnostics, verify_release_diagnostics
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = 'RongleXie/guoapp-release'
@@ -211,6 +212,8 @@ def verify_sums(directory, digests):
 
 
 def verify_inventory(report, info, hap_digest):
+    if declared_pip_diagnostics(report) is True:
+        fail('HarmonyOS PiP diagnostic packages cannot be formally released')
     if (report.get('gitCommit') != info['sha'] or report.get('sha256') != hap_digest
             or report.get('identity') != [BUNDLE, info['version'].split('+')[0],
                                         int(info['version'].split('+')[1])]
@@ -272,7 +275,9 @@ def assemble(info, app, ohos, output):
     verify_sums(app, {k: v for k, v in app_digests.items() if k != 'build-metadata.json'})
     ohos_digests = checked_files(ohos, LICENSES | {HAP, 'inventory.json', 'SHA256SUMS'})
     verify_sums(ohos, ohos_digests)
-    verify_inventory(json.loads((ohos / 'inventory.json').read_bytes()), info, ohos_digests[HAP])
+    report = json.loads((ohos / 'inventory.json').read_bytes())
+    verify_inventory(report, info, ohos_digests[HAP])
+    verify_release_diagnostics(report, ohos / HAP)
     if output.exists() or output.is_symlink():
         fail('Choose a new unified output directory')
     output.mkdir(parents=True)
@@ -379,6 +384,7 @@ def publish(info, directory):
     verify_ipa(info, directory)
     report = json.loads((directory / 'ohos-inventory.json').read_bytes())
     verify_inventory(report, info, digests[f'guoapp-{info["version"]}-ohos-arm64-unsigned.hap'])
+    verify_release_diagnostics(report, directory / f'guoapp-{info["version"]}-ohos-arm64-unsigned.hap')
     meta = report.get('clientBuild', {})
     if (meta.get('sha') != info['sha'] or meta.get('version') != info['version']
             or meta.get('upstream') != info['upstream']
