@@ -3,6 +3,12 @@ name: Build verified HarmonyOS package
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      pip_diagnostics:
+        description: Enable the temporary PiP restore marker on the dedicated preview branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -18,15 +24,32 @@ env:
 jobs:
   build:
     if: >-
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+      ((github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public/ohos-pip-lifecycle')) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
       github.repository == 'RongleXie/guoapp-release' &&
-      github.event.repository.visibility == 'public' &&
-      github.ref == 'refs/heads/main'
+      github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      OHOS_PIP_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.pip_diagnostics == true && 'true' || 'false' }}
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
     steps:
+      - name: Validate diagnostic preview scope
+        id: preview
+        run: |
+          suffix=''
+          if [[ "$OHOS_PIP_DIAGNOSTICS" == true ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                  "$GITHUB_REF" != refs/heads/public/ohos-pip-lifecycle ||
+                  "$GITHUB_REPOSITORY" != RongleXie/guoapp-release ]]; then
+              echo 'PiP diagnostics require the dedicated manual HarmonyOS preview.' >&2
+              exit 1
+            fi
+            suffix='-pip-diagnostics'
+          fi
+          printf 'artifact_suffix=%s\n' "$suffix" >> "$GITHUB_OUTPUT"
       - name: Free space for the HarmonyOS SDK on the hosted VM
         if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         run: |
@@ -53,10 +76,26 @@ jobs:
           source scripts/ci_ohos.sh
           printf '%s\n' "$work/venv/bin" >> "$GITHUB_PATH"
       - name: Verify all seven unsigned preview assets
-        run: python3 -B scripts/ohos_release.py --output "$RUNNER_TEMP/guoapp-release-candidate"
+        run: |
+          candidate_args=()
+          if [[ "$OHOS_PIP_DIAGNOSTICS" == true ]]; then
+            candidate_args+=(--allow-pip-diagnostics)
+          fi
+          python3 -B scripts/ohos_release.py --output "$RUNNER_TEMP/guoapp-release-candidate" "${candidate_args[@]}"
+          python3 - "$RUNNER_TEMP/guoapp-release-candidate/inventory.json" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          report = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+          actual = report.get('diagnostics', {}).get('ohosPipRestoreMarker')
+          expected = os.environ['OHOS_PIP_DIAGNOSTICS'] == 'true'
+          if actual is not expected:
+              raise SystemExit('Compiled PiP instrumentation differs from the requested preview mode')
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: guoapp-ohos-arm64-${{ github.sha }}
+          name: guoapp-ohos-arm64-${{ github.sha }}${{ steps.preview.outputs.artifact_suffix }}
           path: ${{ runner.temp }}/guoapp-release-candidate/*
           if-no-files-found: error
           compression-level: 0
