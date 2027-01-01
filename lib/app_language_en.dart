@@ -1245,6 +1245,7 @@ const englishTexts = <String, String>{
       'Keep audio playing when returning to the main screen, with a mini control bar at the bottom',
   '播放中返回主界面时继续播放': 'Keep playing when returning to the main screen',
   '播放失败': 'Playback failed',
+  '无法打开播放器，请重试': 'Could not open the player. Please try again',
   '正在加载 · {0}': 'Loading · {0}',
   '已暂停 · {0}': 'Paused · {0}',
   '停止播放': 'Stop playback',

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
+import '../../crash_reporter.dart';
 import '../../drama_details.dart';
 import '../../follow_notifications.dart';
 import '../../local_profiles.dart';
@@ -15,6 +16,7 @@ import '../../review_models.dart';
 import '../../reserve/reservation_book.dart';
 import '../app_scope.dart';
 import '../search/search_page.dart';
+import '../settings/diagnostics_actions.dart';
 import '../theme/app_skin.dart';
 import '../downloads/download_picker_page.dart';
 import '../player/chip_reveal.dart';
@@ -212,6 +214,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   final _televisionDetail = GlobalKey<TelevisionDetailState>();
   bool _entered = false;
   bool _preopenScheduled = false;
+  bool _preopenFailed = false;
   bool _playWhenReady = false;
   Object? _exceedsKey;
   bool _exceedsCached = false;
@@ -275,7 +278,10 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(DetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.drama.id != widget.drama.id) _scheduleProbe();
+    if (oldWidget.drama.id != widget.drama.id) {
+      _preopenFailed = false;
+      _scheduleProbe();
+    }
   }
 
   /// 切剧先清上一部剧的预探结果防串剧；命中缓存直接用，
@@ -568,6 +574,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
   void _preopen() {
     final details = _details!;
     if (_handle != null ||
+        _preopenFailed ||
         _watching ||
         !mounted ||
         !_ready ||
@@ -594,11 +601,31 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       return;
     }
     final index = _initialIndex;
-    _handle = _open(
-      index,
-      position: _startAt(index, resume: widget.initialEpisode == null),
-      autoplay: false,
-    );
+    try {
+      _handle = _open(
+        index,
+        position: _startAt(index, resume: widget.initialEpisode == null),
+        autoplay: false,
+      );
+    } catch (error, stack) {
+      CrashReporter.record(error, stack, source: 'detail-preopen');
+      _preopenFailed = true;
+      _showPlaybackError();
+    }
+  }
+
+  void _showPlaybackError() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _watching || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          diagnosticsSnackBar(context, widget.store, tr('无法打开播放器，请重试')),
+        );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   /// VIP 集直接播，不再弹窗确认：同剧首次播 VIP 集时给一条
@@ -628,7 +655,13 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     if (_watching || _opening) return false;
     _opening = true;
     try {
-      return await _playGated(index, resume: resume);
+      final watched = await _playGated(index, resume: resume);
+      if (watched) _preopenFailed = false;
+      return watched;
+    } catch (error, stack) {
+      CrashReporter.record(error, stack, source: 'detail-playback');
+      if (mounted) _showPlaybackError();
+      return false;
     } finally {
       _opening = false;
     }
@@ -654,34 +687,46 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       episodeNumber: episode.number,
     );
     final PlaybackHandle handle;
-    if (docked != null) {
-      _handle?.dispose();
-      _handle = null;
-      handle = docked;
-      handle.session.syncSeasons(details.seasons);
-      if (index != handle.session.index || !resume) {
+    PlaybackHandle? pendingHandle;
+    try {
+      if (docked != null) {
+        handle = docked;
+        pendingHandle = handle;
+        _handle?.dispose();
+        _handle = null;
+        handle.session.syncSeasons(details.seasons);
+        if (index != handle.session.index || !resume) {
+          handle.session.start(index, position: position);
+        } else if (handle.session.error != null) {
+          unawaited(handle.session.retry());
+        } else if (handle.session.paused) {
+          handle.session.setPlaying(true);
+        }
+      } else {
+        background?.stop();
+        handle = _takePreopen() ?? _open(index, position: position);
+        pendingHandle = handle;
+        handle.session.syncSeasons(details.seasons);
         handle.session.start(index, position: position);
-      } else if (handle.session.error != null) {
-        unawaited(handle.session.retry());
-      } else if (handle.session.paused) {
-        handle.session.setPlaying(true);
       }
-    } else {
-      background?.stop();
-      handle = _takePreopen() ?? _open(index, position: position);
-      handle.session.syncSeasons(details.seasons);
-      handle.session.start(index, position: position);
+      _watching = true;
+      _watched = handle;
+      final route = MaterialPageRoute<void>(
+        builder: (_) => PlaybackPage(store: widget.store, handle: handle),
+      );
+      final closed = Navigator.of(context, rootNavigator: true).push(route);
+      pendingHandle = null;
+      if (_curtain && !_direct) _liftCurtainAfter(route.animation!);
+      await closed;
+    } finally {
+      _watching = false;
+      _watched = null;
+      try {
+        pendingHandle?.dispose();
+      } catch (error, stack) {
+        CrashReporter.record(error, stack, source: 'detail-playback-cleanup');
+      }
     }
-    _watching = true;
-    _watched = handle;
-    final route = MaterialPageRoute<void>(
-      builder: (_) => PlaybackPage(store: widget.store, handle: handle),
-    );
-    final closed = Navigator.of(context, rootNavigator: true).push(route);
-    if (_curtain && !_direct) _liftCurtainAfter(route.animation!);
-    await closed;
-    _watching = false;
-    _watched = null;
     if (!mounted || _curtain || ModalRoute.of(context)?.isCurrent != true) {
       return true;
     }

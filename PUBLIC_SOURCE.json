@@ -3,8 +3,8 @@
   "commit": "1fc347c92ffd7510d71817cbe7024f19d20e7d40",
   "version": "2.6.23+317",
   "private": {
-    "branch": "feat/ohos-poc",
-    "commit": "5c6335808654bc70539363bca785a6b347c5cb51",
+    "branch": "fix/ohos-playback-init",
+    "commit": "9b1509445b59a598de4d2b7bd14a68effb7e06de",
     "patch": null,
     "repository": "RongleXie/guoapp"
   }

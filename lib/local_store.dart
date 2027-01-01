@@ -1167,7 +1167,13 @@ class LocalStore extends ChangeNotifier {
   }
 
   bool get playerWide => preferences.getBool('playerWide') ?? false;
-  double get playerVolume => preferences.getDouble('playerVolume') ?? 100;
+  double get playerVolume {
+    final value = preferences.get('playerVolume');
+    return value is num && value.isFinite
+        ? clampVolume(value.toDouble(), boost: true)
+        : 100.0;
+  }
+
   ({double left, double top, double extent})? get miniWindow {
     final values = preferences
         .getString('miniWindow')
