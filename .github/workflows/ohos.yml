@@ -25,7 +25,9 @@ jobs:
   build:
     if: >-
       ((github.event_name == 'workflow_dispatch' &&
-        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/public/ohos-pip-lifecycle')) ||
+        (github.ref == 'refs/heads/main' ||
+         github.ref == 'refs/heads/public/ohos-pip-lifecycle' ||
+         github.ref == 'refs/heads/public/ohos-priority-features')) ||
        (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
       github.repository == 'RongleXie/guoapp-release' &&
       github.event.repository.visibility == 'public'

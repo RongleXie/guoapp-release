@@ -19,6 +19,7 @@ UPSTREAM = 'jiaguoliang2022/guoapp'
 ASSETS = {HAP, 'inventory.json', 'SHA256SUMS', 'LICENSE', 'GO-LICENSE',
           'Flutter-NOTICES.txt', 'Emoji-LICENSE.txt'}
 VERSION = r'[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*'
+PRIORITY_REF = 'refs/heads/public/ohos-priority-features'
 
 
 def version_code(version):
@@ -53,11 +54,14 @@ def upstream_version(commit):
 
 def snapshot(env):
     commit = env['GITHUB_SHA']
-    if (env.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'push')
-            or env.get('GITHUB_REF') != 'refs/heads/main'
+    event = env.get('GITHUB_EVENT_NAME')
+    ref = env.get('GITHUB_REF')
+    allowed_source = (event == 'workflow_dispatch' and ref in ('refs/heads/main', PRIORITY_REF)
+                      or event == 'push' and ref == 'refs/heads/main')
+    if (not allowed_source
             or env.get('GITHUB_REPOSITORY') != REPO or env.get('GH_REPO') != REPO
             or not re.fullmatch('[a-f0-9]{40}', commit) or git('rev-parse', 'HEAD') != commit):
-        raise SystemExit('Expected a manual run on main at the workflow commit')
+        raise SystemExit('Expected an approved event and branch at the workflow commit')
     repo = api('')
     if (repo.get('full_name') != REPO or repo.get('private') is not False
             or repo.get('visibility') != 'public'):
@@ -69,6 +73,17 @@ def snapshot(env):
             or not re.fullmatch('[a-f0-9]{40}', manifest['commit'])
             or upstream_version(manifest['commit']) != version):
         raise SystemExit('Snapshot and upstream versions do not agree')
+    if ref == PRIORITY_REF:
+        source = manifest.get('private')
+        if (not isinstance(source, dict)
+                or source.get('repository') != 'RongleXie/guoapp'
+                or source.get('branch') != 'integrate/ohos-priority-features'
+                or not isinstance(source.get('commit'), str)
+                or not re.fullmatch('[a-f0-9]{40}', source['commit'])
+                or source.get('patch') is not None):
+            raise SystemExit('Priority preview requires a pinned private integration source')
+        if env.get('OHOS_PIP_DIAGNOSTICS', '') not in ('', 'false'):
+            raise SystemExit('Priority preview does not enable PiP diagnostics')
     return commit, version, manifest['commit']
 
 
