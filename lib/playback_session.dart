@@ -149,7 +149,9 @@ class PlaybackSession extends ChangeNotifier {
     double position = 0,
     bool autoplay = true,
     this.preview = false,
+    DateTime Function()? startupNow,
   }) : _engaged = autoplay,
+       _startupNow = startupNow ?? DateTime.now,
        _index = index,
        _epoch = store.profileEpoch {
     // 入口下标先钳进集数范围：恢复/历史给的下标可能超过
@@ -234,7 +236,8 @@ class PlaybackSession extends ChangeNotifier {
     if (size != null) _videoSize = size;
     _audioDetected = audioOnly(player.state.tracks);
     _buffering(player.state.buffering);
-    final stream = player.stream;
+    final boundPlayer = player;
+    final stream = boundPlayer.stream;
     final queue = _queuePlayer;
     final standby = _standby;
     _subscriptions.addAll([
@@ -249,6 +252,14 @@ class PlaybackSession extends ChangeNotifier {
         _completed(completed);
       }),
       stream.position.listen((position) {
+        final startup = _swapStartup;
+        if (startup != null &&
+            _current(startup.generation) &&
+            identical(startup.player, boundPlayer) &&
+            identical(startup.plan, _plan) &&
+            position > startup.position) {
+          _swapStartup = null;
+        }
         if (!_closed && _openedIndex == _index && position > Duration.zero) {
           if (!_isUnexpectedPositionDrop(position)) {
             _resumePosition = position.inMilliseconds / 1000;
@@ -468,6 +479,15 @@ class PlaybackSession extends ChangeNotifier {
   PlaybackFailureMode get _failureMode =>
       preview ? PlaybackFailureMode.off : store.playbackPreferences.failureMode;
   final _health = PlaybackHealth();
+  final DateTime Function() _startupNow;
+  ({
+    int generation,
+    Player player,
+    PlaybackPlan plan,
+    Duration position,
+    DateTime deadline,
+  })?
+  _swapStartup;
 
   /// 持续缓冲 10 秒看门狗：健康检查每秒喂数，触发后走
   /// 现有自动换线（已试记录防循环），见 _checkHealth。
@@ -857,6 +877,7 @@ class PlaybackSession extends ChangeNotifier {
     } else {
       _healthTimer?.cancel();
       _healthTimer = null;
+      _swapStartup = null;
       _health.reset();
       // 不监测期间（加载/暂停/后台/报错）缓冲不累计，
       // 恢复监测后从零计 10 秒，不拿旧账立刻换线。
@@ -868,6 +889,23 @@ class PlaybackSession extends ChangeNotifier {
     if (!_shouldMonitorHealth) {
       _syncHealthTimer();
       return;
+    }
+    final startup = _swapStartup;
+    if (startup != null) {
+      final state = player.state;
+      if (!_current(startup.generation) ||
+          !identical(startup.player, player) ||
+          !identical(startup.plan, _plan) ||
+          local ||
+          state.position > startup.position) {
+        _swapStartup = null;
+      } else if (!state.playing &&
+          !state.buffering &&
+          !_startupNow().isBefore(startup.deadline)) {
+        _swapStartup = null;
+        unawaited(_recover('preopen_startup_stalled'));
+        return;
+      }
     }
     // 持续缓冲 10 秒提前换线（305）：不等 20 秒位置停滞。
     // 本地/直连/已关自动换线（含预览）不触发，仍走原有
@@ -2112,6 +2150,7 @@ class PlaybackSession extends ChangeNotifier {
     final current = _plan;
     if (_closed ||
         !_acceptErrors ||
+        !_playIntent ||
         !_foreground ||
         current == null ||
         _error != null) {
@@ -2494,6 +2533,7 @@ class PlaybackSession extends ChangeNotifier {
     bool applyIntro = true,
   }) async {
     if (!_usable || index < 0 || index >= detail.episodes.length) return;
+    _swapStartup = null;
     _queueRetryAt = DateTime(2000);
     _standbyRetryAt = DateTime(2000);
     endBoost();
@@ -2799,10 +2839,35 @@ class PlaybackSession extends ChangeNotifier {
       await stopping;
       await _selectAudio(next, true);
       await _applySubtitles(next, plan);
-      if (_current(ticket) && _foreground && _playIntent) await next.play();
+      if (_current(ticket) && _foreground && _playIntent) {
+        _watchPreopenedStartup(
+          ticket,
+          position: Duration(seconds: introSeconds),
+        );
+        await next.play();
+      }
     } catch (_) {
       if (_current(ticket)) _queueRecovery('open_exception');
     }
+  }
+
+  void _watchPreopenedStartup(int ticket, {required Duration position}) {
+    final plan = _plan;
+    if (!_current(ticket) ||
+        !_shouldMonitorHealth ||
+        plan == null ||
+        plan.local ||
+        directPlayback ||
+        player.state.position > position) {
+      return;
+    }
+    _swapStartup = (
+      generation: ticket,
+      player: player,
+      plan: plan,
+      position: position,
+      deadline: _startupNow().add(const Duration(seconds: 5)),
+    );
   }
 
   void _prime() {
@@ -3139,6 +3204,10 @@ class PlaybackSession extends ChangeNotifier {
     _loading = false;
     _plan = plan;
     _acceptErrors = true;
+    _watchPreopenedStartup(
+      _generation,
+      position: Duration(seconds: introSeconds),
+    );
     if (introSeconds > 0) {
       _awaitingQueuedDuration = true;
       _queuedPreviousDuration = player.state.duration;

@@ -52,7 +52,15 @@ Future<String> loadVodConfigUrl(
         final module = await repository
             .prepareCatvod(site)
             .timeout(const Duration(seconds: 90));
-        await applyModuleInstall(repository, store, module);
+        await applyModuleInstall(
+          repository,
+          store,
+          module,
+          allowSourceChange:
+              module.isCatvod &&
+              module.indexUrl.isEmpty &&
+              module.previousIndexUrl.isEmpty,
+        );
         succeeded++;
       } on TimeoutException {
         failures.add('${site.name}：${tr('安装超时，已跳过')}');

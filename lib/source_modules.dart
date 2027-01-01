@@ -109,6 +109,8 @@ class SourceModule {
     this.installed = false,
     this.bundled = false,
     this.bundledOriginal = true,
+    this.indexUrl = '',
+    this.previousIndexUrl = '',
     this.previous = '',
     this.token = '',
     this.error = '',
@@ -139,6 +141,8 @@ class SourceModule {
     bundled: flexModuleBool(json['bundled']),
     bundledOriginal: flexModuleBool(json['bundledOriginal'], fallback: true),
     previous: flexModuleString(json['previous']),
+    indexUrl: flexModuleString(json['indexUrl']),
+    previousIndexUrl: flexModuleString(json['previousIndexUrl']),
     token: flexModuleString(json['token']),
     error: flexModuleString(json['error']),
     runtime: flexModuleString(json['runtime']),
@@ -167,6 +171,13 @@ class SourceModule {
   /// 内置原版（不可删除）；同名替换版为 false，卸载恢复原版。
   final bool bundledOriginal;
   final String previous;
+  final String indexUrl;
+  final String previousIndexUrl;
+  bool get changesSource =>
+      installed &&
+      (indexUrl.isEmpty ||
+          previousIndexUrl.isEmpty ||
+          indexUrl != previousIndexUrl);
   final String token;
   final String error;
 
@@ -300,6 +311,7 @@ class ModuleIndexEntry {
     required this.version,
     this.description = '',
     this.repo = '',
+    this.indexUrl = '',
     this.adult = false,
     this.requiresLogin = false,
     this.bundled = false,
@@ -323,6 +335,7 @@ class ModuleIndexEntry {
       version: flexModuleString(json['version'] ?? json['ver']),
       description: flexModuleString(json['description'] ?? json['desc']),
       repo: flexModuleString(json['repo'] ?? json['repository']),
+      indexUrl: flexModuleString(json['indexUrl']),
       adult: flexModuleBool(json['adult'] ?? json['isAdult'] ?? json['nsfw']),
       requiresLogin: flexModuleBool(
         json['requiresLogin'] ??
@@ -339,6 +352,27 @@ class ModuleIndexEntry {
   final String version;
   final String description;
   final String repo;
+  final String indexUrl;
+  String get reminderKey => '$indexUrl|$id';
+  bool matches(SourceModule module) =>
+      id == module.id &&
+      !bundled &&
+      indexUrl.isNotEmpty &&
+      indexUrl == module.indexUrl;
+
+  ModuleIndexEntry fromRepository(String url) => ModuleIndexEntry(
+    id: id,
+    name: name,
+    version: version,
+    description: description,
+    repo: repo,
+    indexUrl: bundled ? '' : url,
+    adult: adult,
+    requiresLogin: requiresLogin,
+    bundled: bundled,
+    manifestHash: manifestHash,
+    codeHash: codeHash,
+  );
   final bool adult;
 
   /// 在线索引声明需登录（requiresLogin: true）。

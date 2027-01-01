@@ -16,11 +16,11 @@ bool _restoreRunning = false;
 bool _restoreDone = false;
 
 /// 重装/清数据后恢复热加载已安装：启动扫描固定目录里的 zip，
-/// 已装模块只升不降（同版本/旧版本跳过，防降级与回前台反复
-/// 覆盖）；同 id 多个包只装最高版本一个，不互相覆盖。
+/// 已装模块的本地更新留热加载页手动确认，自动更新只走启用的原仓库。
+/// 同 id 多个包只装最高版本一个，不互相覆盖。
 /// 未装过的新模块不静默自动执行：公共目录任何应用都能放 zip，
 /// 必须经 [confirm] 用户确认后才装（重装恢复时一次确认即可）；
-/// 无确认回调时只恢复已装模块的更新，新模块留热加载页手动装。
+/// 无确认回调时不安装，新模块留热加载页手动装。
 /// 安卓重装后 MediaStore 里旧安装写入的包看不见，必须有全部文件
 /// 访问才能按路径读到；没权限时返回 false，授权回前台后重试。
 Future<bool> restoreHotloadModules(
@@ -34,12 +34,20 @@ Future<bool> restoreHotloadModules(
   if (!store.profile.admin || store.locked) return true;
   if (_restoreRunning || _restoreDone) return true;
   _restoreRunning = true;
+  final epoch = store.profileEpoch;
+  bool allowed() =>
+      store.transformed &&
+      store.profile.admin &&
+      !store.locked &&
+      store.profileEpoch == epoch;
   try {
     if (Platform.isAndroid && await moduleArchiveAccess() != 'path') {
       DiaryService.add('[Modules] 热加载恢复等待文件访问授权');
       return false;
     }
+    if (!allowed()) return true;
     final files = await listModuleArchives();
+    if (!allowed()) return true;
     if (files.isEmpty) {
       _restoreDone = true;
       return true;
@@ -48,6 +56,7 @@ Future<bool> restoreHotloadModules(
     // 再按 id 只保留最高版本，避免同 id 多包互相覆盖。
     final candidates = <String, SourceModule>{};
     for (final file in files) {
+      if (!allowed()) return true;
       try {
         // 读入内存前先查大小：公共目录里塞个几百 MB 的 zip
         // 不能在启动恢复时整包读进来。自动恢复上限 128MB，
@@ -58,6 +67,7 @@ Future<bool> restoreHotloadModules(
           continue;
         }
         final bytes = await readModuleArchiveBytes(file);
+        if (!allowed()) return true;
         if (bytes.length > 128 * 1024 * 1024) {
           DiaryService.add('[Modules] 热加载恢复跳过 ${file.name}：包超过 128MB');
           continue;
@@ -66,12 +76,14 @@ Future<bool> restoreHotloadModules(
         // 过大/损坏抛中文 FormatException，由外层 catch 记日志跳过。
         final packages = expandModulePackages(bytes, file.name);
         for (final package in packages) {
+          if (!allowed()) return true;
           try {
             final module = await _preparePackage(
               repository,
               package.name,
               package.bytes,
             );
+            if (!allowed()) return true;
             if (module == null) continue;
             final existing = candidates[module.id];
             if (existing == null ||
@@ -86,26 +98,36 @@ Future<bool> restoreHotloadModules(
         DiaryService.add('[Modules] 热加载恢复跳过 ${file.name}：$failure');
       }
     }
+    if (!allowed()) return true;
     if (candidates.isEmpty) {
       _restoreDone = true;
       return true;
     }
     final installed = {for (final m in await repository.modules()) m.id: m};
-    final updates = <SourceModule>[];
+    if (!allowed()) return true;
     final fresh = <SourceModule>[];
     for (final module in candidates.values) {
       final current = installed[module.id];
       if (current == null) {
         fresh.add(module);
       } else if (isNewerModuleVersion(module.version, current.version)) {
-        updates.add(module);
+        DiaryService.add('[Modules] 热加载本地更新留待手动确认');
       }
     }
     var restored = 0;
     Future<void> installAll(List<SourceModule> modules) async {
       for (final module in modules) {
+        if (!allowed()) return;
         try {
-          await applyModuleInstall(repository, store, module);
+          final current = await repository.modules();
+          if (!allowed()) return;
+          if (current.any((installed) => installed.id == module.id)) continue;
+          await applyModuleInstall(
+            repository,
+            store,
+            module,
+            canContinue: allowed,
+          );
           restored++;
         } catch (failure) {
           DiaryService.add('[Modules] 热加载恢复跳过 ${module.name}：$failure');
@@ -113,15 +135,16 @@ Future<bool> restoreHotloadModules(
       }
     }
 
-    await installAll(updates);
     if (fresh.isNotEmpty) {
       final approved = confirm != null && await confirm(fresh);
+      if (!allowed()) return true;
       if (approved) {
         await installAll(fresh);
       } else {
         DiaryService.add('[Modules] 热加载有 ${fresh.length} 个未确认的新模块，未自动安装');
       }
     }
+    if (!allowed()) return true;
     if (restored > 0) {
       DiaryService.add('[Modules] 热加载自动恢复 $restored 个模块');
       store.sourcesChanged();

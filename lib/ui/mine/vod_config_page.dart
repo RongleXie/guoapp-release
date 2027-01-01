@@ -394,7 +394,15 @@ class _VodConfigPageState extends State<VodConfigPage> {
             final module = await _repository
                 .prepareCatvod(site)
                 .timeout(const Duration(seconds: 90));
-            await applyModuleInstall(_repository, _store, module);
+            await applyModuleInstall(
+              _repository,
+              _store,
+              module,
+              allowSourceChange:
+                  module.isCatvod &&
+                  module.indexUrl.isEmpty &&
+                  module.previousIndexUrl.isEmpty,
+            );
             succeeded++;
             if (module.error.isNotEmpty) {
               marked.add('${site.name}：${module.error}');

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import 'package:path/path.dart' as path;
 import '../../android_exo_player.dart';
 import '../../app_device.dart';
 import '../../core_bridge.dart';
+import '../../crash_reporter.dart';
 import '../../current_playback.dart';
 import '../../ios_mpv_queue_player.dart';
 import '../../local_store.dart';
@@ -16,6 +18,12 @@ import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 
 bool _mediaKitInitialized = false;
+
+@visibleForTesting
+void Function(String? libmpv)? debugMediaKitInitializer;
+
+@visibleForTesting
+void resetMediaKitInitialization() => _mediaKitInitialized = false;
 
 String? _bundledLinuxLibmpv() {
   final libDir = path.join(path.dirname(Platform.resolvedExecutable), 'lib');
@@ -28,9 +36,24 @@ String? _bundledLinuxLibmpv() {
 
 void ensureMediaKitInitialized() {
   if (_mediaKitInitialized) return;
+  final libmpv = Platform.isLinux ? _bundledLinuxLibmpv() : null;
+  final initialize = debugMediaKitInitializer;
+  if (initialize != null) {
+    initialize(libmpv);
+  } else {
+    MediaKit.ensureInitialized(libmpv: libmpv);
+  }
   _mediaKitInitialized = true;
-  MediaKit.ensureInitialized(
-    libmpv: Platform.isLinux ? _bundledLinuxLibmpv() : null,
+}
+
+void _disposeFailedPlayer(Player player) {
+  unawaited(
+    Future<void>.sync(player.dispose).catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      CrashReporter.record(error, stack, source: 'playback-init-cleanup');
+    }),
   );
 }
 
@@ -79,32 +102,38 @@ class PlaybackHandle {
     final useExoPlayer =
         Platform.isAndroid &&
         preferences.androidEngine == AndroidPlayerEngine.exoplayer;
-    final Player main;
-    final Player? standby;
-    if (useExoPlayer) {
-      main = _exoPlayer(
-        software: decoder == TelevisionDecoder.software,
-        lowMemory: television || AppDevice.lowMemory,
+    Player? main;
+    Player? standby;
+    try {
+      if (useExoPlayer) {
+        main = _exoPlayer(
+          software: decoder == TelevisionDecoder.software,
+          lowMemory: television || AppDevice.lowMemory,
+        );
+      } else {
+        main = _mpv(decoder);
+        standby = preopen && !AppDevice.lowMemory && !Platform.isIOS
+            ? _mpv(decoder)
+            : null;
+      }
+      session = PlaybackSession(
+        repository: repository,
+        store: store,
+        detail: detail,
+        player: main,
+        standby: standby,
+        nativeFallback: useExoPlayer ? () => _mpv(decoder) : null,
+        index: index,
+        position: position,
+        autoplay: autoplay,
+        preview: preview,
       );
-      standby = null;
-    } else {
-      main = _mpv(decoder);
-      standby = preopen && !AppDevice.lowMemory && !Platform.isIOS
-          ? _mpv(decoder)
-          : null;
+    } catch (_) {
+      if (main != null) _disposeFailedPlayer(main);
+      if (standby != null) _disposeFailedPlayer(standby);
+      _videos.clear();
+      rethrow;
     }
-    session = PlaybackSession(
-      repository: repository,
-      store: store,
-      detail: detail,
-      player: main,
-      standby: standby,
-      nativeFallback: useExoPlayer ? () => _mpv(decoder) : null,
-      index: index,
-      position: position,
-      autoplay: autoplay,
-      preview: preview,
-    );
     // 预开（autoplay=false）与刷一刷预览句柄不抢占
     // CurrentPlayback：停靠会话仍是外部指令的目标。
     // 预开句柄等用户真正点播 start() 时再注册。
@@ -114,13 +143,23 @@ class PlaybackHandle {
 
   PlaybackHandle.forSession(this.session);
 
+  @visibleForTesting
+  static Player Function()? debugCreatePlayer;
+
+  @visibleForTesting
+  static VideoController Function(
+    Player player, {
+    required VideoControllerConfiguration configuration,
+  })?
+  debugCreateVideoController;
+
   late final PlaybackSession session;
   final _videos = <Player, VideoController>{};
 
   VideoController? video(Player player) => _videos[player];
 
   Player _mpv(TelevisionDecoder decoder) {
-    final player = _mpvPlayer();
+    final player = (debugCreatePlayer ?? _mpvPlayer)();
     final configuration =
         Platform.isAndroid && decoder == TelevisionDecoder.hardwareDirect
         ? const VideoControllerConfiguration(
@@ -133,7 +172,15 @@ class PlaybackHandle {
                 decoder == TelevisionDecoder.optimized ||
                 decoder == TelevisionDecoder.hardwareDirect,
           );
-    _videos[player] = VideoController(player, configuration: configuration);
+    try {
+      _videos[player] = (debugCreateVideoController ?? VideoController.new)(
+        player,
+        configuration: configuration,
+      );
+    } catch (_) {
+      _disposeFailedPlayer(player);
+      rethrow;
+    }
     return player;
   }
 

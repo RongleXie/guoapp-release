@@ -62,7 +62,9 @@ type nativeModuleInfo struct {
 	// SiteType 是影视配置站点 type（type4 在线接口为 4）：
 	// type4 与 JS 爬虫共用 catvod-js 运行时，靠它在界面分类，
 	// 不把在线接口混进 JS 文件夹。普通模块为 0。
-	SiteType int `json:"siteType,omitempty"`
+	SiteType         int    `json:"siteType,omitempty"`
+	IndexURL         string `json:"indexUrl,omitempty"`
+	PreviousIndexURL string `json:"previousIndexUrl,omitempty"`
 }
 
 func moduleInfo(manifest ModuleManifest) nativeModuleInfo {
@@ -133,6 +135,7 @@ func (engine *nativeEngine) modules() ([]nativeModuleInfo, error) {
 			continue
 		}
 		info := moduleInfo(module.manifest)
+		info.IndexURL = readModuleOrigin(filepath.Join(engine.downloader.moduleRoot(), entry.Name())).IndexURL
 		info.Bundled = isBundledModule(module.manifest.ID)
 		info.BundledOriginal = info.Bundled && engine.downloader.isBundledOriginalLocked(module.manifest.ID)
 		if info.DynamicHosts != nil {
@@ -149,6 +152,12 @@ func (engine *nativeEngine) modules() ([]nativeModuleInfo, error) {
 func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, indexed string, bundled bool) (nativeModuleInfo, error) {
 	var raw []byte
 	var err error
+	previous := ""
+	if indexed != "" {
+		loadedModules.Lock()
+		previous = moduleInstallationSnapshot(filepath.Join(engine.downloader.moduleRoot(), indexed))
+		loadedModules.Unlock()
+	}
 	switch {
 	case indexed != "":
 		raw, err = engine.indexedModulePackage(ctx, indexed, bundled, address)
@@ -199,10 +208,20 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 	if err := os.WriteFile(filepath.Join(folder, info.Token+".zip"), raw, 0o600); err != nil {
 		return nativeModuleInfo{}, err
 	}
-	if installed, err := readModuleManifest(filepath.Join(engine.downloader.moduleRoot(), module.manifest.ID)); err == nil {
-		info.Installed, info.Previous = true, installed.manifest.Version
+	if indexed != "" && !bundled {
+		selected := address
+		if selected == "" {
+			selected = moduleIndexAddresses[0]
+		}
+		info.IndexURL, err = normalizeModuleIndexURL(selected)
+		if err != nil {
+			return nativeModuleInfo{}, err
+		}
 	}
-	return info, nil
+	if indexed == "" {
+		return engine.completeModulePreview(info, raw, nil)
+	}
+	return engine.completeModulePreview(info, raw, &previous)
 }
 
 func (engine *nativeEngine) installModule(token string) (map[string]any, error) {
@@ -229,13 +248,23 @@ func (engine *nativeEngine) installModule(token string) (map[string]any, error) 
 		return nil, err
 	}
 	id := module.manifest.ID
-	if err := d.writeModuleLocked(id, manifest, code); err != nil {
+	metadata, err := os.ReadFile(filepath.Join(engine.cacheDirectory, modulePackageFolder, token+".json"))
+	var prepared modulePreparedOrigin
+	if err != nil || json.Unmarshal(metadata, &prepared) != nil || prepared.Package != moduleDigest(raw) {
+		return nil, errors.New("安装预览已失效，请重新选择")
+	}
+	if moduleInstallationSnapshot(filepath.Join(d.moduleRoot(), id)) != prepared.Previous {
+		return nil, errors.New("模块在下载后已变化，请重新确认安装")
+	}
+	origin := moduleOrigin{StateID: token, IndexURL: prepared.IndexURL, Manifest: moduleDigest(manifest), Code: moduleDigest(code)}
+	if err := d.writeModuleLocked(id, manifest, code, origin); err != nil {
 		return nil, err
 	}
 	if err := d.markBundledRemoved(id, false); err != nil {
 		return nil, err
 	}
 	_ = os.Remove(staged)
+	_ = os.Remove(filepath.Join(engine.cacheDirectory, modulePackageFolder, token+".json"))
 	d.replaceModuleLocked(module)
 	if !registeredProviderSource(id) {
 		return nil, errors.New("模块已写入但未能加载，详见诊断日志")
@@ -371,7 +400,7 @@ func (d *Downloader) recoverModuleSwapsLocked() {
 // 模块整包消失；现在任一步失败旧版原样保留（退位后
 // 就位失败立即搬回），崩溃残留由 recoverModuleSwapsLocked
 // 在下次启动/写入时收拾。
-func (d *Downloader) writeModuleLocked(id string, manifest, code []byte) error {
+func (d *Downloader) writeModuleLocked(id string, manifest, code []byte, origins ...moduleOrigin) error {
 	root := d.moduleRoot()
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
@@ -410,6 +439,20 @@ func (d *Downloader) writeModuleLocked(id string, manifest, code []byte) error {
 		}
 		if info, err := os.Stat(path); err == nil {
 			_ = os.Chtimes(staged, info.ModTime(), info.ModTime())
+		}
+	}
+	origin := readModuleOrigin(target)
+	if len(origins) > 0 {
+		origin = origins[0]
+	}
+	if origin.IndexURL != "" || len(origins) > 0 {
+		origin.Manifest, origin.Code = moduleDigest(manifest), moduleDigest(code)
+		raw, err := json.Marshal(origin)
+		if err != nil {
+			return err
+		}
+		if err := writeFileSync(filepath.Join(temporary, moduleOriginFile), raw, 0o600); err != nil {
+			return err
 		}
 	}
 	syncDirBestEffort(temporary)

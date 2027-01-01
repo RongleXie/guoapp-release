@@ -61,6 +61,7 @@ type moduleIndexEntry struct {
 	Tag           string            `json:"tag"`
 	SHA256        map[string]string `json:"sha256"`
 	Bundled       bool              `json:"bundled,omitempty"`
+	IndexURL      string            `json:"indexUrl,omitempty"`
 }
 
 func (entry moduleIndexEntry) usable() bool {
@@ -191,6 +192,13 @@ func (engine *nativeEngine) moduleIndex(ctx context.Context) ([]moduleIndexEntry
 }
 
 func (engine *nativeEngine) moduleIndexFrom(ctx context.Context, selected string) ([]moduleIndexEntry, int, moduleIndexSignatureStatus, error) {
+	if selected != "" {
+		canonical, err := normalizeModuleIndexURL(selected)
+		if err != nil {
+			return nil, 0, "", err
+		}
+		selected = canonical
+	}
 	addresses := indexAddresses(selected)
 	count := len(addresses)
 	if count == 0 {
@@ -286,6 +294,17 @@ func (engine *nativeEngine) moduleIndexFrom(ctx context.Context, selected string
 
 func (engine *nativeEngine) moduleStore(ctx context.Context, selected string) (map[string]any, error) {
 	entries, _, status, err := engine.moduleIndexFrom(ctx, selected)
+	logical := selected
+	if logical == "" {
+		logical = moduleIndexAddresses[0]
+	}
+	canonical, canonicalErr := normalizeModuleIndexURL(logical)
+	if canonicalErr != nil {
+		return nil, canonicalErr
+	}
+	for i := range entries {
+		entries[i].IndexURL = canonical
+	}
 	bundled := bundledIndexEntries()
 	if err != nil && len(bundled) == 0 {
 		return nil, err

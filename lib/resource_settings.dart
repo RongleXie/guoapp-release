@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -97,6 +98,7 @@ class SystemProxyMonitor with WidgetsBindingObserver {
     this.update, {
     this.interval = _defaultInterval,
     Future<Map<String, dynamic>?> Function()? readProxy,
+    this.resetNetwork,
   }) : _readProxy = readProxy ?? _defaultReadProxy;
 
   static const _defaultInterval = Duration(seconds: 60);
@@ -104,9 +106,13 @@ class SystemProxyMonitor with WidgetsBindingObserver {
   final Future<void> Function(Map<String, dynamic>) update;
   final Duration interval;
   final Future<Map<String, dynamic>?> Function() _readProxy;
+  final Future<void> Function()? resetNetwork;
   static SystemProxyMonitor? _current;
   Timer? _timer;
   Object? _pending;
+  Map<String, dynamic>? _lastProxy;
+  int? _networkId;
+  static Future<void>? _updates;
 
   static Future<Map<String, dynamic>?> _defaultReadProxy() async {
     final snapshot = await const MethodChannel(
@@ -118,20 +124,31 @@ class SystemProxyMonitor with WidgetsBindingObserver {
         snapshot?['https'] is! String ||
         snapshot?['pac'] is! bool ||
         bypass is! List ||
-        bypass.any((entry) => entry is! String)) {
+        bypass.any((entry) => entry is! String) ||
+        (snapshot!.containsKey('networkId') &&
+            (snapshot['networkId'] is! int || snapshot['networkId'] < 0))) {
       throw const FormatException('Invalid system proxy snapshot');
     }
     return snapshot;
   }
 
-  static void start(Future<void> Function(Map<String, dynamic>) update) {
+  static void start(
+    Future<void> Function(Map<String, dynamic>) update, {
+    Future<void> Function()? resetNetwork,
+  }) {
     if (!Platform.isAndroid &&
         !Platform.isIOS &&
         !Platform.isMacOS &&
         Platform.operatingSystem != 'ohos') {
       return;
     }
-    _start(update);
+    _start(
+      update,
+      interval: Platform.operatingSystem == 'ohos'
+          ? const Duration(seconds: 4)
+          : _defaultInterval,
+      resetNetwork: resetNetwork,
+    );
   }
 
   @visibleForTesting
@@ -139,18 +156,26 @@ class SystemProxyMonitor with WidgetsBindingObserver {
     Future<void> Function(Map<String, dynamic>) update, {
     Duration interval = _defaultInterval,
     Future<Map<String, dynamic>?> Function()? readProxy,
-  }) => _start(update, interval: interval, readProxy: readProxy);
+    Future<void> Function()? resetNetwork,
+  }) => _start(
+    update,
+    interval: interval,
+    readProxy: readProxy,
+    resetNetwork: resetNetwork,
+  );
 
   static SystemProxyMonitor _start(
     Future<void> Function(Map<String, dynamic>) update, {
     Duration interval = _defaultInterval,
     Future<Map<String, dynamic>?> Function()? readProxy,
+    Future<void> Function()? resetNetwork,
   }) {
     stop();
     final monitor = SystemProxyMonitor._(
       update,
       interval: interval,
       readProxy: readProxy,
+      resetNetwork: resetNetwork,
     );
     _current = monitor;
     WidgetsBinding.instance.addObserver(monitor);
@@ -190,7 +215,40 @@ class SystemProxyMonitor with WidgetsBindingObserver {
       final result = await _readProxy().timeout(_readTimeout);
       if (_pending != request) return;
       if (result == null) throw StateError('Missing system proxy snapshot');
-      await update(result);
+      // Older hosts omit networkId. Keep their last known network until a
+      // valid reading is available, including zero for a disconnected device.
+      final networkId = result['networkId'] as int?;
+      final proxy = Map<String, dynamic>.of(result)..remove('networkId');
+      final applying = (_updates ?? Future<void>.value()).then((_) async {
+        if (_pending != request) return;
+        final previous = _lastProxy;
+        final proxyChanged =
+            previous == null ||
+            previous['http'] != proxy['http'] ||
+            previous['https'] != proxy['https'] ||
+            previous['pac'] != proxy['pac'] ||
+            !listEquals(previous['bypass'] as List?, proxy['bypass'] as List?);
+        final networkChanged =
+            networkId != null && _networkId != null && networkId != _networkId;
+        if (proxyChanged) {
+          await update(proxy);
+          // An already issued native update can finish after backgrounding.
+          // Record what it applied so the next queued snapshot can correct it.
+          _lastProxy = proxy;
+        }
+        if (_pending != request) return;
+        // Updating a changed proxy already resets native routing. A network
+        // change with the same proxy needs an explicit reset as well.
+        if (networkChanged && !proxyChanged) await resetNetwork?.call();
+        if (_pending != request) return;
+        if (networkId != null) _networkId = networkId;
+      });
+      final queued = _updates = applying.catchError((Object _) {});
+      try {
+        await applying;
+      } finally {
+        if (identical(_updates, queued)) _updates = null;
+      }
     } catch (error) {
       // Keep the last known route. Raw platform errors can contain proxy URLs.
       if (_pending == request) {

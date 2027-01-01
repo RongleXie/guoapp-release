@@ -19,6 +19,8 @@ import 'local_profiles.dart';
 import 'local_snapshot.dart';
 import 'mini_edge_snap.dart';
 import 'models.dart';
+import 'module_subscriptions.dart';
+import 'source_modules.dart';
 import 'playback_preferences.dart';
 import 'stats/watch_log.dart';
 import 'sync/record_merge.dart';
@@ -159,6 +161,15 @@ class LocalStore extends ChangeNotifier {
     return store;
   }
 
+  Map<String, String> _installedModuleOrigins = const {};
+
+  /// A backup snapshot only. Native installation metadata remains authoritative.
+  void recordModuleOrigins(Iterable<SourceModule> modules) {
+    _installedModuleOrigins = {
+      for (final module in modules) module.id: module.indexUrl,
+    };
+  }
+
   final SharedPreferences preferences;
   final LocalFiles files;
   final Future<String> Function(String pin, String salt) _pinHasher;
@@ -240,6 +251,15 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> _initialize() async {
     _loadRestoredModules();
+    if (!preferences.containsKey(ModuleSubscriptions.storageKey)) {
+      final subscriptions = ModuleSubscriptions(preferences);
+      if (subscriptions.sources.isNotEmpty) {
+        await subscriptions.save(
+          subscriptions.sources,
+          selected: subscriptions.selected,
+        );
+      }
+    }
     try {
       await _load();
     } on FileSystemException catch (error) {
@@ -736,7 +756,8 @@ class LocalStore extends ChangeNotifier {
   bool get configLoaded =>
       vodConfigAddress.isNotEmpty ||
       preferences.getBool('configLoaded') == true ||
-      preferences.getBool('moduleIndexLoaded') == true;
+      preferences.getBool('moduleIndexLoaded') == true ||
+      ModuleSubscriptions(preferences).sources.any((source) => source.enabled);
 
   Future<void> setConfigLoaded(bool loaded) async {
     if (loaded) {
@@ -846,6 +867,10 @@ class LocalStore extends ChangeNotifier {
   /// 当场取消、安装失败、仓库里没有的模块都保留，重启后
   /// 还能在备份设置里补装，不因进程结束丢失。
   static const _restoredModulesKey = 'restoredModules.pending.v1';
+  static const _restoredOriginsKey = 'restoredModules.origins.v1';
+  Map<String, String> _restoredModuleOrigins = const {};
+  String restoredModuleOrigin(String id) => _restoredModuleOrigins[id] ?? '';
+
   // 313：补装弹窗点过取消的模块记住，同步/启动不再反复提示；
   // 清单保留，数据中心手动补装仍可装（force）。
   static const _declinedModulesKey = 'restoredModules.declined.v1';
@@ -861,6 +886,18 @@ class LocalStore extends ChangeNotifier {
   void _loadRestoredModules() {
     if (_restoredModulesLoaded) return;
     _restoredModulesLoaded = true;
+    try {
+      final raw = jsonDecode(
+        preferences.getString(_restoredOriginsKey) ?? '{}',
+      );
+      if (raw is Map) {
+        _restoredModuleOrigins = {
+          for (final entry in raw.entries)
+            if (entry.key is String && entry.value is String)
+              entry.key as String: entry.value as String,
+        };
+      }
+    } catch (_) {}
     final saved = preferences.getStringList(_restoredModulesKey) ?? const [];
     _restoredModules = [
       for (final id in saved.toSet())
@@ -895,7 +932,50 @@ class LocalStore extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _restoreModuleRepositories(
+    Map<String, dynamic> data, {
+    bool merge = false,
+  }) async {
+    final origins = data['moduleOrigins'];
+    final next = <String, String>{
+      if (merge) ..._restoredModuleOrigins,
+      if (origins is Map)
+        for (final entry in origins.entries)
+          if (entry.key is String && entry.value is String)
+            entry.key as String:
+                merge &&
+                    _restoredModuleOrigins.containsKey(entry.key) &&
+                    _restoredModuleOrigins[entry.key] != entry.value
+                ? ''
+                : entry.value as String,
+    };
+    _restoredModuleOrigins = next;
+    if (data['moduleSubscriptions'] case final List rows) {
+      final subscriptions = ModuleSubscriptions(preferences);
+      final sources = {
+        if (merge)
+          for (final source in subscriptions.sources) source.url: source,
+      };
+      for (final row in rows) {
+        final source = ModuleSubscription.fromJson(
+          Map<String, dynamic>.from(row as Map),
+        );
+        sources.putIfAbsent(source.url, () => source);
+      }
+      await subscriptions.save(
+        sources.values.toList(),
+        selected: subscriptions.selected,
+      );
+    }
+  }
+
   Future<void> _persistRestoredModules() async {
+    await preferences.setString(
+      _restoredOriginsKey,
+      jsonEncode({
+        for (final id in _restoredModules) id: ?_restoredModuleOrigins[id],
+      }),
+    );
     if (_restoredModules.isEmpty) {
       await preferences.remove(_restoredModulesKey);
     } else {
@@ -1167,7 +1247,13 @@ class LocalStore extends ChangeNotifier {
   }
 
   bool get playerWide => preferences.getBool('playerWide') ?? false;
-  double get playerVolume => preferences.getDouble('playerVolume') ?? 100;
+  double get playerVolume {
+    final value = preferences.get('playerVolume');
+    return value is num && value.isFinite
+        ? clampVolume(value.toDouble(), boost: true)
+        : 100.0;
+  }
+
   ({double left, double top, double extent})? get miniWindow {
     final values = preferences
         .getString('miniWindow')
@@ -1303,9 +1389,10 @@ class LocalStore extends ChangeNotifier {
 
   List<String> get recentSearches {
     if (locked) return const [];
-    return _list(
-      _userSettings['recentSearches'],
-    ).whereType<String>().take(_maxRecentSearches).toList();
+    return _list(_userSettings['recentSearches'])
+        .whereType<String>()
+        .take(_maxRecentSearches)
+        .toList();
   }
 
   /// 搜索模式上次选择：true=聚合搜索，false=本站搜索，
@@ -1706,6 +1793,8 @@ class LocalStore extends ChangeNotifier {
         'windowOnTop',
         'miniWindowOnTop',
         'moduleIndexUrl',
+        'moduleIndexLoaded',
+        ModuleSubscriptions.storageKey,
         'showLoginModules',
         'bossKey',
         'bossKeyEnabled',
@@ -1941,9 +2030,8 @@ class LocalStore extends ChangeNotifier {
     });
     // 非管理员库不进合并（只合管理员），墓碑仍按同口径记，
     // 将来口径放宽不用补数据。
-    final rawTombstones = await _readFile(
-      _userFile(target.id, 'tombstones'),
-    ).catchError((Object _) => null);
+    final rawTombstones = await _readFile(_userFile(target.id, 'tombstones'))
+        .catchError((Object _) => null);
     final tombstones = <String, RecordTombstone>{
       for (final tombstone in [
         for (final row in _rows(rawTombstones)) ?_tryTombstone(row),
@@ -2444,9 +2532,12 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
-  Future<String> exportBackup({Iterable<String> modules = const []}) async {
+  Future<String> exportBackup({
+    Iterable<String> modules = const [],
+    Map<String, String> moduleOrigins = const {},
+  }) async {
     await _writes.catchError((Object _) {});
-    return _exportBackup(modules: modules);
+    return _exportBackup(modules: modules, moduleOrigins: moduleOrigins);
   }
 
   /// 导出专用严格读取：本地记录损坏时明确报错并停止导出，
@@ -2480,7 +2571,10 @@ class LocalStore extends ChangeNotifier {
 
   /// 不等写队列的导出：importBackup 在队列内给自己拍回滚快照时用，
   /// 等 _writes 会等到自己头上死锁。
-  Future<String> _exportBackup({Iterable<String> modules = const []}) async {
+  Future<String> _exportBackup({
+    Iterable<String> modules = const [],
+    Map<String, String> moduleOrigins = const {},
+  }) async {
     if (_configurationError != null) {
       throw StateError(tr('本地用户配置已损坏，无法导出正常备份；请从备份恢复，或导出原始配置留证排查'));
     }
@@ -2609,6 +2703,22 @@ class LocalStore extends ChangeNotifier {
       'sourceOrder': sourceOrder,
       // 上限与校验的 1000 一致，清单再长也不让导出自校验失败。
       'modules': modules.where(validSourceId).toSet().take(1000).toList(),
+      'moduleOrigins': {
+        for (final entry in {
+          ..._restoredModuleOrigins,
+          ..._installedModuleOrigins,
+          ...moduleOrigins,
+        }.entries)
+          if (modules.contains(entry.key) &&
+              validSourceId(entry.key) &&
+              entry.value.isNotEmpty &&
+              shareableModuleRepository(entry.value))
+            entry.key: entry.value,
+      },
+      'moduleSubscriptions': [
+        for (final source in ModuleSubscriptions(preferences).sources)
+          if (shareableModuleRepository(source.url)) source.toJson(),
+      ],
       'libraries': libraries,
     });
     if (utf8.encode(content).length > 8 * 1024 * 1024) {
@@ -2705,6 +2815,32 @@ class LocalStore extends ChangeNotifier {
           modules.length > 1000 ||
           modules.any((id) => id is! String || !validSourceId(id))) {
         throw FormatException(tr('备份模块列表无效'));
+      }
+    }
+    if (data['moduleOrigins'] case final Object origins) {
+      if (origins is! Map ||
+          origins.keys.any((id) => id is! String || !validSourceId(id))) {
+        throw FormatException(tr('备份模块来源无效'));
+      }
+      for (final value in origins.values) {
+        if (value is! String ||
+            normalizeModuleIndexUrl(value) != value ||
+            !shareableModuleRepository(value)) {
+          throw FormatException(tr('备份模块来源无效'));
+        }
+      }
+    }
+    if (data['moduleSubscriptions'] case final Object sources) {
+      if (sources is! List) throw FormatException(tr('备份仓库列表无效'));
+      final seen = <String>{};
+      for (final value in sources) {
+        if (value is! Map) throw FormatException(tr('备份仓库列表无效'));
+        final source = ModuleSubscription.fromJson(
+          Map<String, dynamic>.from(value),
+        );
+        if (!seen.add(source.url) || !shareableModuleRepository(source.url)) {
+          throw FormatException(tr('备份仓库列表无效'));
+        }
       }
     }
     final libraries = data['libraries'] as Map;
@@ -2881,19 +3017,16 @@ class LocalStore extends ChangeNotifier {
       // 本机专有键恢复时不被覆盖：tmdbApiKey 不进备份、
       // followChecks 是本机检查进度、searchAggregate 本机
       // 已选过就保留本机（没选过才用备份里的，换机能带走）。
-      final localSettings = await _readMap(
-        _userFile(profile.id, 'settings'),
-      ).catchError((Object _) => <String, Object?>{});
-      final localChecks = await _readFile(
-        _userFile(profile.id, 'followChecks'),
-      ).catchError((Object _) => null);
+      final localSettings = await _readMap(_userFile(profile.id, 'settings'))
+          .catchError((Object _) => <String, Object?>{});
+      final localChecks = await _readFile(_userFile(profile.id, 'followChecks'))
+          .catchError((Object _) => null);
       // 旧备份没有听歌数据：保留本机 music.json，不因恢复被删；
       // 新备份带 music 时以备份为准（换机带走歌单/收藏/音源）。
       final localMusic = library.containsKey('music')
           ? null
-          : await _readFile(
-              _userFile(profile.id, 'music'),
-            ).catchError((Object _) => null);
+          : await _readFile(_userFile(profile.id, 'music'))
+                .catchError((Object _) => null);
       contents.addAll({
         _userFile(profile.id, 'history'): library['history'],
         _userFile(profile.id, 'favorites'): {
@@ -2951,6 +3084,7 @@ class LocalStore extends ChangeNotifier {
       ...previousProfileIds,
       for (final profile in profiles) profile.id,
     ]);
+    await _restoreModuleRepositories(data);
     _restoredModules = [
       if (data['modules'] case final List modules)
         ...modules.cast<String>().toSet(),
@@ -3014,9 +3148,8 @@ class LocalStore extends ChangeNotifier {
       // 合并可能已记下对方配置地址：回滚时一并还原。
       if (mode == RecordImportMode.merge &&
           vodConfigAddress != previousConfigAddress) {
-        await setVodConfigAddress(
-          previousConfigAddress,
-        ).catchError((Object _) {});
+        await setVodConfigAddress(previousConfigAddress)
+            .catchError((Object _) {});
       }
       if (snapshot != null) {
         try {
@@ -3039,9 +3172,8 @@ class LocalStore extends ChangeNotifier {
     Map<String, dynamic> data, {
     required String remoteConfigAddress,
   }) async {
-    final remoteAdmin = _readProfiles(
-      data['profiles'],
-    ).firstWhere((profile) => profile.admin);
+    final remoteAdmin = _readProfiles(data['profiles'])
+        .firstWhere((profile) => profile.admin);
     final library = (data['libraries'] as Map)[remoteAdmin.id] as Map;
     final remoteFavorites = [
       for (final row in _rows(library['favorites'])) Drama.fromJson(row),
@@ -3103,6 +3235,7 @@ class LocalStore extends ChangeNotifier {
     final remoteModules = [
       if (data['modules'] case final List modules) ...modules.cast<String>(),
     ];
+    await _restoreModuleRepositories(data, merge: true);
     if (remoteModules.isNotEmpty) {
       _restoredModules = {
         ..._restoredModules,
@@ -3286,9 +3419,8 @@ class LocalStore extends ChangeNotifier {
         }
         final data = validateBackup(content);
         final originalAdmin = await _originalAdmin();
-        final backupAdmin = _readProfiles(
-          data['profiles'],
-        ).firstWhere((profile) => profile.admin);
+        final backupAdmin = _readProfiles(data['profiles'])
+            .firstWhere((profile) => profile.admin);
         final verifier = originalAdmin?.protected == true
             ? originalAdmin!
             : backupAdmin;

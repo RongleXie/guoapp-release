@@ -3,12 +3,24 @@ import 'package:duanju_app/source_modules.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const installed = SourceModule(id: 'example', name: '示例', version: '1.0.0');
+const origin = 'https://example.com/index.json';
+const installed = SourceModule(
+  id: 'example',
+  name: '示例',
+  version: '1.0.0',
+  indexUrl: origin,
+);
 ModuleIndexEntry entry(
   String version, {
   String id = 'example',
   bool bundled = false,
-}) => ModuleIndexEntry(id: id, name: '示例', version: version, bundled: bundled);
+}) => ModuleIndexEntry(
+  indexUrl: bundled ? '' : origin,
+  id: id,
+  name: '示例',
+  version: version,
+  bundled: bundled,
+);
 
 void main() {
   test('only installed healthy modules with newer versions are offered', () {
@@ -56,13 +68,13 @@ void main() {
   test('ignoring one version does not suppress a later version', () {
     expect(
       availableModuleUpdates([installed], [entry('1.0.1')], {
-        'example': '1.0.1',
+        '$origin|example': '1.0.1',
       }),
       isEmpty,
     );
     expect(
       availableModuleUpdates([installed], [entry('1.0.2')], {
-        'example': '1.0.1',
+        '$origin|example': '1.0.1',
       }).single.latest.version,
       '1.0.2',
     );
@@ -71,10 +83,11 @@ void main() {
   test('ignored versions persist independently of other preferences', () async {
     SharedPreferences.setMockInitialValues({'existing': 'preserved'});
     final preferences = await SharedPreferences.getInstance();
-    await ModuleUpdatePreferences(
-      preferences,
-    ).ignore([ModuleUpdate(installed, entry('1.0.1'))]);
-    expect(ModuleUpdatePreferences(preferences).ignored, {'example': '1.0.1'});
+    await ModuleUpdatePreferences(preferences)
+        .ignore([ModuleUpdate(installed, entry('1.0.1'))]);
+    expect(ModuleUpdatePreferences(preferences).ignored, {
+      '$origin|example': '1.0.1',
+    });
     expect(preferences.getString('existing'), 'preserved');
     await ModuleUpdatePreferences(preferences).ignore([
       ModuleUpdate(
@@ -83,8 +96,8 @@ void main() {
       ),
     ]);
     expect(ModuleUpdatePreferences(preferences).ignored, {
-      'example': '1.0.1',
-      'second': '2.0.0',
+      '$origin|example': '1.0.1',
+      '$origin|second': '2.0.0',
     });
   });
 

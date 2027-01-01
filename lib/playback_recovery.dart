@@ -21,7 +21,8 @@ class PlaybackRecovery {
     if (_attempts >= maxAttempts) {
       return PlaybackRecoveryAction.stop;
     }
-    if (allowAlternative && plan.hasAlternative) {
+    final reserveRefresh = !_refreshed && _attempts == maxAttempts - 1;
+    if (allowAlternative && plan.hasAlternative && !reserveRefresh) {
       _attempts++;
       return PlaybackRecoveryAction.alternative;
     }

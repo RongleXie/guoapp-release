@@ -74,7 +74,7 @@ func TestCoreTransportsConfigureTimeoutsAndHTTP2HealthChecks(t *testing.T) {
 	}
 	assertCoreTransportConfigured(t, "dns", dnsTransport)
 
-	pinned := cdn.pinnedTransport("media.example", nil, "media.example", "1.1.1.1")
+	pinned := cdn.pinnedTransport("media.example", nil, "media.example", "1.1.1.1", cdn.resolver.generation.Load())
 	assertCoreTransportConfigured(t, "cdnPinned", pinned)
 
 	direct := engine.downloader.directClient()

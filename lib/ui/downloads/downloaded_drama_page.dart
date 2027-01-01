@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../../app_device.dart';
 import '../../app_language.dart';
 import '../../core_bridge.dart';
+import '../../crash_reporter.dart';
 import '../../download_collections.dart';
 import '../../download_export.dart';
 import '../../download_merge.dart';
@@ -22,6 +23,7 @@ import '../detail/detail_page.dart';
 import '../player/docked_playback_bar.dart';
 import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
+import '../settings/diagnostics_actions.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../widgets/cover_image.dart';
@@ -406,51 +408,75 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   }
 
   Future<void> _play(DownloadedDrama item, int index) async {
-    if (_playing) return;
+    if (!mounted || _playing) return;
     _playing = true;
-    final episode = item.episodes[index].episode;
-    final watch = widget.store.watched(item.drama.id);
-    final position = watch?.episode == episode.number && !watch!.finished
-        ? watch.position
-        : 0.0;
-    final background = AppScope.of(context).backgroundPlayback;
-    final docked = background?.takeMatching(
-      item.drama.id,
-      episodeCount: item.episodes.length,
-      index: index,
-      episodeNumber: episode.number,
-    );
-    final PlaybackHandle handle;
-    if (docked != null) {
-      handle = docked;
-      if (index != handle.session.index) {
-        handle.session.start(index, position: position);
-      } else if (handle.session.paused) {
-        handle.session.setPlaying(true);
-      }
-    } else {
-      background?.stop();
-      handle = PlaybackHandle(
-        repository: AppScope.of(context).repository,
-        store: widget.store,
-        detail: DramaDetail(item.drama, [
-          for (final job in item.episodes) job.episode,
-        ]),
+    PlaybackHandle? pendingHandle;
+    try {
+      final episode = item.episodes[index].episode;
+      final watch = widget.store.watched(item.drama.id);
+      final position = watch?.episode == episode.number && !watch!.finished
+          ? watch.position
+          : 0.0;
+      final background = AppScope.of(context).backgroundPlayback;
+      final docked = background?.takeMatching(
+        item.drama.id,
+        episodeCount: item.episodes.length,
         index: index,
-        position: position,
-        preopen: widget.store.playbackPreferences.preopens(
-          television: AppScope.of(context).television,
-        ),
-        television: AppScope.of(context).television,
+        episodeNumber: episode.number,
       );
-      handle.session.start(index, position: position);
+      final PlaybackHandle handle;
+      if (docked != null) {
+        handle = docked;
+        pendingHandle = handle;
+        if (index != handle.session.index) {
+          handle.session.start(index, position: position);
+        } else if (handle.session.paused) {
+          handle.session.setPlaying(true);
+        }
+      } else {
+        background?.stop();
+        handle = PlaybackHandle(
+          repository: AppScope.of(context).repository,
+          store: widget.store,
+          detail: DramaDetail(item.drama, [
+            for (final job in item.episodes) job.episode,
+          ]),
+          index: index,
+          position: position,
+          preopen: widget.store.playbackPreferences.preopens(
+            television: AppScope.of(context).television,
+          ),
+          television: AppScope.of(context).television,
+        );
+        pendingHandle = handle;
+        handle.session.start(index, position: position);
+      }
+      final closed = Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlaybackPage(store: widget.store, handle: handle),
+        ),
+      );
+      pendingHandle = null;
+      await closed;
+    } catch (error, stack) {
+      CrashReporter.record(error, stack, source: 'downloaded-playback');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          diagnosticsSnackBar(context, widget.store, tr('无法打开播放器，请重试')),
+        );
+      }
+    } finally {
+      _playing = false;
+      try {
+        pendingHandle?.dispose();
+      } catch (error, stack) {
+        CrashReporter.record(
+          error,
+          stack,
+          source: 'downloaded-playback-cleanup',
+        );
+      }
     }
-    await Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlaybackPage(store: widget.store, handle: handle),
-      ),
-    );
-    _playing = false;
   }
 
   @override

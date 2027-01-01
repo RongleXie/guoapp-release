@@ -12,6 +12,7 @@ interface SystemProxyResult {
   https: string;
   bypass: Array<string>;
   pac: boolean;
+  networkId: number;
 }
 
 export class DeviceControls implements MethodCallHandler {
@@ -154,7 +155,12 @@ export class DeviceControls implements MethodCallHandler {
   }
 
   private async systemProxy(): Promise<SystemProxyResult> {
+    const networkId = connection.getDefaultNetSync().netId;
     const proxy = await connection.getDefaultHttpProxy();
+    if (!Number.isInteger(networkId) || networkId < 0 ||
+      connection.getDefaultNetSync().netId !== networkId) {
+      throw new Error('Default network changed while reading its proxy');
+    }
     const host = String(proxy.host ?? '').trim();
     const port = Number(proxy.port);
     const formattedHost = host.includes(':') && !host.startsWith('[')
@@ -172,7 +178,8 @@ export class DeviceControls implements MethodCallHandler {
       http: address,
       https: address,
       bypass: proxy.exclusionList ?? [],
-      pac: pac
+      pac: pac,
+      networkId: networkId
     };
   }
 }

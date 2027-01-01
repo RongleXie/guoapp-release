@@ -68,7 +68,9 @@ DynamicLibrary _openNativeLibrary() {
   if (Platform.isIOS || Platform.isMacOS) {
     return DynamicLibrary.process();
   }
-  throw UnsupportedError(tr('当前支持 Android、iOS、Windows、macOS、Linux 和 HarmonyOS'));
+  throw UnsupportedError(
+    tr('当前支持 Android、iOS、Windows、macOS、Linux 和 HarmonyOS'),
+  );
 }
 
 _NativeSymbols _resolveNativeSymbols() {
@@ -1593,6 +1595,7 @@ class NativeRepository extends AppRepository {
       for (var i = 0; i < SourceSite.order.length; i++) SourceSite.order[i]: i,
     };
     _publishModuleSources(merged);
+    access?.recordModuleOrigins(merged);
     if (orderIndex.isEmpty) return merged;
     final indexed = [for (var i = 0; i < merged.length; i++) (i, merged[i])]
       ..sort((a, b) {
@@ -1929,7 +1932,7 @@ class NativeRepository extends AppRepository {
       unawaited(BackgroundDownloads.prepare());
       SystemProxyMonitor.start((value) async {
         await _call({'action': 'updateSystemProxy', 'systemProxy': value});
-      });
+      }, resetNetwork: resetNetwork);
     }
   }
 

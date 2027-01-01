@@ -2291,11 +2291,7 @@ func (engine *nativeEngine) prepareCatvodSite(ctx context.Context, raw json.RawM
 		packed.Bytes(), 0o600); err != nil {
 		return nativeModuleInfo{}, err
 	}
-	if installed, err := readModule(filepath.Join(
-		engine.downloader.moduleRoot(), module.manifest.ID)); err == nil {
-		info.Installed, info.Previous = true, installed.manifest.Version
-	}
-	return info, nil
+	return engine.completeModulePreview(info, packed.Bytes(), nil)
 }
 
 // ---- 配置订阅刷新 / 爬虫更新检查 ----

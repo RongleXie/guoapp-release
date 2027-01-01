@@ -19,6 +19,8 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../python_spider_host.dart';
 import '../../source_modules.dart';
+import '../../module_subscriptions.dart';
+import 'module_subscriptions.dart';
 import '../app_scope.dart';
 import '../mine/vod_config_page.dart';
 import '../settings/settings_rows.dart';
@@ -125,18 +127,9 @@ class _ModulesPageState extends State<ModulesPage>
   /// index.json 载入后才显示模块（像加载配置接口），
   /// 清除接口后模块消失。旧版预置仓库选择无载入标记，
   /// 不再默认展示。
-  String? get _indexUrl {
-    if (!_store.transformed) return null;
-    if (_store.preferences.getBool('moduleIndexLoaded') != true) return null;
-    final saved = _store.preferences.getString('moduleIndexUrl');
-    if (saved != null &&
-        saved.startsWith('http') &&
-        Uri.tryParse(saved)?.path.toLowerCase().endsWith('/index.json') ==
-            true) {
-      return saved;
-    }
-    return null;
-  }
+  ModuleSubscriptions get _subscriptions =>
+      ModuleSubscriptions(_store.preferences);
+  String? get _indexUrl => _store.transformed ? _subscriptions.selected : null;
 
   /// 需登录模块默认过滤隐藏（Jordan：需登录的不要了），
   /// 开关打开才显示，显示时标注「需登录 · 已下线」且不可安装。
@@ -461,7 +454,14 @@ class _ModulesPageState extends State<ModulesPage>
       _indexError = null;
     });
     try {
-      final index = await _repository.moduleIndex(url: url);
+      final revision = _subscriptions.revision;
+      final loaded = await _repository.moduleIndex(url: url);
+      final index = ModuleStore(
+        [for (final entry in loaded.entries) entry.fromRepository(url)],
+        warning: loaded.warning,
+        indexSignature: loaded.indexSignature,
+      );
+      if (_subscriptions.revision != revision || _indexUrl != url) return;
       // 快速切仓库时旧请求后返回不能覆盖新仓库列表。
       if (mounted && generation == _indexGeneration) {
         setState(() {
@@ -484,9 +484,8 @@ class _ModulesPageState extends State<ModulesPage>
 
   void _show(String message) {
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -503,24 +502,63 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
-  Future<void> _installIndexed(ModuleIndexEntry entry) => _run(
-    () async => _install(
-      await _repository.prepareModule(
-        url: _indexUrl ?? '',
-        indexed: entry.id,
-        bundled: entry.bundled,
-      ),
-    ),
-  );
+  Future<void> _installIndexed(ModuleIndexEntry entry) => _run(() async {
+    final epoch = _store.profileEpoch;
+    final revision = _subscriptions.revision;
+    final url = entry.indexUrl.isNotEmpty ? entry.indexUrl : _indexUrl;
+    if (!entry.bundled && (url == null || !_subscriptions.enabled(url))) return;
+    final prepared = await _repository.prepareModule(
+      url: url ?? '',
+      indexed: entry.id,
+      bundled: entry.bundled,
+    );
+    if (!mounted ||
+        !_canInstall ||
+        _store.profileEpoch != epoch ||
+        _subscriptions.revision != revision) {
+      return;
+    }
+    await _install(
+      prepared,
+      canContinue: () =>
+          _canInstall &&
+          _store.profileEpoch == epoch &&
+          _subscriptions.revision == revision,
+    );
+  });
 
-  Future<void> _install(SourceModule module) async {
+  Future<bool> _confirmSourceChange(SourceModule module) async {
+    if (!mounted || !_canInstall) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (_) => _ModuleDialog(module: module, install: true),
+        ) ==
+        true;
+  }
+
+  Future<void> _install(
+    SourceModule module, {
+    bool Function()? canContinue,
+  }) async {
     if (!mounted) return;
+    final epoch = _store.profileEpoch;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (_) => _ModuleDialog(module: module, install: true),
     );
     if (accepted != true) return;
-    final warning = await _applyInstall(module);
+    if ((canContinue != null && !canContinue()) ||
+        !_canInstall ||
+        _store.profileEpoch != epoch) {
+      return;
+    }
+    final warning = await applyModuleInstall(
+      _repository,
+      _store,
+      module,
+      allowSourceChange: true,
+      canContinue: canContinue,
+    );
     if (!mounted) return;
     // 装完不再弹「立即切换」框打断操作：SnackBar 提示，
     // 想切点动作按钮即可（已是当前站源则不给动作）。
@@ -551,10 +589,14 @@ class _ModulesPageState extends State<ModulesPage>
       );
   }
 
-  Future<String?> _applyInstall(SourceModule module) =>
-      applyModuleInstall(_repository, _store, module);
-
   Future<void> _installAll(List<ModuleIndexEntry> entries) async {
+    final epoch = _store.profileEpoch;
+    final transformed = _store.transformed;
+    bool allowed() =>
+        mounted &&
+        _canInstall &&
+        _store.profileEpoch == epoch &&
+        _store.transformed == transformed;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (_) => BatchInstallDialog(
@@ -563,8 +605,7 @@ class _ModulesPageState extends State<ModulesPage>
         message: tr('这些站源会逐个安装并启用。'),
       ),
     );
-    if (accepted != true) return;
-    final epoch = _store.profileEpoch;
+    if (accepted != true || !allowed()) return;
     await _run(
       () async => _show(
         (await installIndexedModules(
@@ -572,10 +613,8 @@ class _ModulesPageState extends State<ModulesPage>
           _store,
           entries,
           indexUrl: _indexUrl ?? '',
-          canContinue: () =>
-              _store.profile.admin &&
-              !_store.locked &&
-              _store.profileEpoch == epoch,
+          confirmSourceChange: _confirmSourceChange,
+          canContinue: allowed,
         )).message,
       ),
     );
@@ -621,6 +660,7 @@ class _ModulesPageState extends State<ModulesPage>
         _store,
         bytes,
         name: path_lib.basename(resolvedLocation),
+        confirmSourceChange: _confirmSourceChange,
       );
       _show(tr('已安装 {0} 个模块', [count]));
       return;
@@ -886,6 +926,13 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installMissing(List<ModuleIndexEntry> entries) async {
+    final epoch = _store.profileEpoch;
+    final transformed = _store.transformed;
+    bool allowed() =>
+        mounted &&
+        _canInstall &&
+        _store.profileEpoch == epoch &&
+        _store.transformed == transformed;
     if (entries.isEmpty) {
       _show(tr('没有需要安装的模块'));
       return;
@@ -898,8 +945,7 @@ class _ModulesPageState extends State<ModulesPage>
         message: tr('会逐个下载并安装，已安装过的同名站源会被在线版本覆盖。'),
       ),
     );
-    if (accepted != true) return;
-    final epoch = _store.profileEpoch;
+    if (accepted != true || !allowed()) return;
     await _run(
       () async => _show(
         (await installIndexedModules(
@@ -907,10 +953,8 @@ class _ModulesPageState extends State<ModulesPage>
           _store,
           entries,
           indexUrl: _indexUrl ?? '',
-          canContinue: () =>
-              _store.profile.admin &&
-              !_store.locked &&
-              _store.profileEpoch == epoch,
+          confirmSourceChange: _confirmSourceChange,
+          canContinue: allowed,
         )).message,
       ),
     );
@@ -1553,35 +1597,60 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 合并页输入框填入在线仓库 index.json：切换仓库并刷新。
   Future<void> _setIndexAddress(String address) async {
-    final previous = _store.preferences.getString('moduleIndexUrl');
-    final previousLoaded =
-        _store.preferences.getBool('moduleIndexLoaded') ?? false;
-    await _store.preferences.setString('moduleIndexUrl', address);
-    await _store.preferences.setBool('moduleIndexLoaded', true);
-    if (mounted) setState(() {});
-    await _loadIndex();
-    if (_indexError != null) {
-      // 坏仓库不落盘：回滚到原仓库并重载。
-      if (previous == null) {
-        await _store.preferences.remove('moduleIndexUrl');
-      } else {
-        await _store.preferences.setString('moduleIndexUrl', previous);
-      }
-      await _store.preferences.setBool('moduleIndexLoaded', previousLoaded);
-      if (mounted) setState(() {});
-      final error = _indexError;
-      if (previousLoaded) {
-        await _loadIndex();
-      } else if (mounted) {
-        setState(() {
-          _index = null;
-          _indexLoadedUrl = null;
-          _indexError = null;
-        });
-      }
-      throw error!;
+    if (!_canInstall || !_store.transformed) return;
+    final epoch = _store.profileEpoch;
+    final revision = _subscriptions.revision;
+    final url = normalizeModuleIndexUrl(address);
+    // Validate before changing the saved selection, preserving every old source.
+    final loaded = await _repository.moduleIndex(url: url);
+    if (!mounted ||
+        !_canInstall ||
+        _store.profileEpoch != epoch ||
+        _subscriptions.revision != revision) {
+      return;
     }
+    if (loaded.entries.every((entry) => entry.bundled) &&
+        loaded.warning.isNotEmpty) {
+      throw AppFailure(loaded.warning);
+    }
+    await _subscriptions.add(url);
     await _store.setConfigLoaded(true);
+    _indexGeneration++;
+    if (mounted) {
+      setState(() {
+        _index = ModuleStore(
+          [for (final entry in loaded.entries) entry.fromRepository(url)],
+          warning: loaded.warning,
+          indexSignature: loaded.indexSignature,
+        );
+        _indexLoadedUrl = url;
+        _indexError = null;
+      });
+    }
+  }
+
+  Future<void> _manageRepositories() async {
+    if (!_canInstall || !_store.transformed) return;
+    final epoch = _store.profileEpoch;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ModuleRepositoriesDialog(store: _store),
+    );
+    if (!mounted ||
+        !_canInstall ||
+        !_store.transformed ||
+        _store.profileEpoch != epoch) {
+      return;
+    }
+    if (_subscriptions.selected != null) await _store.setConfigLoaded(true);
+    _indexGeneration++;
+    if (!mounted) return;
+    setState(() {
+      _index = null;
+      _indexLoadedUrl = null;
+      _indexError = null;
+    });
+    if (_indexUrl != null) await _loadIndex();
   }
 
   /// 未载入仓库时的一键默认仓库（309 路E）：变身后仓库
@@ -1669,20 +1738,36 @@ class _ModulesPageState extends State<ModulesPage>
     onIndexAddress: _setIndexAddress,
     onClear: _clearIndex,
     indexLoaded: _indexUrl != null,
-    middleSections: _indexUrl == null || _loadingDefaultRepo
-        ? _defaultRepositorySections()
-        : [
-            Text(tr('模块'), style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            for (final section in _catalogSections()) ...[
-              section,
+    middleSections: [
+      SettingsCard(
+        children: [
+          SettingsTile(
+            icon: Icons.storage_rounded,
+            title: tr('管理模块仓库'),
+            subtitle: _indexUrl == null
+                ? tr('新增、编辑、启停和选择仓库')
+                : moduleRepositoryLabel(_indexUrl!),
+            onTap: _guard(_manageRepositories, allowed: _canInstall),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      ...(_indexUrl == null || _loadingDefaultRepo
+          ? _defaultRepositorySections()
+          : [
+              Text(tr('模块'), style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(height: 8),
-            ],
-          ],
+              for (final section in _catalogSections()) ...[
+                section,
+                const SizedBox(height: 8),
+              ],
+            ]),
+    ],
   );
 
   /// 清除接口：在线仓库模块一并消失，不再默认显示。
   Future<void> _clearIndex() async {
+    await _subscriptions.clear();
     await _store.preferences.remove('moduleIndexUrl');
     await _store.preferences.remove('moduleIndexLoaded');
     _indexGeneration++;
@@ -1773,6 +1858,7 @@ class _ModulesPageState extends State<ModulesPage>
             ),
           ],
         ),
+      if (_index?.warning.isNotEmpty == true) _Note(_index!.warning),
       if (_indexError ?? _error case final error?) _Note(error),
       if (_index == null || _modules == null)
         const _Loading()
@@ -2108,6 +2194,7 @@ class _ModulesPageState extends State<ModulesPage>
         _store,
         bytes,
         name: file.name,
+        confirmSourceChange: _confirmSourceChange,
       );
       _show(tr('已安装 {0} 个模块', [count]));
       await _scanArchives();
@@ -2139,6 +2226,13 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _installArchives(List<ModuleArchiveFile> files) async {
+    final epoch = _store.profileEpoch;
+    final transformed = _store.transformed;
+    bool allowed() =>
+        mounted &&
+        _canInstall &&
+        _store.profileEpoch == epoch &&
+        _store.transformed == transformed;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -2166,14 +2260,13 @@ class _ModulesPageState extends State<ModulesPage>
         ],
       ),
     );
-    if (accepted != true) return;
-    final epoch = _store.profileEpoch;
+    if (accepted != true || !allowed()) return;
     await _run(() async {
       var succeeded = 0;
       final failures = <String>[];
       final notices = <String>[];
       for (final file in files) {
-        if (_store.locked || _store.profileEpoch != epoch) break;
+        if (!allowed()) break;
         try {
           if (file.size > moduleArchiveMaxBytes) {
             throw AppFailure(tr('安装包过大，请拆成多个整包或逐个导入模块包'));
@@ -2185,14 +2278,22 @@ class _ModulesPageState extends State<ModulesPage>
               _store,
               bytes,
               name: file.name,
-              canContinue: () => !_store.locked && _store.profileEpoch == epoch,
+              confirmSourceChange: _confirmSourceChange,
+              canContinue: allowed,
             );
             continue;
           }
+          final prepared = await _prepareArchive(file);
+          if (!allowed()) break;
+          final confirmed =
+              !prepared.changesSource || await _confirmSourceChange(prepared);
+          if (!confirmed) continue;
           final warning = await applyModuleInstall(
             _repository,
             _store,
-            await _prepareArchive(file),
+            prepared,
+            allowSourceChange: confirmed,
+            canContinue: allowed,
           );
           succeeded++;
           if (warning != null) notices.add(warning);
@@ -2284,9 +2385,8 @@ class _ModulesPageState extends State<ModulesPage>
         focusNodeAttached(last)) {
       return last;
     }
-    final first = FocusTraversalGroup.of(
-      context,
-    ).findFirstFocus(_detailScope, ignoreCurrentFocus: true);
+    final first = FocusTraversalGroup.of(context)
+        .findFirstFocus(_detailScope, ignoreCurrentFocus: true);
     return first == _detailScope || !focusNodeAttached(first) ? null : first;
   }
 
@@ -2358,10 +2458,8 @@ class _ModulesPageState extends State<ModulesPage>
               padding: const EdgeInsets.only(left: 8),
               child: Text(
                 tr('模块'),
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                ),
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontSize: 20, fontWeight: FontWeight.w800),
               ),
             ),
           ),
@@ -2408,10 +2506,8 @@ class _ModulesPageState extends State<ModulesPage>
                     _tabLabels[_tabs.index],
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(fontSize: 20, fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -2732,6 +2828,23 @@ List<(String, String, int, bool, bool)> _moduleFacts(
       false,
     ),
     (tr('标识'), module.id, 1, false, false),
+    (
+      tr('安装来源'),
+      module.indexUrl.isEmpty
+          ? tr('本地或未知来源')
+          : moduleRepositoryLabel(module.indexUrl),
+      2,
+      false,
+      false,
+    ),
+    if (install && module.changesSource)
+      (
+        tr('确认更换来源'),
+        tr('已安装模块来自其他仓库或来源未知。本次安装将替换模块并更改后续更新来源。'),
+        3,
+        true,
+        false,
+      ),
     (tr('内容分级'), module.adult ? tr('限制级') : tr('非限制级'), 1, false, false),
     (
       tr('可访问的域名'),
@@ -3376,13 +3489,15 @@ class _CompareDialogState extends State<_CompareDialog> {
                                     key: 'online:${pair.online.id}',
                                     title:
                                         '${pair.local.name} · ${pair.local.version}',
-                                    subtitle:
-                                        tr('已安装 {0} / 在线 {1}，勾选会覆盖已安装的改动', [
-                                          widget.localDigests[pair.local.id]
-                                                  ?.substring(0, 8) ??
-                                              tr('未知'),
-                                          pair.online.codeHash.substring(0, 8),
-                                        ]),
+                                    subtitle: tr(
+                                      '已安装 {0} / 在线 {1}，勾选会覆盖已安装的改动',
+                                      [
+                                        widget.localDigests[pair.local.id]
+                                                ?.substring(0, 8) ??
+                                            tr('未知'),
+                                        pair.online.codeHash.substring(0, 8),
+                                      ],
+                                    ),
                                     danger: true,
                                   ),
                               ],

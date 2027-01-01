@@ -46,6 +46,30 @@ void main() {
       expect(PlaybackRecovery().next(plan), PlaybackRecoveryAction.alternative);
     });
 
+    test('备用地址再多也在三次预算内保留刷新机会', () {
+      final recovery = PlaybackRecovery();
+      expect(List.generate(5, (_) => recovery.next(plan)), [
+        PlaybackRecoveryAction.alternative,
+        PlaybackRecoveryAction.alternative,
+        PlaybackRecoveryAction.refresh,
+        PlaybackRecoveryAction.stop,
+        PlaybackRecoveryAction.stop,
+      ]);
+      recovery.reset();
+      expect(recovery.next(plan), PlaybackRecoveryAction.alternative);
+    });
+
+    test('先刷新后仍然只允许三次恢复', () {
+      final recovery = PlaybackRecovery();
+      expect(
+        recovery.next(const PlaybackPlan(url: 'https://media.test/expired')),
+        PlaybackRecoveryAction.refresh,
+      );
+      expect(recovery.next(plan), PlaybackRecoveryAction.alternative);
+      expect(recovery.next(plan), PlaybackRecoveryAction.alternative);
+      expect(recovery.next(plan), PlaybackRecoveryAction.stop);
+    });
+
     test('只换站/关闭时不走备用路由，只刷新一次后停', () {
       final recovery = PlaybackRecovery();
       expect(

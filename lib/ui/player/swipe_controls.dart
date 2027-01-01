@@ -47,6 +47,9 @@ int episodeSwipeStep(double rawOffset) {
 
 enum VerticalSwipeAction { none, brightness, volume, episode }
 
+bool isPortraitPlayerEdge(double x, double width) =>
+    width > 0 && (x < width * .2 || x > width * .8);
+
 @visibleForTesting
 bool platformSupportsSwipeControls({
   required TargetPlatform platform,
@@ -56,13 +59,22 @@ bool platformSupportsSwipeControls({
     platform == TargetPlatform.android ||
     platform == TargetPlatform.iOS;
 
-/// 竖滑落点分工：换集与亮度/音量都开时，画面中间区换集、
-/// 左右两侧调亮度/音量，互不抢手势；只开一个时整屏都是它。
+/// 横屏两类手势都开时，中间 32%–68% 换集，两侧调亮度/音量。
+/// 竖屏仅接管两侧各 20%，含边界的中间区域由父级 PageView 切集。
 VerticalSwipeAction verticalSwipeAction({
   required double startXFraction,
   required bool levels,
   required bool episodes,
+  bool portrait = false,
 }) {
+  if (portrait) {
+    if (!levels || !isPortraitPlayerEdge(startXFraction, 1)) {
+      return VerticalSwipeAction.none;
+    }
+    return startXFraction < .5
+        ? VerticalSwipeAction.brightness
+        : VerticalSwipeAction.volume;
+  }
   if (episodes && (!levels || (startXFraction > .32 && startXFraction < .68))) {
     return VerticalSwipeAction.episode;
   }
@@ -116,18 +128,34 @@ class SeekDragGestureRecognizer extends HorizontalDragGestureRecognizer {
       !isEdgeStart(event.localPosition) && super.isPointerAllowed(event);
 }
 
+/// 中央指针在按下时就交给 PageView，跨区移动仍沿用按下位置。
+class _PortraitLevelDragGestureRecognizer
+    extends VerticalDragGestureRecognizer {
+  _PortraitLevelDragGestureRecognizer(this.width)
+    : super(supportedDevices: const {PointerDeviceKind.touch});
+
+  final double Function() width;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      isPortraitPlayerEdge(event.localPosition.dx, width()) &&
+      super.isPointerAllowed(event);
+}
+
 class SwipeControls extends StatefulWidget {
   const SwipeControls({
     super.key,
     required this.session,
     this.enabled = true,
     this.levels = false,
+    this.portrait = false,
     this.episodes = false,
     required this.child,
   });
   final PlaybackSession session;
   final bool enabled;
   final bool levels;
+  final bool portrait;
   final bool episodes;
   final Widget child;
 
@@ -162,10 +190,10 @@ class _SwipeControlsState extends State<SwipeControls> {
     super.didUpdateWidget(oldWidget);
     if (!widget.enabled) {
       _seekCancel();
-      _levelCancel();
-      _episodeCancel();
+      _verticalCancel();
       return;
     }
+    if (oldWidget.portrait != widget.portrait) _verticalCancel();
     // 设置中途关掉对应手势，正在进行的那一路立即取消，不留半截状态。
     if (!widget.episodes) _episodeCancel();
     if (!widget.levels || oldWidget.session != widget.session) _levelCancel();
@@ -292,6 +320,7 @@ class _SwipeControlsState extends State<SwipeControls> {
       startXFraction: width <= 0 ? .5 : details.localPosition.dx / width,
       levels: widget.levels,
       episodes: widget.episodes,
+      portrait: widget.portrait,
     );
     // 刚切完集的冷却期内不再接换集手势，连滑不会连跳两集。
     final switchedAt = _episodeSwitchedAt;
@@ -441,12 +470,31 @@ class _SwipeControlsState extends State<SwipeControls> {
           platform: defaultTargetPlatform,
           harmonyOS: AppDevice.isHarmonyOS,
         );
-    final vertical = seek && (widget.levels || widget.episodes);
+    final vertical =
+        seek && !widget.portrait && (widget.levels || widget.episodes);
     return Stack(
       fit: StackFit.expand,
       children: [
         RawGestureDetector(
           gestures: {
+            if (seek && widget.portrait && widget.levels)
+              _PortraitLevelDragGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    _PortraitLevelDragGestureRecognizer
+                  >(
+                    () => _PortraitLevelDragGestureRecognizer(
+                      () => context.size?.width ?? 0,
+                    ),
+                    (recognizer) => recognizer
+                      ..gestureSettings = MediaQuery.maybeGestureSettingsOf(
+                        context,
+                      )
+                      ..dragStartBehavior = DragStartBehavior.down
+                      ..onStart = _verticalStart
+                      ..onUpdate = _verticalUpdate
+                      ..onEnd = _verticalEnd
+                      ..onCancel = _verticalCancel,
+                  ),
             if (seek)
               SeekDragGestureRecognizer:
                   GestureRecognizerFactoryWithHandlers<

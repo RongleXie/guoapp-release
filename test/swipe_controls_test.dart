@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:duanju_app/app_device.dart';
 import 'package:duanju_app/playback_preferences.dart';
 import 'package:duanju_app/playback_session.dart';
+import 'package:duanju_app/ui/player/player_tap_gesture.dart';
 import 'package:duanju_app/ui/player/swipe_controls.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,37 +12,59 @@ import 'support/fake_player.dart';
 
 class _LevelSession extends Fake implements PlaybackSession {
   @override
-  final player = FakePlayer();
+  final FakePlayer player = FakePlayer();
 
   @override
   bool volumeBoost = false;
+
+  @override
+  bool get ready => true;
+
+  @override
+  Future<bool> seekTo(Duration target) async {
+    await player.seek(target);
+    return true;
+  }
 
   @override
   void setVolume(double value) => unawaited(player.setVolume(value));
 }
 
 class _Levels {
+  _Levels({this.portrait = false});
+
+  final bool portrait;
   final session = _LevelSession();
+  final pages = PageController(initialPage: 1);
   final writes = <double>[];
+  final readMethods = <String>[];
+  final writeMethods = <String>[];
   final pending = <Completer<num?>>[];
   num current = .5;
   bool delayed = false;
   int reads = 0;
 
-  Future<void> mount(WidgetTester tester, {bool brightness = false}) async {
+  Future<void> mount(WidgetTester tester) async {
+    addTearDown(pages.dispose);
+    if (portrait) {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+    }
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(AppDevice.channel, (call) async {
-      if (call.method == (brightness ? 'getBrightness' : 'volume')) {
+      if (call.method == 'getBrightness' || call.method == 'volume') {
         reads++;
+        readMethods.add(call.method);
         if (!delayed) return current;
         final request = Completer<num?>();
         pending.add(request);
         return request.future;
       }
-      if (call.method == (brightness ? 'setBrightness' : 'setVolume')) {
-        final key = brightness ? 'brightness' : 'volume';
+      if (call.method == 'setBrightness' || call.method == 'setVolume') {
+        final key = call.method == 'setBrightness' ? 'brightness' : 'volume';
         final value = call.arguments[key] as double;
         writes.add(value);
+        writeMethods.add(call.method);
         // 模拟鸿蒙标准编解码器，达到端点后下一次读取会收到整数。
         current = value == 0 || value == 1 ? value.toInt() : value;
       }
@@ -53,24 +76,47 @@ class _Levels {
     await tester.pumpWidget(view());
   }
 
-  Widget view({bool enabled = true, bool levels = true}) => Directionality(
-    textDirection: TextDirection.ltr,
-    child: SwipeControls(
-      session: session,
+  Widget view({
+    bool enabled = true,
+    bool levels = true,
+    bool? portraitMode,
+    Widget? child,
+    PlaybackSession? playbackSession,
+  }) {
+    final controls = SwipeControls(
+      session: playbackSession ?? session,
       enabled: enabled,
       levels: levels,
-      child: const ColoredBox(color: Color(0xff000000)),
-    ),
-  );
+      portrait: portraitMode ?? portrait,
+      child: child ?? const ColoredBox(color: Color(0xff000000)),
+    );
+    return Directionality(
+      textDirection: TextDirection.ltr,
+      child: portrait
+          ? PageView(
+              controller: pages,
+              scrollDirection: Axis.vertical,
+              physics: enabled ? null : const NeverScrollableScrollPhysics(),
+              children: [
+                const ColoredBox(color: Color(0xff222222)),
+                controls,
+                const ColoredBox(color: Color(0xff444444)),
+              ],
+            )
+          : controls,
+    );
+  }
+
+  Offset at(WidgetTester tester, double fraction) {
+    final rect = tester.getRect(find.byType(SwipeControls));
+    return Offset(rect.left + rect.width * fraction, rect.center.dy);
+  }
 
   Future<TestGesture> start(
     WidgetTester tester, {
     bool brightness = false,
   }) async {
-    final center = tester.getCenter(find.byType(SwipeControls));
-    final drag = await tester.startGesture(
-      center + Offset(brightness ? -200 : 200, 0),
-    );
+    final drag = await tester.startGesture(at(tester, brightness ? .1 : .9));
     await drag.moveBy(const Offset(0, -30));
     await tester.pump();
     return drag;
@@ -85,8 +131,7 @@ void main() {
 
       final edge = max ? 1 : 0;
       final towardEdge = Offset(0, max ? -120 : 120);
-      final start =
-          tester.getCenter(find.byType(SwipeControls)) + const Offset(200, 0);
+      final start = levels.at(tester, .9);
       final drag = await tester.startGesture(start);
       await drag.moveBy(towardEdge / 4);
       await tester.pump();
@@ -110,7 +155,7 @@ void main() {
   for (final edge in [0, 1]) {
     testWidgets('亮度从整数端点 $edge 重新起手可反向调节', (tester) async {
       final levels = _Levels()..current = edge;
-      await levels.mount(tester, brightness: true);
+      await levels.mount(tester);
       final drag = await levels.start(tester, brightness: true);
       await drag.moveBy(Offset(0, edge == 1 ? 60 : -60));
       await drag.up();
@@ -261,6 +306,290 @@ void main() {
     });
   }
 
+  group('竖屏边缘与纵向 PageView', () {
+    for (final fraction in [.1, .199999, .800001, .9]) {
+      testWidgets('从 $fraction 起手只调节对应边缘，不切集', (tester) async {
+        final levels = _Levels(portrait: true);
+        await levels.mount(tester);
+        await tester.dragFrom(
+          levels.at(tester, fraction),
+          const Offset(0, -240),
+        );
+        await tester.pumpAndSettle();
+        final brightness = fraction < .5;
+        expect(levels.readMethods, [brightness ? 'getBrightness' : 'volume']);
+        expect(levels.writeMethods, isNotEmpty);
+        expect(levels.writeMethods.toSet(), {
+          brightness ? 'setBrightness' : 'setVolume',
+        });
+        expect(levels.current, greaterThan(.5));
+        expect(levels.pages.page, closeTo(1, .001));
+      });
+    }
+
+    for (final fraction in [.2, .5, .8]) {
+      testWidgets('从 $fraction 起手由 PageView 切集，包含 20% 和 80% 边界', (
+        tester,
+      ) async {
+        final levels = _Levels(portrait: true);
+        await levels.mount(tester);
+        await tester.dragFrom(
+          levels.at(tester, fraction),
+          const Offset(0, -500),
+        );
+        await tester.pumpAndSettle();
+        expect(levels.pages.page, closeTo(2, .001));
+        expect(levels.readMethods, isEmpty);
+        expect(levels.writes, isEmpty);
+      });
+    }
+
+    for (final brightness in [true, false]) {
+      testWidgets('边缘${brightness ? '亮度' : '音量'}跨过中间并移到另一侧，仍按按下区域调节', (
+        tester,
+      ) async {
+        final levels = _Levels(portrait: true);
+        await levels.mount(tester);
+        final drag = await tester.startGesture(
+          levels.at(tester, brightness ? .19 : .81),
+        );
+        // 在超过纵向识别阈值的这一步就进入中央，onStart 仍需使用按下坐标。
+        await drag.moveBy(Offset(brightness ? 12 : -12, -30));
+        await tester.pump();
+        await drag.moveBy(Offset(brightness ? 270 : -270, -120));
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(levels.readMethods, [brightness ? 'getBrightness' : 'volume']);
+        expect(levels.writeMethods.toSet(), {
+          brightness ? 'setBrightness' : 'setVolume',
+        });
+        expect(levels.pages.page, closeTo(1, .001));
+      });
+    }
+
+    for (final fraction in [.21, .79]) {
+      testWidgets('中央 $fraction 起手跨入边缘仍由 PageView 切集', (tester) async {
+        final levels = _Levels(portrait: true);
+        await levels.mount(tester);
+        final drag = await tester.startGesture(levels.at(tester, fraction));
+        await drag.moveBy(Offset(fraction < .5 ? -12 : 12, -30));
+        await drag.moveBy(const Offset(0, -470));
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(levels.pages.page, closeTo(2, .001));
+        expect(levels.readMethods, isEmpty);
+        expect(levels.writes, isEmpty);
+      });
+    }
+
+    for (final fraction in [.1, .9]) {
+      testWidgets('关闭亮度音量手势后 $fraction 边缘交还 PageView', (tester) async {
+        final levels = _Levels(portrait: true);
+        await levels.mount(tester);
+        await tester.pumpWidget(levels.view(levels: false));
+        await tester.dragFrom(
+          levels.at(tester, fraction),
+          const Offset(0, -500),
+        );
+        await tester.pumpAndSettle();
+        expect(levels.pages.page, closeTo(2, .001));
+        expect(levels.readMethods, isEmpty);
+        expect(levels.writes, isEmpty);
+      });
+    }
+
+    testWidgets('锁定或缩放期间禁用边缘调节与切集', (tester) async {
+      final levels = _Levels(portrait: true);
+      await levels.mount(tester);
+      await tester.pumpWidget(levels.view(enabled: false));
+      await tester.dragFrom(levels.at(tester, .1), const Offset(0, -240));
+      await tester.dragFrom(levels.at(tester, .9), const Offset(0, -240));
+      await tester.pumpAndSettle();
+      expect(levels.pages.page, closeTo(1, .001));
+      expect(levels.readMethods, isEmpty);
+      expect(levels.writes, isEmpty);
+    });
+
+    testWidgets('短滑累积识别前的位移，读数迟到时到顶再反向只写一次', (tester) async {
+      final levels = _Levels(portrait: true)..delayed = true;
+      await levels.mount(tester);
+      final drag = await levels.start(tester);
+      await drag.moveBy(const Offset(0, -160));
+      await drag.moveBy(const Offset(0, 80));
+      await drag.up();
+      expect(levels.writes, isEmpty);
+      levels.pending.single.complete(.95);
+      await tester.pumpAndSettle();
+      expect(levels.writes.single, closeTo(.9, .001));
+      expect(levels.pages.page, closeTo(1, .001));
+    });
+
+    testWidgets('仅超过触摸阈值的短滑也能调节', (tester) async {
+      final levels = _Levels(portrait: true)..delayed = true;
+      await levels.mount(tester);
+      final drag = await levels.start(tester);
+      await drag.up();
+      levels.pending.single.complete(.5);
+      await tester.pumpAndSettle();
+      expect(levels.writes.single, closeTo(.5 + 30 / 800, .001));
+      expect(levels.pages.page, closeTo(1, .001));
+    });
+
+    for (final max in [true, false]) {
+      testWidgets('音量到 ${max ? 100 : 0}% 后同次和重新起手均可反向', (tester) async {
+        final levels = _Levels(portrait: true)..current = max ? 1 : 0;
+        await levels.mount(tester);
+        final towardEdge = Offset(0, max ? -300 : 300);
+        final start = levels.at(tester, .9);
+        final drag = await tester.startGesture(start);
+        await drag.moveBy(towardEdge);
+        await tester.pump();
+        expect(levels.current, max ? 1 : 0);
+        await drag.moveBy(-towardEdge);
+        await tester.pump();
+        expect(levels.current, inExclusiveRange(0, 1));
+        await drag.moveBy(towardEdge);
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(levels.current, max ? 1 : 0);
+        await tester.dragFrom(start, -towardEdge);
+        await tester.pumpAndSettle();
+        expect(levels.current, inExclusiveRange(0, 1));
+        expect(levels.pages.page, closeTo(1, .001));
+      });
+    }
+
+    testWidgets('音量增强跨越满档、在 200% 反向并回到系统音量', (tester) async {
+      final levels = _Levels(portrait: true)..current = .9;
+      levels.session.volumeBoost = true;
+      await levels.mount(tester);
+      final drag = await levels.start(tester);
+      await drag.moveBy(const Offset(0, -160));
+      await tester.pump();
+      // down 保留首次短滑，跨过满档前已按该位移调高过一次系统音量。
+      expect(levels.writes, [closeTo(.9 + 30 / 800, .001), 1]);
+      expect(levels.session.player.state.volume, greaterThan(100));
+      await drag.moveBy(const Offset(0, -800));
+      await tester.pump();
+      expect(levels.session.player.state.volume, 200);
+      await drag.moveBy(const Offset(0, 400));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(levels.session.player.state.volume, closeTo(150, .001));
+      final next = await tester.startGesture(levels.at(tester, .9));
+      await next.moveBy(const Offset(0, 80));
+      await tester.pump();
+      expect(levels.session.player.state.volume, closeTo(140, .001));
+      await next.moveBy(const Offset(0, 400));
+      await next.up();
+      await tester.pumpAndSettle();
+      expect(levels.current, closeTo(.9, .001));
+      expect(levels.session.player.state.volume, 100);
+      expect(levels.pages.page, closeTo(1, .001));
+    });
+
+    for (final reason in ['取消', '锁定或缩放', '关闭手势', '更换会话', '横竖屏切换', '中央起手', '销毁']) {
+      testWidgets('$reason 后旧边缘读数不能回写', (tester) async {
+        final levels = _Levels(portrait: true)..delayed = true;
+        await levels.mount(tester);
+        final drag = await levels.start(tester);
+        if (reason == '取消') {
+          await drag.cancel();
+        } else {
+          await drag.up();
+          switch (reason) {
+            case '锁定或缩放':
+              await tester.pumpWidget(levels.view(enabled: false));
+            case '关闭手势':
+              await tester.pumpWidget(levels.view(levels: false));
+            case '更换会话':
+              await tester.pumpWidget(
+                levels.view(playbackSession: _LevelSession()),
+              );
+            case '横竖屏切换':
+              await tester.pumpWidget(levels.view(portraitMode: false));
+            case '中央起手':
+              final center = await tester.startGesture(levels.at(tester, .5));
+              await center.up();
+            case '销毁':
+              await tester.pumpWidget(const SizedBox());
+          }
+        }
+        levels.pending.single.complete(.5);
+        await tester.pumpAndSettle();
+        expect(levels.writes, isEmpty);
+      });
+    }
+
+    testWidgets('边缘水平拖动继续快进快退，不调节或切集', (tester) async {
+      final levels = _Levels(portrait: true);
+      levels.session.player.progress(
+        const Duration(seconds: 30),
+        duration: const Duration(minutes: 2),
+      );
+      await levels.mount(tester);
+      await tester.dragFrom(levels.at(tester, .9), const Offset(-180, 0));
+      await tester.pumpAndSettle();
+      expect(levels.session.player.seeks, hasLength(1));
+      expect(
+        levels.session.player.seeks.single,
+        lessThan(const Duration(seconds: 30)),
+      );
+      expect(levels.pages.page, closeTo(1, .001));
+      expect(levels.readMethods, isEmpty);
+      expect(levels.writes, isEmpty);
+    });
+
+    testWidgets('边缘点击与长按倍速继续工作，不触发调节或切集', (tester) async {
+      final levels = _Levels(portrait: true);
+      await levels.mount(tester);
+      var taps = 0;
+      var holds = 0;
+      var releases = 0;
+      await tester.pumpWidget(
+        levels.view(
+          child: PlayerTapGestureDetector(
+            doubleTapEnabled: false,
+            onSingleTap: () => taps++,
+            onLongPressStart: (_) => holds++,
+            onLongPressEnd: (_) => releases++,
+          ),
+        ),
+      );
+      await tester.tapAt(levels.at(tester, .1));
+      await tester.pumpAndSettle();
+      expect(taps, 1);
+      final press = await tester.startGesture(levels.at(tester, .9));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(holds, 1);
+      await press.moveBy(const Offset(0, -100));
+      await press.up();
+      await tester.pumpAndSettle();
+      expect(releases, 1);
+      expect(taps, 1);
+      expect(levels.pages.page, closeTo(1, .001));
+      expect(levels.readMethods, isEmpty);
+      expect(levels.writes, isEmpty);
+    });
+
+    testWidgets('系统返回边缘的横向拖动继续交给父级', (tester) async {
+      final levels = _Levels(portrait: true);
+      await levels.mount(tester);
+      var updates = 0;
+      await tester.pumpWidget(
+        GestureDetector(
+          onHorizontalDragUpdate: (_) => updates++,
+          child: levels.view(),
+        ),
+      );
+      await tester.dragFrom(levels.at(tester, .025), const Offset(180, 0));
+      await tester.pumpAndSettle();
+      expect(updates, greaterThan(0));
+      expect(levels.pages.page, closeTo(1, .001));
+      expect(levels.readMethods, isEmpty);
+    });
+  });
+
   group('上下滑换集防误触', () {
     test('鸿蒙与 Android/iOS 都启用滑动层', () {
       expect(
@@ -333,7 +662,11 @@ void main() {
         episodes: true,
       );
       expect(at(.1), VerticalSwipeAction.brightness);
+      expect(at(.32), VerticalSwipeAction.brightness);
+      expect(at(.320001), VerticalSwipeAction.episode);
       expect(at(.5), VerticalSwipeAction.episode);
+      expect(at(.679999), VerticalSwipeAction.episode);
+      expect(at(.68), VerticalSwipeAction.volume);
       expect(at(.9), VerticalSwipeAction.volume);
     });
 

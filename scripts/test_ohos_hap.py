@@ -84,7 +84,7 @@ class PackageTest(unittest.TestCase):
             'app': dict(zip(['bundleName', 'versionName', 'versionCode'], IDENTITY)),
             'module': {
                 'requestPermissions': [{'name': 'ohos.permission.' + name}
-                                       for name in ['INTERNET', 'KEEP_BACKGROUND_RUNNING']],
+                                       for name in ['INTERNET', 'KEEP_BACKGROUND_RUNNING', 'GET_NETWORK_INFO']],
                 'abilities': [{'name': 'EntryAbility', 'backgroundModes': ['audioPlayback']}],
             },
         }

@@ -151,8 +151,8 @@ func TestPrepareModulePreservesConcurrentStagedTokens(t *testing.T) {
 	if _, err := engine.installModule(first.Token); err != nil {
 		t.Fatalf("first token invalidated by second prepare: %v", err)
 	}
-	if _, err := engine.installModule(second.Token); err != nil {
-		t.Fatalf("second token failed: %v", err)
+	if _, err := engine.installModule(second.Token); err == nil || !strings.Contains(err.Error(), "已变化") {
+		t.Fatalf("stale second preview must require confirmation again: %v", err)
 	}
 }
 

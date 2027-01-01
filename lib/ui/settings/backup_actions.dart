@@ -145,12 +145,20 @@ bool _television(BuildContext context) =>
 Future<String?> exportBackupFile(BuildContext context, LocalStore store) async {
   final repository = AppScope.of(context).repository;
   final List<String> modules;
+  final origins = <String, String>{};
   try {
-    modules = [for (final module in await repository.modules()) module.id];
+    final installed = await repository.modules();
+    modules = [for (final module in installed) module.id];
+    for (final module in installed) {
+      origins[module.id] = module.indexUrl;
+    }
   } catch (failure) {
     throw StateError(tr('无法读取已安装模块，尚未写出备份文件：{0}', [failure]));
   }
-  final content = await store.exportBackup(modules: modules);
+  final content = await store.exportBackup(
+    modules: modules,
+    moduleOrigins: origins,
+  );
   final fileName =
       '$appSlug-backup-${DateTime.now().toIso8601String().substring(0, 10)}.json';
   // TV 常无系统文件管理器、遥控选文件也难用：不走选择器，

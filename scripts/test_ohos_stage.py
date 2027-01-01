@@ -46,6 +46,32 @@ class StageLifecycleTest(unittest.TestCase):
                 self.assertIn(module, source)
         self.assertIn('result.success(null)', source)
 
+    def test_default_network_snapshot_uses_sdk_and_matching_permission(self):
+        source = (build.APP / 'DeviceControls.ets').read_text(encoding='utf-8')
+        self.assertIn('networkId: number', source)
+        self.assertIn('networkId: networkId', source)
+        self.assertEqual(source.count('connection.getDefaultNetSync().netId'), 2)
+        self.assertIn('Number.isInteger(networkId)', source)
+        self.assertIn('throw new Error', source)
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            stage = project / 'ohos'
+            (stage / 'AppScope').mkdir(parents=True)
+            (stage / 'entry/src/main/ets/pages').mkdir(parents=True)
+            (stage / 'AppScope/app.json5').write_text('{"app":{}}', encoding='utf-8')
+            (stage / 'build-profile.json5').write_text(
+                '{"app":{"products":[{}]}}', encoding='utf-8')
+            (stage / 'entry/src/main/module.json5').write_text(
+                '{"module":{"abilities":[{}]}}', encoding='utf-8')
+            (stage / 'oh-package.json5').write_text('{}', encoding='utf-8')
+            with patch.object(shutil, 'copyfile'), patch.object(build, 'copy_app_ets'), \
+                    patch.object(build, 'flutter'):
+                build.configure(project, build.APP, 'com.example.guoapp')
+                build.configure(project, build.APP, 'com.example.guoapp')
+            config = build.read_json5(stage / 'entry/src/main/module.json5')
+            permissions = [item['name'] for item in config['module']['requestPermissions']]
+            self.assertEqual(permissions.count('ohos.permission.GET_NETWORK_INFO'), 1)
+
     def test_system_volume_panel_is_mounted_before_first_write(self):
         source = (build.APP / 'SystemVolumePanel.ets').read_text(encoding='utf-8')
         self.assertIn('@State private level: number = -1', source)

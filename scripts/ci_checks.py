@@ -8,7 +8,7 @@
 精确匹配口径：名单里写完整测试名，脚本用 re.escape + ^...$ 锚定生成
 正则。旧格式用 '.' 代替空格拼正则片段，未锚定子串匹配会误排同名
 前缀/含相同片段的测试，也会因名称改动漏排（隔离失效还看不见）。
-校验步还会核对名称原文确实存在于所列文件，改名未同步名单直接红。
+校验步还会核对所列文件中的声明和平台后缀，改名未同步名单直接红。
 
 flutter test 分片：test/*_test.dart 排序后轮转分到 N 个 matrix job
 并行跑，单步挂死只拖一个分片且超时后打印最后启动的测试名，
@@ -18,11 +18,16 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,10 +45,82 @@ class Flaky:
     lineno: int
 
 
+# 保持字符串为单个 token，避免回调中的括号、注释及伪声明串到下一项。
+_DART_TOKEN = re.compile(
+    r'''//[^\n]*|/\*|r("""|'{3}|["']).*?\1|'''
+    r'''("""|'{3}|["'])(?:(?!\2)[^\\]|\\.)*\2|[\w$]+|\S''', re.S
+)
+_COMMENT_DELIMITER = re.compile(r'/\*|\*/')
+
+
+def _dart_tokens(source: str) -> Iterator[str]:
+    pos = 0
+    while match := _DART_TOKEN.search(source, pos):
+        pos = match.end()
+        if match[0] == '/*':  # Dart 块注释可以嵌套
+            depth = 1
+            for delimiter in _COMMENT_DELIMITER.finditer(source, pos):
+                depth += 1 if delimiter[0] == '/*' else -1
+                if not depth:
+                    pos = delimiter.end()
+                    break
+            else:
+                return
+        elif not match[0].startswith('//'):
+            yield match[0]
+
+
+def _flutter_names(tokens: Iterator[str], prefix: str = '') -> Iterator[str]:
+    """只认静态 group 和同一条 test/testWidgets 的字面名称及顶层 variant 参数。"""
+    for function in tokens:
+        if function not in ('group', 'testWidgets', 'test') or next(tokens, None) != '(':
+            continue
+        args: list[list[str]] = [[]]
+        depth = 0
+        for token in tokens:
+            if token == ')' and depth == 0:
+                break
+            if token == ',' and depth == 0:
+                args.append([])
+                continue
+            if token in '([{':
+                depth += 1
+            elif token in ')]}':
+                depth -= 1
+            args[-1].append(token)
+        else:
+            return  # 调用未闭合
+        if len(args) < 2 or len(args[0]) != 1:
+            continue
+        raw = args[0][0]
+        literal = raw.removeprefix('r')
+        if not literal.startswith(("'", '"')) or (
+            raw == literal and re.search(r'\$[\w{$]|\\', literal)
+        ):
+            continue
+        width = 3 if literal.startswith(literal[0] * 3) else 1
+        base = prefix + literal[width:-width]
+        if function == 'group':
+            yield from _flutter_names(iter(args[1]), base + ' ')
+            continue
+        variants = [arg for arg in args[1:] if arg[:2] == ['variant', ':']]
+        # 平台后缀必须由同一声明的 variant 产生，不能用标题文本代替。
+        if not variants and not re.search(r' \(variant: TargetPlatform\.\w+\)$', base):
+            yield base
+        elif function == 'testWidgets' and len(variants) == 1:
+            variant = re.fullmatch(
+                r'(?:const)?TargetPlatformVariant\.only\((TargetPlatform\.\w+),?\)',
+                ''.join(variants[0][2:]),
+            )
+            if variant:
+                yield f'{base} (variant: {variant[1]})'
+
+
 def parse_flaky(path: Path = FLAKY) -> tuple[list[Flaky], list[str]]:
     entries: list[Flaky] = []
     errors: list[str] = []
     seen: set[tuple[str, str, str]] = set()
+    discovered = set(shard_files(0, 1))
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -85,10 +162,12 @@ def parse_flaky(path: Path = FLAKY) -> tuple[list[Flaky], list[str]]:
             if not target.is_file():
                 errors.append(f"第 {lineno} 行文件不存在：{file}")
                 continue
-            if name not in target.read_text(encoding="utf-8"):
+            if file not in discovered:
+                errors.append(f"第 {lineno} 行文件未纳入分片 test/*_test.dart：{file}")
+                continue
+            if name not in _flutter_names(_dart_tokens(target.read_text(encoding="utf-8"))):
                 errors.append(
-                    f"第 {lineno} 行测试名在 {file} 里找不到（改名未同步名单，"
-                    f"隔离会漏排）：{name}"
+                    f"第 {lineno} 行运行时测试名与 {file} 声明不符（检查名称与 variant）：{name}"
                 )
                 continue
         else:
@@ -153,21 +232,32 @@ def exclude_regex(names: list[str]) -> str:
 
 def shard_files(shard: int, shards: int) -> list[str]:
     files = sorted(
-        str(p.relative_to(ROOT)) for p in (ROOT / "test").glob("*_test.dart")
+        p.relative_to(ROOT).as_posix() for p in (ROOT / "test").glob("*_test.dart")
+        if p.is_file()
     )
     return [f for i, f in enumerate(files) if i % shards == shard]
 
 
-def run_with_timeout(cmd: list[str], timeout: int, cwd: Path = ROOT) -> int:
+def run_with_timeout(cmd: list[str], timeout: float, cwd: Path = ROOT) -> int:
     print("+ " + " ".join(cmd), flush=True)
+    launch: list[str] | str = cmd
+    if os.name == 'nt' and cmd[0] == 'flutter':
+        flutter = shutil.which('flutter') or 'flutter'
+        launch = [flutter, *cmd[1:]]
+        if flutter.lower().endswith(('.bat', '.cmd')):
+            # Windows 在转交批处理时会解释未加引号的 ^、() 和 |，中文名常不含空格。
+            if '--name' in launch:
+                i = launch.index('--name') + 1
+                launch[i] = launch[i].replace('"', r'\x22').replace('%', r'\x25')
+            launch = ' '.join(f'"{arg}"' for arg in launch)
     proc = subprocess.Popen(
-        cmd,
+        launch,
         cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         errors="replace",
-        start_new_session=True,
+        start_new_session=os.name != 'nt',
     )
     tail: list[str] = []
     last_test_line = ""
@@ -202,11 +292,67 @@ def run_with_timeout(cmd: list[str], timeout: int, cwd: Path = ROOT) -> int:
         print("--- 超时前最后 50 行 ---", flush=True)
         print("\n".join(tail[-50:]), flush=True)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'], check=False)
+                if proc.poll() is None:
+                    proc.kill()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         proc.wait()
         return 124
+
+
+def _isolation_result(report: Path, entry: Flaky) -> tuple[int, str]:
+    """退出 0 也可能全部跳过，只采信指定文件与全名的一对真实测试事件。"""
+    suites: set[int] = set()
+    starts: list[int] = []
+    ends = []
+    completed = False
+    try:
+        with report.open(encoding='utf-8') as stream:
+            for line in stream:
+                event = json.loads(line)
+                completed = event['type'] == 'done' and event.get('success') is True
+                if event['type'] == 'suite':
+                    suite = event['suite']
+                    if (ROOT / suite['path']).resolve() == (ROOT / entry.file).resolve():
+                        suites.add(suite['id'])
+                elif event['type'] == 'testStart':
+                    test = event['test']
+                    if test['suiteID'] in suites and test['name'] == entry.name:
+                        starts.append(test['id'])
+                elif event['type'] == 'testDone' and event['testID'] in starts:
+                    ends.append(event)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        return 1, f'无法核验测试报告：{exc}'
+    if not starts:
+        return 79, '零命中'
+    if len(starts) != 1 or len(ends) != 1:
+        return 1, f'执行次数异常（开始 {len(starts)}，结束 {len(ends)}）'
+    done = ends[0]
+    if done.get('skipped'):
+        return 1, '实际跳过'
+    if done.get('result') != 'success' or done.get('hidden') or done.get('skipped') is not False:
+        return 1, '未成功执行'
+    if not completed:
+        return 1, '缺少成功结束的报告，可能被截断'
+    return 0, '通过'
+
+
+def _run_isolated(cmd: list[str], entry: Flaky, timeout: float) -> int:
+    with tempfile.TemporaryDirectory() as directory:
+        report = Path(directory) / 'events.jsonl'
+        code = run_with_timeout(cmd + [f'--file-reporter=json:{report}', '--name',
+                                      exact_regex([entry.name]), entry.file], timeout)
+        result = code
+        if code == 0:
+            result, status = _isolation_result(report, entry)
+        else:
+            status = {79: '零命中', 124: '超时'}.get(code, '测试或命令失败')
+        print(f'隔离测试 {entry.file} {entry.name}：{status}（Flutter 退出码 {code}）')
+        return result
 
 
 def run_flutter(args: argparse.Namespace) -> int:
@@ -214,7 +360,6 @@ def run_flutter(args: argparse.Namespace) -> int:
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    flutter_entries = [e for e in entries if e.kind == "flutter"]
     files = shard_files(args.shard, args.shards)
     if not files:
         print(f"分片 {args.shard}/{args.shards} 没有测试文件", file=sys.stderr)
@@ -226,23 +371,42 @@ def run_flutter(args: argparse.Namespace) -> int:
         "--reporter=expanded",
         "--dart-define=DISABLE_REMOTE_IMAGES=true",
     ]
+    if os.environ.get('CI') == 'true' and (ROOT / '.dart_tool/package_config.json').is_file():
+        cmd.append('--no-pub')  # CI 已执行 flutter pub get，避免每个子命令重复解析依赖
     if args.mode == "only-hongguo":
         cmd.append("--dart-define=ONLY_HONGGUO=true")
+    print(f"分片 {args.shard + 1}/{args.shards}，{len(files)} 个测试文件：{files}")
+    selected = [e for e in entries if e.kind == 'flutter' and e.file in files]
+    batches: list[tuple[list[str], Flaky | None]] = []
     if args.mode == "isolated":
-        names = [e.name for e in flutter_entries if e.file in files]
-        if not names:
+        if not selected:
             print(f"分片 {args.shard} 无隔离测试，跳过。")
             return 0
-        cmd += ["--name", exact_regex(names)]
-        print(f"隔离测试（精确匹配，不阻塞）：{names}")
+        batches = [(cmd, entry) for entry in selected]
     else:
-        names = [e.name for e in flutter_entries]
-        if names:
-            cmd += ["--name", exclude_regex(names)]
-            print(f"主集排除隔离测试（精确全名）：{names}")
-    cmd += files
-    print(f"分片 {args.shard + 1}/{args.shards}，{len(files)} 个测试文件：{files}")
-    return run_with_timeout(cmd, args.timeout_seconds)
+        # --name 作用于整条命令。按文件拆出有名单的测试，保留其它文件中的同名用例。
+        excluded: dict[str, list[str]] = {}
+        for entry in selected:
+            excluded.setdefault(entry.file, []).append(entry.name)
+        unfiltered = [file for file in files if file not in excluded]
+        if unfiltered:
+            batches.append((cmd + unfiltered, None))
+        for file, names in excluded.items():
+            batches.append((cmd + ['--name', exclude_regex(names), file], None))
+
+    deadline = time.monotonic() + args.timeout_seconds
+    result = 0
+    for subcommand, target in batches:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print(f'::error::分片 {args.shard} {args.mode} 超时，剩余测试未执行')
+            return 124
+        if target is None:
+            code = run_with_timeout(subcommand, remaining)
+        else:
+            code = _run_isolated(subcommand, target, remaining)
+        result = result or code  # 继续汇报其余项，不能让后续成功覆盖先前的失败。
+    return result
 
 
 def run_go(args: argparse.Namespace) -> int:

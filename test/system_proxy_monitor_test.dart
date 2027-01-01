@@ -6,10 +6,158 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  // Stop each monitor inside its widget callback before timer invariants run.
   const interval = Duration(seconds: 4);
   const channel = MethodChannel('duanju/device');
   const direct = {'http': '', 'https': '', 'bypass': <String>[], 'pac': false};
   final configured = {...direct, 'http': 'http://proxy.test:8080'};
+
+  testWidgets('resume corrects an older proxy update that was already issued', (
+    tester,
+  ) async {
+    final updating = Completer<void>();
+    final updates = <Map<String, dynamic>>[];
+    var reads = 0;
+    final monitor = SystemProxyMonitor.startForTesting(
+      (value) async {
+        updates.add(value);
+        if (value['http'] == configured['http']) await updating.future;
+      },
+      readProxy: () async => switch (++reads) {
+        1 => {...direct, 'networkId': 100},
+        2 => {...configured, 'networkId': 101},
+        _ => {...direct, 'networkId': 102},
+      },
+    );
+    addTearDown(SystemProxyMonitor.stop);
+    try {
+      await tester.pump();
+      final pending = monitor.refresh();
+      await tester.pump();
+      expect(updates, [direct, configured]);
+      monitor.didChangeAppLifecycleState(AppLifecycleState.paused);
+      monitor.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      updating.complete();
+      await pending;
+      await tester.pump();
+      await monitor.refresh();
+      expect(updates, [direct, configured, direct]);
+    } finally {
+      SystemProxyMonitor.stop();
+    }
+  });
+
+  testWidgets('network changes reset with an unchanged proxy only once', (
+    tester,
+  ) async {
+    var networkId = 100;
+    var resets = 0;
+    final updates = <Map<String, dynamic>>[];
+    final monitor = SystemProxyMonitor.startForTesting(
+      (value) async => updates.add(value),
+      readProxy: () async => {...configured, 'networkId': networkId},
+      resetNetwork: () async {
+        resets++;
+      },
+    );
+    addTearDown(SystemProxyMonitor.stop);
+    try {
+      await tester.pump();
+      await monitor.refresh();
+      expect(updates, [configured]);
+      expect(resets, 0);
+      networkId = 101;
+      await monitor.refresh();
+      await monitor.refresh();
+      expect(updates, [configured]);
+      expect(resets, 1);
+      networkId = 0;
+      await monitor.refresh();
+      expect(resets, 2, reason: 'disconnect is a valid network change');
+      networkId = 102;
+      await monitor.refresh();
+      expect(resets, 3, reason: 'reconnection changes the default network');
+    } finally {
+      SystemProxyMonitor.stop();
+    }
+  });
+
+  testWidgets('missing and failed network reads retain the known route', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var reads = 0;
+    var resets = 0;
+    final updates = <Map<String, dynamic>>[];
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (++reads) {
+        1 => {...configured, 'networkId': 100},
+        2 => throw PlatformException(code: 'device'),
+        3 => {...direct, 'networkId': 'unknown'},
+        4 => configured,
+        _ => {...configured, 'networkId': 101},
+      },
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      SystemProxyMonitor.stop();
+    });
+    final monitor = SystemProxyMonitor.startForTesting(
+      (value) async => updates.add(value),
+      resetNetwork: () async {
+        resets++;
+      },
+    );
+    try {
+      await tester.pump();
+      for (var i = 0; i < 3; i++) {
+        await monitor.refresh();
+        expect(updates, [configured]);
+        expect(resets, 0);
+      }
+      await monitor.refresh();
+      expect(updates, [configured]);
+      expect(resets, 1);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+      SystemProxyMonitor.stop();
+    }
+  });
+
+  testWidgets('late network snapshots cannot replace the resumed network', (
+    tester,
+  ) async {
+    final late = Completer<Map<String, dynamic>?>();
+    var reads = 0;
+    var resets = 0;
+    final monitor = SystemProxyMonitor.startForTesting(
+      (_) async {},
+      readProxy: () async => switch (++reads) {
+        1 => {...direct, 'networkId': 100},
+        2 => late.future,
+        _ => {...direct, 'networkId': 101},
+      },
+      resetNetwork: () async {
+        resets++;
+      },
+    );
+    addTearDown(SystemProxyMonitor.stop);
+    try {
+      await tester.pump();
+      final pending = monitor.refresh();
+      monitor.didChangeAppLifecycleState(AppLifecycleState.paused);
+      monitor.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      late.complete({...direct, 'networkId': 999});
+      await pending;
+      await monitor.refresh();
+      expect(resets, 1);
+    } finally {
+      SystemProxyMonitor.stop();
+    }
+  });
 
   testWidgets('timeout keeps the last route and ignores a late snapshot', (
     tester,

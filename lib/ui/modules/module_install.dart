@@ -9,6 +9,8 @@ import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../module_subscriptions.dart';
+import '../../module_updates.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../widgets/confirm_dialog.dart';
@@ -23,7 +25,16 @@ Future<int> installModuleArchiveBytes(
   Uint8List bytes, {
   required String name,
   bool Function()? canContinue,
+  Future<bool> Function(SourceModule)? confirmSourceChange,
 }) async {
+  final epoch = store.profileEpoch;
+  final transformed = store.transformed;
+  bool allowed() =>
+      store.profile.admin &&
+      !store.locked &&
+      store.profileEpoch == epoch &&
+      store.transformed == transformed &&
+      (canContinue == null || canContinue());
   // 整包（含套层文件夹/套整包）先展开成叶子模块包再逐个装；
   // 已确认整包但过大/损坏时 parse 层抛中文 FormatException，
   // 转成界面能直接显示的 AppFailure。
@@ -36,9 +47,15 @@ Future<int> installModuleArchiveBytes(
   var succeeded = 0;
   final failures = <String>[];
   for (final package in packages) {
-    if (canContinue != null && !canContinue()) break;
+    if (!allowed()) break;
     try {
-      await _installSinglePackage(repository, store, package);
+      await _installSinglePackage(
+        repository,
+        store,
+        package,
+        canContinue: allowed,
+        confirmSourceChange: confirmSourceChange,
+      );
       succeeded++;
     } catch (failure) {
       failures.add('${package.name}：$failure');
@@ -53,8 +70,10 @@ Future<int> installModuleArchiveBytes(
 Future<void> _installSinglePackage(
   AppRepository repository,
   LocalStore store,
-  ModuleBundleItem package,
-) async {
+  ModuleBundleItem package, {
+  bool Function()? canContinue,
+  Future<bool> Function(SourceModule)? confirmSourceChange,
+}) async {
   if (package.bytes.length > 8 * 1024 * 1024) {
     throw AppFailure(tr('模块包超过 8MB，已跳过'));
   }
@@ -66,10 +85,20 @@ Future<void> _installSinglePackage(
   );
   await temp.writeAsBytes(package.bytes, flush: true);
   try {
+    final prepared = await repository.prepareModule(file: temp.path);
+    if (canContinue != null && !canContinue()) {
+      throw AppFailure(tr('安装状态已变化，请重新操作'));
+    }
+    final confirmed =
+        !prepared.changesSource ||
+        (confirmSourceChange != null && await confirmSourceChange(prepared));
+    if (!confirmed) throw AppFailure(tr('已取消更换模块来源'));
     await applyModuleInstall(
       repository,
       store,
-      await repository.prepareModule(file: temp.path),
+      prepared,
+      allowSourceChange: confirmed,
+      canContinue: canContinue,
     );
   } finally {
     try {
@@ -84,14 +113,39 @@ Future<String?> applyModuleInstall(
   SourceModule module, {
   bool enable = true,
   String indexUrl = '',
+  bool allowSourceChange = false,
+  bool Function()? canContinue,
 }) async {
+  if ((canContinue != null && !canContinue()) ||
+      !store.profile.admin ||
+      store.locked) {
+    throw AppFailure(tr('安装状态已变化，请重新操作'));
+  }
+  if (module.changesSource && !allowSourceChange) {
+    throw AppFailure(tr('模块来源不同或未知，需要明确确认更换来源'));
+  }
+  if (module.indexUrl.isNotEmpty &&
+      !ModuleSubscriptions(store.preferences).enabled(module.indexUrl)) {
+    throw AppFailure(tr('模块原仓库已停用或删除'));
+  }
+  final epoch = store.profileEpoch;
+  final transformed = store.transformed;
+  bool allowed() =>
+      store.profile.admin &&
+      !store.locked &&
+      store.profileEpoch == epoch &&
+      store.transformed == transformed &&
+      (canContinue == null || canContinue());
   final id = await repository.installModule(module.token);
+  if (!allowed()) return tr('模块已安装，用户状态已变化，未修改当前用户设置');
   // 热加载/文件/地址装的模块也要显示：安装成功即视为已载入配置，
   // 否则变身后装完被 configLoaded 门控隐藏、无法使用或卸载。
   await store.setConfigLoaded(true);
+  if (!allowed()) return null;
   if (enable && !module.installed) {
     await store.setSourceEnabled(id, true);
   }
+  if (!allowed()) return null;
   final site = SourceSite.byId(id);
   if (site.devices && !await repository.sourceDevices(id)) {
     try {
@@ -135,24 +189,74 @@ installIndexedModules(
   String indexUrl = '',
   String? verb,
   bool Function()? canContinue,
+  bool automatic = false,
+  Future<bool> Function(SourceModule)? confirmSourceChange,
 }) async {
   final failures = <String>[];
   final notices = <String>[];
   final succeededIds = <String>[];
   final failedIds = <String>[];
   var succeeded = 0;
+  final epoch = store.profileEpoch;
+  final transformed = store.transformed;
+  final subscriptions = ModuleSubscriptions(store.preferences);
+  bool allowed() =>
+      store.profile.admin &&
+      !store.locked &&
+      store.profileEpoch == epoch &&
+      store.transformed == transformed &&
+      (canContinue == null || canContinue());
   for (final entry in entries) {
-    if (canContinue != null && !canContinue()) break;
+    if (!allowed()) break;
     try {
+      final url = entry.indexUrl.isNotEmpty ? entry.indexUrl : indexUrl;
+      if (!entry.bundled && (url.isEmpty || !subscriptions.enabled(url))) {
+        throw AppFailure(tr('模块仓库已停用或删除'));
+      }
+      final revision = subscriptions.revision;
+      final before = (await repository.modules())
+          .where((module) => module.id == entry.id)
+          .firstOrNull;
+      if (!allowed()) break;
+      if (automatic && (before == null || !entry.matches(before))) continue;
+      final prepared = await repository.prepareModule(
+        url: url,
+        indexed: entry.id,
+        bundled: entry.bundled,
+      );
+      if (!allowed() ||
+          subscriptions.revision != revision ||
+          (!entry.bundled && !subscriptions.enabled(url))) {
+        throw AppFailure(tr('仓库或用户状态已变化，请重新操作'));
+      }
+      final current = (await repository.modules())
+          .where((module) => module.id == entry.id)
+          .firstOrNull;
+      if (!allowed() ||
+          current?.version != before?.version ||
+          current?.indexUrl != before?.indexUrl) {
+        throw AppFailure(tr('已安装模块已变化，请重新操作'));
+      }
+      final changing = current != null && !entry.matches(current);
+      if (automatic &&
+          (changing ||
+              !isNewerModuleVersion(prepared.version, current!.version))) {
+        continue;
+      }
+      final confirmed =
+          !changing ||
+          (confirmSourceChange != null && await confirmSourceChange(prepared));
+      if (!confirmed) throw AppFailure(tr('已取消更换模块来源'));
+      if (!allowed() || subscriptions.revision != revision) {
+        throw AppFailure(tr('安装状态已变化，请重新操作'));
+      }
       final warning = await applyModuleInstall(
         repository,
         store,
-        await repository.prepareModule(
-          url: indexUrl,
-          indexed: entry.id,
-          bundled: entry.bundled,
-        ),
+        prepared,
         enable: enable,
+        allowSourceChange: confirmed,
+        canContinue: allowed,
       );
       succeeded++;
       succeededIds.add(entry.id);
@@ -212,22 +316,36 @@ Future<void> offerRestoredModules(
       for (final module in await repository.modules()) module.id,
     };
     final latest = <String, ModuleIndexEntry>{};
-    for (final entry in (await repository.moduleIndex()).entries) {
-      final current = latest[entry.id];
+    for (final entry in await subscribedModuleEntries(
+      repository,
+      ModuleSubscriptions(store.preferences),
+      canContinue: () =>
+          store.profile.admin && !store.locked && store.profileEpoch == epoch,
+    )) {
+      final current = latest[entry.reminderKey];
       if (current == null ||
           isNewerModuleVersion(entry.version, current.version)) {
-        latest[entry.id] = entry;
+        latest[entry.reminderKey] = entry;
       }
     }
     final missing = [
       for (final id in wanted)
         if (!installed.contains(id)) id,
     ];
-    entries = [for (final id in missing) ?latest[id]];
+    entries = [
+      for (final id in missing)
+        ?latest['${store.restoredModuleOrigin(id)}|$id'],
+    ];
     unknown = [
       for (final id in missing)
-        if (!latest.containsKey(id)) id,
+        if (!latest.containsKey('${store.restoredModuleOrigin(id)}|$id')) id,
     ];
+    if (!context.mounted ||
+        !store.profile.admin ||
+        store.locked ||
+        store.profileEpoch != epoch) {
+      return;
+    }
     // 已装好的从清单移除；未知模块保留并明确提示，不静默丢。
     // 已取消自动提示的仍留清单，手动补装入口不丢。
     store.retainRestoredModules([
@@ -278,6 +396,12 @@ Future<void> offerRestoredModules(
       ].join(''),
     ),
   );
+  if (!context.mounted ||
+      !store.profile.admin ||
+      store.locked ||
+      store.profileEpoch != epoch) {
+    return;
+  }
   if (accepted != true) {
     await store.declineModuleInstall([
       for (final entry in entries) entry.id,
@@ -308,6 +432,9 @@ Future<void> offerRestoredModules(
     canContinue: () =>
         store.profile.admin && !store.locked && store.profileEpoch == epoch,
   );
+  if (!store.profile.admin || store.locked || store.profileEpoch != epoch) {
+    return;
+  }
   // 只有装成功的移出清单；失败与未知模块保留，可再次补装。
   final remaining = [
     ...result.failedIds,

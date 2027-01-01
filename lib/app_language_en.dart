@@ -1245,6 +1245,7 @@ const englishTexts = <String, String>{
       'Keep audio playing when returning to the main screen, with a mini control bar at the bottom',
   '播放中返回主界面时继续播放': 'Keep playing when returning to the main screen',
   '播放失败': 'Playback failed',
+  '无法打开播放器，请重试': 'Could not open the player. Please try again',
   '正在加载 · {0}': 'Loading · {0}',
   '已暂停 · {0}': 'Paused · {0}',
   '停止播放': 'Stop playback',
@@ -1498,11 +1499,11 @@ const englishTexts = <String, String>{
   '左侧双击快退，右侧双击快进，关闭时均为暂停':
       'Double-tap left to rewind and right to forward; when off, double-tap pauses',
   '滑动调节亮度/音量': 'Swipe for brightness/volume',
-  '横屏全屏时左侧上下滑动调整亮度，右侧上下滑动调整音量':
-      'In landscape fullscreen, swipe up or down on the left for brightness and on the right for volume',
+  '竖屏上下滑时，左侧 20% 调亮度、右侧 20% 调系统音量，中间（含边界）切集。横屏全屏左侧调亮度、右侧调系统音量':
+      'In portrait, swipe vertically within the left 20% for brightness or the right 20% for system volume. The center and boundaries switch episodes. In landscape fullscreen, use the left for brightness and the right for system volume',
   '新打开的视频按这个倍速起播；播放页修改后成为新的默认倍速':
       'New videos start at this speed; changing it in the player updates the default',
-  '上下滑动切换剧集': 'Swipe up/down to switch episodes',
+  '横屏上下滑动切换剧集': 'Swipe up/down to switch episodes in landscape',
   '横屏全屏时在画面中间上滑下一集、下滑上一集，左右两侧仍调亮度/音量；滑够距离松手才切换，防误触':
       'In landscape fullscreen, swipe up in the center for the next episode and down for the previous one; the sides still adjust brightness/volume. Release after a long enough swipe to switch',
   '横屏全屏时上滑下一集、下滑上一集；滑够距离松手才切换，防误触':

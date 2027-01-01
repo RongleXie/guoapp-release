@@ -1101,7 +1101,25 @@ Future<void> refreshLocalResourcesOnStartup(
           final module = await repository
               .prepareCatvod(supported[index])
               .timeout(const Duration(seconds: 90));
-          await applyModuleInstall(repository, store, module);
+          await applyModuleInstall(
+            repository,
+            store,
+            module,
+            allowSourceChange:
+                module.isCatvod &&
+                module.indexUrl.isEmpty &&
+                module.previousIndexUrl.isEmpty &&
+                installedBefore.any(
+                  (current) =>
+                      current.id == module.id &&
+                      current.indexUrl.isEmpty &&
+                      isLocalResourceModule(
+                        current,
+                        scan.rootPath,
+                        rootPaths: scan.effectiveRootPaths,
+                      ),
+                ),
+          );
           succeeded++;
         } catch (failure) {
           DiaryService.add(

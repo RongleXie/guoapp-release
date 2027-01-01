@@ -166,7 +166,8 @@ def configure(project, source, bundle):
     ability = module['module']['abilities'][0]
     ability['backgroundModes'] = ['audioPlayback']
     permissions = module['module'].setdefault('requestPermissions', [])
-    for permission in ['ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING']:
+    for permission in ['ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING',
+                       'ohos.permission.GET_NETWORK_INFO']:
         if permission not in {p['name'] for p in permissions}:
             permissions.append({'name': permission})
     entry.write_text(json.dumps(module, indent=2), 'utf-8')
@@ -279,7 +280,8 @@ def verify_hap(project, hap, identity, product=True, *, mode=None, check_stage=F
                     raise SystemExit('Release HAP is debuggable')
             module = manifest['module']
             permissions = {p['name'] for p in module['requestPermissions']}
-            missing = {'ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING'} - permissions
+            missing = {'ohos.permission.INTERNET', 'ohos.permission.KEEP_BACKGROUND_RUNNING',
+                       'ohos.permission.GET_NETWORK_INFO'} - permissions
             if missing:
                 raise SystemExit(f'Missing permissions: {missing}')
             if not any(a['name'] == 'EntryAbility' and 'audioPlayback' in a.get('backgroundModes', [])

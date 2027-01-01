@@ -1,0 +1,22 @@
+[
+  [" https://github.com/owner/repo/blob/main/index.json ", "https://raw.githubusercontent.com/owner/repo/main/index.json"],
+  ["https://github.com/owner/repo/raw/refs/heads/dev/index.json", "https://raw.githubusercontent.com/owner/repo/dev/index.json"],
+  ["https://raw.githubusercontent.com/owner/repo/refs/heads/feature/x/index.json", "https://raw.githubusercontent.com/owner/repo/feature/x/index.json"],
+  ["https://cdn.jsdelivr.net/gh/owner/repo@dev/modules/index.json", "https://raw.githubusercontent.com/owner/repo/dev/modules/index.json"],
+  ["https://fastly.jsdelivr.net/gh/owner/repo@feature%2Fx/index.json", "https://raw.githubusercontent.com/owner/repo/feature%2Fx/index.json"],
+  ["https://gh-proxy.org/https://raw.githubusercontent.com/owner/repo/dev/index.json", "https://raw.githubusercontent.com/owner/repo/dev/index.json"],
+  ["HTTPS://EXAMPLE.COM:443/a/../catalog.json#readme", "https://example.com/catalog.json"],
+  ["http://example.com:80/a/./catalog.json?channel=dev", "http://example.com/a/catalog.json?channel=dev"],
+  ["https://example.com/a/%2e%2e/catalog.json", "https://example.com/catalog.json"],
+  ["https://example.com/a/%2E/catalog.json", "https://example.com/a/catalog.json"],
+  ["https://example.com/%7euser/%41.json", "https://example.com/~user/A.json"],
+  ["https://example.com/%E4%B8%AD/index.json", "https://example.com/%E4%B8%AD/index.json"],
+  ["https://fastly.jsdelivr.net/gh/owner/repo@feature%2fx/index.json", "https://raw.githubusercontent.com/owner/repo/feature%2Fx/index.json"],
+  ["https://github.com/owner/repo/blob/main/a/%2e%2e/index.json", "https://raw.githubusercontent.com/owner/repo/main/index.json"],
+  ["https://example.com/a//catalog.json", "https://example.com/a//catalog.json"],
+  ["https://example.com/a/", "https://example.com/a/"],
+  ["https://example.com", "https://example.com"],
+  ["https://example.com/index.json?channel=%64ev&ref=feature%2fx", "https://example.com/index.json?channel=dev&ref=feature%2Fx"],
+  ["https://raw.githubusercontent.com:443/o/r/refs/heads/main/index.json", "https://raw.githubusercontent.com/o/r/main/index.json"],
+  ["https://github.com:8443/o/r/blob/main/index.json", "https://raw.githubusercontent.com:8443/o/r/main/index.json"]
+]

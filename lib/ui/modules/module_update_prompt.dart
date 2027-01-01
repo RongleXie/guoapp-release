@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../module_updates.dart';
+import '../../module_subscriptions.dart';
 import '../app_scope.dart';
 import 'module_install.dart';
 
@@ -38,7 +39,11 @@ Future<void> checkModuleUpdatesAtStartup(
     }
     updates = availableModuleUpdates(
       installed,
-      (await repository.moduleIndex()).entries,
+      await subscribedModuleEntries(
+        repository,
+        ModuleSubscriptions(store.preferences),
+        canContinue: () => allowed() && store.profileEpoch == epoch,
+      ),
       preferences.ignored,
     );
     _checked = true;
@@ -61,9 +66,9 @@ Future<void> checkModuleUpdatesAtStartup(
       store,
       [for (final update in updates) update.latest],
       enable: false,
+      automatic: true,
       verb: tr('更新'),
-      canContinue: () =>
-          store.profile.admin && !store.locked && store.profileEpoch == epoch,
+      canContinue: () => allowed() && store.profileEpoch == epoch,
     );
     if (!allowed() || store.profileEpoch != epoch) return;
     final text = result.failed == 0

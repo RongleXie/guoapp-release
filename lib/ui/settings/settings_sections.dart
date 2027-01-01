@@ -287,7 +287,7 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
     group: SettingsGroup.playback,
   ),
   (
-    title: tr('上下滑动切换剧集'),
+    title: tr('横屏上下滑动切换剧集'),
     keywords: '滑动 切换剧集 手势',
     group: SettingsGroup.playback,
   ),
@@ -503,7 +503,7 @@ bool settingsSearchEntryVisible(
   if (matches('离开应用时自动小窗') ||
       matches('双击快退/快进') ||
       matches('滑动调节亮度/音量') ||
-      matches('上下滑动切换剧集') ||
+      matches('横屏上下滑动切换剧集') ||
       matches('竖屏自动隐藏播控') ||
       matches('状态栏跟随播控隐藏') ||
       matches('横屏底部进度线')) {
@@ -1007,13 +1007,13 @@ class SettingsSection extends StatelessWidget {
             ),
             SwitchTile(
               title: tr('滑动调节亮度/音量'),
-              subtitle: tr('横屏全屏时左侧上下滑动调整亮度，右侧上下滑动调整音量'),
+              subtitle: tr('竖屏上下滑时，左侧 20% 调亮度、右侧 20% 调系统音量，中间（含边界）切集。横屏全屏左侧调亮度、右侧调系统音量'),
               value: preferences.swipeLevels,
               onChanged: (value) =>
                   savePreferences((p) => p.copyWith(swipeLevels: value)),
             ),
             SwitchTile(
-              title: tr('上下滑动切换剧集'),
+              title: tr('横屏上下滑动切换剧集'),
               subtitle: preferences.swipeLevels
                   ? tr('横屏全屏时在画面中间上滑下一集、下滑上一集，左右两侧仍调亮度/音量；滑够距离松手才切换，防误触')
                   : tr('横屏全屏时上滑下一集、下滑上一集；滑够距离松手才切换，防误触'),
